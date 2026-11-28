@@ -593,6 +593,22 @@ def patch_upstream_bugfixes(base):
         else:
             print("  skipped: CMakeLists.txt already has MBEDTLS_FATAL_WARNINGS override")
 
+    # 5. autopid (Pro only): upstream prints uint32_t with %u, which is long unsigned int on Xtensa with ESP-IDF 5.x, so
+    #    IDF's -Werror=all stops the build (50 -Werror=format errors in autopid.c, #651). Keep the warnings, drop the
+    #    error, for this component only. Compile flags only: no code is changed.
+    autopid_cmake = os.path.join(base, "components", "autopid", "CMakeLists.txt")
+    if os.path.exists(autopid_cmake):
+        c = read(autopid_cmake)
+        if '-Wno-error=format' not in c:
+            c = c.rstrip("\n") + (
+                '\n\n# openrs-fw: upstream %u for uint32_t; warn, do not fail the build (#651)\n'
+                'target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format)\n'
+            )
+            write(autopid_cmake, c)
+            print("  patched: components/autopid/CMakeLists.txt (-Wno-error=format)")
+        else:
+            print("  skipped: autopid CMakeLists.txt already has -Wno-error=format")
+
 # ── Entry point ──────────────────────────────────────────────────────────────
 
 def main():
