@@ -85,6 +85,7 @@ suspend fun executeDriveModeChange(
         "Sending driveMode=${targetMode.toFirmwareInt()} (${targetMode.label})")
 
     val requestedAt = clock()
+    DriveModeRequests.lastSentAtMs = requestedAt   // #628: a change in the next window is this request's, not "not requested"
     val result = sender.setDriveMode(targetMode.toFirmwareInt())
     if (result.isFailure) {
         val ex = result.exceptionOrNull()

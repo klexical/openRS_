@@ -89,6 +89,10 @@ can/
                             Accepts FirmwareCommandSender → 2s settle → 15s CAN poll → offer (no further
                             command without the driver's tap, #252 S5)
                             Returns DriveCommandResult sealed class; used by MorePage + DriveModeDock
+  DriveModeRequests.kt    — When the app last sent a drive-mode request; a reported change outside its 20 s window is
+                            logged "not requested by the app" (DM_CHANGE, from LinkSession; #628)
+  FirmwareStartupRestore.kt — Firmware older than USB v1.62 / PRO v1.3 restores drive mode + ESC at start-up (#628):
+                            mayRestoreModes(label) + the owner's warning text shown on MORE
 demo/                     — DEBUG BUILDS ONLY (DemoMode.AVAILABLE = BuildConfig.DEBUG)
   DemoSimulator.kt        — Pure, deterministic VehicleState generator per DemoScenario (IDLE / DRIVING / WARNING /
                             CONNECTION_LOSS) — same (scenario, t) → same frame; stamps CAN + OBD freshness tags
