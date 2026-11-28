@@ -80,6 +80,9 @@ class RecorderStaleSpeedTest {
         val ta = DriveExportBuilder.buildTrackAddictCsv(points).lines().drop(1).filter { it.isNotBlank() }
         assertEquals("TrackAddict speed (MPH)", "", ta.last().split(',')[3])
 
+        val speedPeaks = org.json.JSONObject(DriveExportBuilder.buildProfileJson(drive, points)).getJSONArray("peaks")
+            .let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.filter { it.getString("type") == "SPEED" }
+        assertEquals("profile's SPEED peak from a current speed", listOf(85.46), speedPeaks.map { it.getDouble("value") })
         assertEquals("average speed from current speeds only", 85.46, drive.avgSpeedKph, 1e-9)
         assertEquals("top speed", 85.46, drive.maxSpeedKph, 1e-9)
         assertTrue("distance still counts (absent is not parked): ${drive.distanceKm}", drive.distanceKm > 0.1)
@@ -97,6 +100,9 @@ class RecorderStaleSpeedTest {
     @Test fun `no 0x130 on this connection - no point records a speed`() {
         val (drive, points) = record(5, speed = { 0.0 }) { _, _ -> null }
         assertTrue(points.all { it.speedKph == NO_SPEED })
+        val peaks = org.json.JSONObject(DriveExportBuilder.buildProfileJson(drive, points)).getJSONArray("peaks")
+        assertTrue("no SPEED peak from points with no speed: $peaks",
+            (0 until peaks.length()).none { peaks.getJSONObject(it).getString("type") == "SPEED" })
         assertEquals(0.0, drive.avgSpeedKph, 0.0)
         assertEquals(0.0, drive.maxSpeedKph, 0.0)
         assertTrue("GPS distance kept: ${drive.distanceKm}", drive.distanceKm > 0.04)

@@ -449,10 +449,11 @@ internal object DriveExportBuilder {
         val bestPeaks = mutableMapOf<PeakType, PeakCandidate>()
 
         for (pt in points) {
-            val candidates = listOf(
+            val candidates = listOfNotNull(
                 PeakCandidate(PeakType.RPM, pt.rpm.toDouble(), pt.lat, pt.lng, pt.timestamp),
                 PeakCandidate(PeakType.LATERAL_G, Math.abs(pt.lateralG), pt.lat, pt.lng, pt.timestamp),
-                PeakCandidate(PeakType.SPEED, pt.speedKph, pt.lat, pt.lng, pt.timestamp)
+                // A point with no current speed is no candidate (#515)
+                pt.speedReadingKph()?.let { PeakCandidate(PeakType.SPEED, it, pt.lat, pt.lng, pt.timestamp) }
             )
             for (c in candidates) {
                 val existing = bestPeaks[c.type]
