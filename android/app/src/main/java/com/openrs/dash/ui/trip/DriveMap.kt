@@ -23,6 +23,7 @@ import com.openrs.dash.data.DriveBookmarkEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.PeakEvent
 import com.openrs.dash.data.PeakType
+import com.openrs.dash.data.speedReadingKph
 import com.openrs.dash.ui.Accent
 import com.openrs.dash.ui.Frost
 import com.openrs.dash.ui.Ok
@@ -305,12 +306,14 @@ private fun buildColorSegments(
 }
 
 internal fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: com.openrs.dash.data.BoostSource? = null): Color = when (mode) {
-    ColorMode.SPEED -> when {
-        point.speedKph < 0   -> com.openrs.dash.ui.Dim   // no current speed at the point (#515)
-        point.speedKph < 60  -> Ok       // green — slow
-        point.speedKph < 100 -> Accent   // cyan — moderate
-        point.speedKph < 140 -> Warn     // yellow — fast
-        else                 -> Orange   // orange — very fast
+    ColorMode.SPEED -> point.speedReadingKph().let { kph ->
+        when {
+            kph == null -> com.openrs.dash.ui.Dim   // no current speed at the point (#515)
+            kph < 60    -> Ok       // green — slow
+            kph < 100   -> Accent   // cyan — moderate
+            kph < 140   -> Warn     // yellow — fast
+            else        -> Orange   // orange — very fast
+        }
     }
     ColorMode.DRIVE_MODE -> when (point.driveMode) {
         DriveMode.SPORT.label  -> Warn     // yellow

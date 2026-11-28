@@ -83,6 +83,9 @@ class RecorderStaleSpeedTest {
         val speedPeaks = org.json.JSONObject(DriveExportBuilder.buildProfileJson(drive, points)).getJSONArray("peaks")
             .let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.filter { it.getString("type") == "SPEED" }
         assertEquals("profile's SPEED peak from a current speed", listOf(85.46), speedPeaks.map { it.getDouble("value") })
+        val colour = { p: DrivePointEntity -> com.openrs.dash.ui.trip.pointColor(p, com.openrs.dash.ui.trip.ColorMode.SPEED) }
+        assertEquals("TRIP map: a point with no speed is Dim", com.openrs.dash.ui.Dim, colour(points.last()))
+        assertEquals("TRIP map: 85 km/h keeps its band", com.openrs.dash.ui.Accent, colour(points.first()))
         assertEquals("average speed from current speeds only", 85.46, drive.avgSpeedKph, 1e-9)
         assertEquals("top speed", 85.46, drive.maxSpeedKph, 1e-9)
         assertTrue("distance still counts (absent is not parked): ${drive.distanceKm}", drive.distanceKm > 0.1)

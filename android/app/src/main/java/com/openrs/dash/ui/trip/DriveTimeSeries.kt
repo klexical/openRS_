@@ -37,6 +37,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.data.speedReadingKph
 import com.openrs.dash.ui.Accent
 import com.openrs.dash.ui.Brd
 import com.openrs.dash.ui.Dim
@@ -76,7 +77,7 @@ private data class Channel(
 )
 
 private val CHANNELS = listOf(
-    Channel("SPD",    { Accent }, valid = { it.speedKph >= 0.0 }) { it.speedKph },  // −1 = no current speed (#515)
+    Channel("SPD",    { Accent }, valid = { it.speedReadingKph() != null }) { it.speedKph },  // none = no current speed (#515)
     Channel("RPM",    { Warn })    { it.rpm.toDouble() },
     // #207: one line per measurement — CAN 0x0F8 (BOOST; also points recorded before sources were stored, as
     // recorded) and TIP − baro (TIP). A point with no reading, or another source's, is a gap — never 0, never joined.
