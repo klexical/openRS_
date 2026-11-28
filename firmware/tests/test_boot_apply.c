@@ -63,7 +63,8 @@ static void run_tasks(void) { while (q_head < q_tail) { int i = q_head++; q_fn[i
 // ── UDS + CAN TX stubs ──────────────────────────────────────────────────────
 void frs_uds_init(void) {}
 void frs_uds_handle_response(uint32_t id, const uint8_t *d, uint8_t n) { (void)id; (void)d; (void)n; }
-void frs_uds_probe_abs(void) {}
+static int abs_probes;   // #643: the start-up ABS UDS probe (TesterPresent + ReadDID to 0x760)
+void frs_uds_probe_abs(void) { abs_probes++; }
 static int tx_305, tx_260;
 static int tx(uint32_t id, const uint8_t *d, uint8_t n, uint32_t t) {
     (void)d; (void)n; (void)t;
@@ -86,7 +87,7 @@ static void bus_up(void) {
     frs_parse_can_frame(FRS_CAN_ID_AWD_MSG, NORMAL, 8);
     frs_parse_can_frame(FRS_CAN_ID_ESC_ABS, ESC_ON, 8);
 }
-static void reset_run(void) { now_ms = 0; n_sched = next_sched = 0; tx_305 = tx_260 = 0; nvs_writes = 0; }
+static void reset_run(void) { now_ms = 0; n_sched = next_sched = 0; tx_305 = tx_260 = 0; nvs_writes = 0; abs_probes = 0; }
 
 int main(void) {
     // An adapter that ran older firmware: last app-set mode Drift, ESC Off, start-stop kill on.
@@ -108,6 +109,7 @@ int main(void) {
         CHECK(tx_305 == 0, "start-up: no drive mode button press on 0x305");
         CHECK(tx_260 == 0, "start-up: no ESC or start-stop button press on 0x260");
         CHECK(frs_get_state_copy().drive_mode == FRS_MODE_NORMAL, "start-up: car stays in Normal");
+        CHECK(abs_probes == 0, "start-up: no ABS UDS probe sent (#643)");
     }
     {   // 2. A requested drive mode change that the car confirms is not saved for the next start-up
         reset_run(); bus_up();
