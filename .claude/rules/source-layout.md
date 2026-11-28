@@ -206,7 +206,8 @@ service/
                             keep; a link pause → resume within 15 min of the loss, else save it and start a new drive; a hand
                             pause → keep (only RESUME / STOP end it); no drive open → start if auto-record allows
   DriveRecorder.kt        — Room-backed drive recorder: start/stop/pause/resume, 1 Hz GPS + telemetry
-                            FusedLocationProviderClient @ 1 Hz; batch writes (30 points/flush); peak tracking
+                            FusedLocationProviderClient @ 1 Hz; every point written as recorded (POINTS_PER_FLUSH = 1) + the summary
+                            on the open row every CHECKPOINT_MS (10 s), kept by a drive closed at launch (#512); peak tracking
                             Per-drive state = `DriveRun` (#236); STOP = one-transaction re-read + recorder columns; feeds
                             `LapTimer` every recorded fix (#237). Seams (geocode, LocationSource, onSummary) for tests only
                             `isFinalizing` while any drive is still being saved, or a cancelled start's cleanup runs (#329; a STOP's
