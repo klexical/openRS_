@@ -593,21 +593,23 @@ def patch_upstream_bugfixes(base):
         else:
             print("  skipped: CMakeLists.txt already has MBEDTLS_FATAL_WARNINGS override")
 
-    # 5. autopid (Pro only): upstream prints uint32_t with %u, which is long unsigned int on Xtensa with ESP-IDF 5.x, so
-    #    IDF's -Werror=all stops the build (50 -Werror=format errors in autopid.c, #651). Keep the warnings, drop the
-    #    error, for this component only. Compile flags only: no code is changed.
-    autopid_cmake = os.path.join(base, "components", "autopid", "CMakeLists.txt")
-    if os.path.exists(autopid_cmake):
-        c = read(autopid_cmake)
+    # 5. Upstream prints uint32_t with %u (long unsigned int on ESP-IDF 5.x), and IDF's -Werror=all turns each into a
+    #    build error: autopid.c and main/sync_sys_time.c on the Pro tag (#651). Keep the warnings, drop the error,
+    #    build-wide. Compile flags only: no code is changed. focusrs sets -Werror=format again for its own code.
+    if os.path.exists(top_cmake):
+        c = read(top_cmake)
         if '-Wno-error=format' not in c:
-            c = c.rstrip("\n") + (
-                '\n\n# openrs-fw: upstream %u for uint32_t; warn, do not fail the build (#651)\n'
-                'target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=format)\n'
+            c = c.replace(
+                'project(',
+                '# openrs-fw: upstream %u for uint32_t; warn, do not fail the build (#651)\n'
+                'idf_build_set_property(COMPILE_OPTIONS "-Wno-error=format" APPEND)\n\n'
+                'project(',
+                1
             )
-            write(autopid_cmake, c)
-            print("  patched: components/autopid/CMakeLists.txt (-Wno-error=format)")
+            write(top_cmake, c)
+            print("  patched: CMakeLists.txt (-Wno-error=format for upstream code)")
         else:
-            print("  skipped: autopid CMakeLists.txt already has -Wno-error=format")
+            print("  skipped: CMakeLists.txt already has -Wno-error=format")
 
 # ── Entry point ──────────────────────────────────────────────────────────────
 
