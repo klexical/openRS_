@@ -29,7 +29,7 @@ export interface NormalizedPoint {
   rpm: number
   /** Only the session's primary boost measurement (lib/boost.ts); other sources / no reading → null (a gap). */
   boostPsi: number | null
-  speedKph: number
+  speedKph: number | null
   coolantC: number | null
   oilTempC: number | null
   latG: number
