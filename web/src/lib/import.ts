@@ -394,7 +394,29 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     steeringAngle: parseFloat(row['steeringAngle'] || row['steering_angle'] || '0'),      // T1A
     raceReady: (row['raceReady'] || row['race_ready'] || 'false') === 'true',             // T1A
     baroKpa: parseBaro(row),                                                              // #416 ticket 6
+    ...parseBoostControl(row),                                                            // #416 ticket 7
   }
+}
+
+/**
+ * TIP actual and the boost target (kPa absolute) and wastegate duty (%), each polled on its own (#416 ticket 7). The app
+ * writes 0.00 kPa (from #523, an empty cell) when it had no fresh decode at the point, and WGDC -1 (or empty); those are
+ * no reading (null), and a WGDC of 0 is a reading. A column the export does not have is left out of the point, so Engine
+ * can say the export does not carry it rather than that it read nothing.
+ */
+function parseBoostControl(row: Record<string, string>): Pick<TripPoint, 'tipActualKpa' | 'boostTargetKpa' | 'wgdcPct'> {
+  const out: Pick<TripPoint, 'tipActualKpa' | 'boostTargetKpa' | 'wgdcPct'> = {}
+  const read = (key: string, valid: (v: number) => boolean): number | null | undefined => {
+    if (!(key in row)) return undefined
+    const raw = (row[key] ?? '').trim()
+    const v = raw === '' ? NaN : parseFloat(raw)
+    return Number.isFinite(v) && valid(v) ? v : null
+  }
+  const tip = read('tip_actual_kpa', (v) => v > 0), target = read('boost_target_kpa', (v) => v > 0), wgdc = read('wgdc_pct', (v) => v >= 0)
+  if (tip !== undefined) out.tipActualKpa = tip
+  if (target !== undefined) out.boostTargetKpa = target
+  if (wgdc !== undefined) out.wgdcPct = wgdc
+  return out
 }
 
 /** baro_kpa, absolute kPa: an empty cell or no such column is no reading (null), never 0 (#416 ticket 6). */

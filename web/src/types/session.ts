@@ -109,6 +109,13 @@ export interface TripPoint {
    * Sapphire read it: the drive then says it was not read, never "no reading".
    */
   baroKpa?: number | null
+  /**
+   * TIP actual and the PCM's boost target, kPa absolute, and wastegate duty, % (#416 ticket 7); null = no fresh reading at
+   * this point. Absent when the export has no such column, or the drive was stored before Sapphire read them.
+   */
+  tipActualKpa?: number | null
+  boostTargetKpa?: number | null
+  wgdcPct?: number | null
 }
 
 export interface TripSummary {

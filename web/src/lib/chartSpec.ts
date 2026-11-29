@@ -9,7 +9,7 @@ import { BOOST_SERIES, boostKeyOf, pressureIn } from './boost'
 import { convertSpeed, speedUnit, type BoostUnit, type UnitSystem } from './units'
 
 /** What a series is, so the adapter picks its colour from the fixed data colours (never the paint, #384 ticket 08). */
-export type SeriesRole = 'speed' | 'rpm' | 'boostTip' | 'boostCan' | 'boostLegacy'
+export type SeriesRole = 'speed' | 'rpm' | 'boostTip' | 'boostCan' | 'boostLegacy' | 'boostTarget' | 'wgdc'
 
 export interface ChartSeries {
   key: string
@@ -17,6 +17,12 @@ export interface ChartSeries {
   role: SeriesRole
   /** One value per [ChartSpec.xs] entry; null = no reading (a gap). */
   values: (number | null)[]
+  /**
+   * A polled reading (TIP, its target, WGDC) arrives about once a second on its own cadence, so most points between two
+   * readings carry none. The line is drawn across a run of no reading at most this long (the app's freshness window) and
+   * breaks at a longer one. Absent: every run of no reading is a gap.
+   */
+  spanGapsMs?: number
 }
 
 export interface ChartSpec {

@@ -3,7 +3,7 @@
 // all following the one range and cursor (lib/selection.ts). Charts are described as data (lib/chartSpec.ts) and drawn
 // by the adapter (components/chart/), which loads the chart engine with this view only.
 import { useMemo } from 'react'
-import { useCurrentDrive, useStore } from '../../store'
+import { useCurrentDrive } from '../../store'
 import { overviewCharts, type ChartSpec } from '../../lib/chartSpec'
 import { driveSpanMs, useDriveRange } from '../../lib/selection'
 import { OVERVIEW_WHOLE_DRIVE_ONLY, summaryInRange } from '../../lib/rangeSummary'
@@ -14,8 +14,7 @@ import { fmtDuration, fmtNumber, useUnitFormatters } from '../../lib/format'
 import { DISTANCE_ESTIMATE_NOTE, isDistanceEstimate } from '../../lib/distance'
 import { baroLine, perfRunLines } from '../../lib/overviewFacts'
 import { DriveChart } from '../chart/DriveChart'
-import { RangeStrip } from '../chart/RangeStrip'
-import { GpsMap } from '../charts/GpsMap'
+import { DriveTop } from './DriveTop'
 
 export function OverviewView() {
   const { state, session } = useCurrentDrive()
@@ -23,7 +22,6 @@ export function OverviewView() {
   const trip = session?.trip ?? null
   const points = useMemo(() => trip?.points ?? [], [trip])
   const range = useDriveRange(points)
-  const cursor = useStore((s) => s.selection.cursor)
   const spanMs = useMemo(() => driveSpanMs(points), [points])
   const specs = useMemo(() => overviewCharts(points, { unitSystem: fmt.unitSystem, boostUnit: fmt.boostUnit }),
     [points, fmt.unitSystem, fmt.boostUnit])
@@ -51,7 +49,6 @@ export function OverviewView() {
   const s = trip.summary
   const orDash = (v: number | null | undefined, f: (v: number) => string) => (v == null || !Number.isFinite(v) ? '—' : f(v))
   const runs = perfRunLines(trip.perfRuns)
-  const strip = specs.find((c) => c.series.length > 0) ?? null
   const headline: { label: string; value: string; note?: string }[] = [
     { label: 'Distance', value: ranged ? orDash(ranged.distanceKm, fmt.distance) : fmt.distance(s.distanceKm),
       note: ranged || isDistanceEstimate(s) ? DISTANCE_ESTIMATE_NOTE : undefined },
@@ -76,11 +73,7 @@ export function OverviewView() {
   return (
     <div className="a-overview">
       {about}
-      <div className="a-top">
-        <GpsMap points={points} peakEvents={s.peakEvents} bookmarks={trip.bookmarks} height="clamp(140px, 26vh, 320px)"
-          range={range} cursor={cursor} />
-        <RangeStrip spec={strip} spanMs={spanMs} />
-      </div>
+      <DriveTop trip={trip} />
       <section aria-labelledby="ov-numbers">
         <h2 id="ov-numbers" className="a-h2">{ranged ? 'This range' : 'Whole drive'}</h2>
         <dl className="a-headline">
