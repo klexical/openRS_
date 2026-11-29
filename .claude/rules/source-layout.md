@@ -52,7 +52,9 @@ can/
                             (none after a possibly delivered one, #333; Request capture: one PCM request at a time, up to
                             2,000 ms, after a possibly delivered write too, gated with a PCM probe, #209); certainly-not-sent
                             writes withdrawn;
-                            7F 22 78 keeps the request outstanding (PcmRequestLedger, #216). OPENRS? probe schedule
+                            7F 22 78 keeps the request outstanding (PcmRequestLedger, #216). The BCM and extended-session
+                            pollers take turns per module: a read waits ≤ 300 ms for the other poller's last read there (#633).
+                            OPENRS? probe schedule
                             on its own coroutine (×3, give-up 13 s, late replies accepted, #220); DTC frames diverted by
                             service ID (#215)
                             Command response channel routes +FRS: lines separately from SLCAN frames
