@@ -1,7 +1,7 @@
 import type { TripPoint } from '../types/session'
 import { colors, modeColors } from '../styles/tokens'
 
-export interface GForceSample { latG: number; speedKph: number; driveMode: string }
+export interface GForceSample { latG: number; speedKph: number | null; driveMode: string }
 
 /**
  * G-force scatter samples: moving samples only, stride-downsampled to about `target` dots for long drives —
@@ -11,7 +11,7 @@ export interface GForceSample { latG: number; speedKph: number; driveMode: strin
 export function gForceSamples(points: TripPoint[], target = 2000): GForceSample[] {
   const valid: GForceSample[] = []
   for (const p of points) {
-    if (Math.abs(p.latG) > 0.01 || p.speedKph > 5) valid.push({ latG: p.latG, speedKph: p.speedKph, driveMode: p.driveMode })
+    if (Math.abs(p.latG) > 0.01 || (p.speedKph ?? 0) > 5) valid.push({ latG: p.latG, speedKph: p.speedKph, driveMode: p.driveMode })
   }
   if (valid.length <= target) return valid
 

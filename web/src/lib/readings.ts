@@ -11,8 +11,8 @@ export const tempReading = (v: number): number | null => (Number.isFinite(v) && 
 /** Non-negative polled value (fuel %, throttle %, tyre pressure) or null for the −1 sentinel. */
 export const pctReading = (v: number): number | null => (Number.isFinite(v) && v >= 0 ? v : null)
 
-/** Any other number — only NaN / Infinity from a malformed row is missing. */
-export const numReading = (v: number): number | null => (Number.isFinite(v) ? v : null)
+/** Any other number — only NaN / Infinity from a malformed row, or a field the point has no reading for (null), is missing. */
+export const numReading = (v: number | null): number | null => (v != null && Number.isFinite(v) ? v : null)
 
 export type TripChartRow = Record<string, number | null>
 

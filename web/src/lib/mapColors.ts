@@ -24,6 +24,7 @@ export const colorModes: { id: ColorMode; label: string }[] = [
 export function pointColor(point: TripPoint, mode: ColorMode, boostSource: BoostSource | null = null): string {
   switch (mode) {
     case 'speed':
+      if (point.speedKph == null) return colors.dim // no speed reading (#515) — never drawn as standing
       if (point.speedKph < 60) return colors.ok
       if (point.speedKph < 100) return colors.cyan
       if (point.speedKph < 140) return colors.warn

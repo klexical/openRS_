@@ -74,7 +74,8 @@ export interface TripPoint {
   boostPsi: number | null
   /** Which measurement boostPsi is (lib/boost.ts); null / absent = source not recorded (older exports). */
   boostSource?: BoostSource | null
-  speedKph: number
+  /** km/h, or null when the point has no current speed reading (#515: an empty speed_kph — never 0 for "none"). */
+  speedKph: number | null
   coolantC: number
   oilTempC: number
   rduTempC: number

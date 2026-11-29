@@ -16,8 +16,9 @@ const speedBands: { min: number; max: number; color: string; label: string }[] =
   { min: 140, max: Infinity, color: colors.orange, label: '140+' },
 ]
 
-function dotColor(point: { speedKph: number; driveMode: string }, colorBy: ColorBy): string {
+function dotColor(point: { speedKph: number | null; driveMode: string }, colorBy: ColorBy): string {
   if (colorBy === 'mode') return modeDotColor(point.driveMode)
+  if (point.speedKph == null) return colors.dim // no speed reading (#515)
   for (const b of speedBands) {
     if (point.speedKph < b.max) return b.color
   }
