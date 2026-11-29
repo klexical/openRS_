@@ -67,7 +67,7 @@ describe('#384 ticket 09: "What\'s new" is shown once after the update, not on a
     await decided()
     expect(app.useStore.getState().whatsNewOpen).toBe(false)     // the decision itself (the dialog loads lazily)
     expect(whatsNew()).toBeNull()
-    expect(SEEN()).toBe('slice-2')                               // a fresh install is marked seen without showing it
+    expect(SEEN()).toBe('slice-3')                               // a fresh install is marked seen without showing it
     app = await boot()
     await decided()
     expect(app.useStore.getState().whatsNewOpen).toBe(false)
@@ -78,17 +78,28 @@ describe('#384 ticket 09: "What\'s new" is shown once after the update, not on a
     await earlierVisit()
     await boot()
     const dialog = await screen.findByRole('dialog', { name: "What's new" }, { timeout: 3000 })
-    expect(within(dialog).getByText('Home is the list of drives, with addresses')).toBeInTheDocument()     // web/CHANGELOG.md
-    // slice 3's section is newer, but this dialog speaks of slice 2: none of slice 3's titles (#416 ticket 4)
-    expect(within(dialog).queryByText("What's new shows the update it speaks of")).toBeNull()
+    // #416 ticket 9: slice 3's last delivery moves the release to slice 3, so the dialog speaks of slice 3's section
+    expect(within(dialog).getByText('A drive opens on Overview, with the route and a strip of the whole drive fixed at the top')).toBeInTheDocument()
+    expect(within(dialog).getByText("A drive's Engine view shows the boost it asked for against what it got")).toBeInTheDocument()
+    expect(within(dialog).queryByText('Home is the list of drives, with addresses')).toBeNull()             // slice 2's
     expect(screen.getByRole('region', { name: 'Drives' })).toBeInTheDocument()                             // the list is behind it
     fireEvent.click(within(dialog).getByRole('button', { name: 'Got it' }))
     expect(whatsNew()).toBeNull()
-    expect(SEEN()).toBe('slice-2')
+    expect(SEEN()).toBe('slice-3')
     const again = await boot()
     await decided()
     expect(again.useStore.getState().whatsNewOpen).toBe(false)   // the decision itself (the dialog loads lazily)
     expect(whatsNew()).toBeNull()
+  })
+
+  it('someone who saw slice 2\'s What\'s new is shown slice 3\'s once (#416 ticket 9)', async () => {
+    await earlierVisit()
+    localStorage.setItem('sapphire_whats_new_seen', 'slice-2')
+    await boot()
+    const dialog = await screen.findByRole('dialog', { name: "What's new" }, { timeout: 3000 })
+    expect(within(dialog).getByText("A drive's Engine view shows the boost it asked for against what it got")).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Got it' }))
+    expect(SEEN()).toBe('slice-3')
   })
 
   it('a browser upgraded from storage version 1 is shown it too', async () => {
@@ -128,7 +139,7 @@ describe('#384 ticket 09: "What\'s new" is shown once after the update, not on a
     await boot('#/settings')
     fireEvent.click(await screen.findByRole('button', { name: "What's new" }, { timeout: 3000 }))
     const dialog = await screen.findByRole('dialog', { name: "What's new" }, { timeout: 3000 })
-    expect(within(dialog).getByText('Home is the list of drives, with addresses')).toBeInTheDocument()
+    expect(within(dialog).getByText('A drive opens on Overview, with the route and a strip of the whole drive fixed at the top')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Got it' }))
     expect(whatsNew()).toBeNull()
   })
@@ -143,7 +154,7 @@ describe('#384 ticket 09: "What\'s new" is shown once after the update, not on a
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Skip the backup' }))
     await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Clear all' })) })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(SEEN()).toBe('slice-2')                               // Clear all left the answer (QA F7: held directly)
+    expect(SEEN()).toBe('slice-3')                               // Clear all left the answer (QA F7: held directly)
     const again = await boot()
     await decided()
     expect(again.useStore.getState().whatsNewOpen).toBe(false)

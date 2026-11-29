@@ -20,7 +20,7 @@ function memoryStorage(): Storage {
 }
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })

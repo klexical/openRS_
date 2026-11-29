@@ -46,6 +46,24 @@ export interface SessionMeta {
 
 // ── Trip ──
 
+/** One row of the app's knock table (openrs_knock_csv_v2); null = no reading in that cell. */
+export interface KnockEvent {
+  ts: number
+  /** Knock retard, degrees. */
+  krDeg: number
+  rpm: number | null
+  /** Boost, gauge psi, by [boostSource]; null when the app had no reading. */
+  boostPsi: number | null
+  iatC: number | null
+  throttlePct: number | null
+  gear: number | null
+  lat: number | null
+  lng: number | null
+  /** 1–4; 0 = a row from before the app recorded the cylinder (cylinder 1 only). */
+  cylinder: number | null
+  boostSource: BoostSource | null
+}
+
 export interface TripData {
   points: TripPoint[]
   summary: TripSummary
@@ -55,6 +73,12 @@ export interface TripData {
   thermalProgression?: ThermalProgression
   /** User-placed bookmarks during recording (from profile JSON). */
   bookmarks?: Bookmark[]
+  /**
+   * The drive's own knock table (#416 ticket 8), one entry per row. Absent: the import had no knock table for this drive
+   * (the app writes one only when it caught an event, and its knock reading is not yet confirmed on a car, #337), so
+   * knock was not checked; never read as "no knock".
+   */
+  knockEvents?: KnockEvent[]
   /** Aggression score 0–100 (from profile JSON). */
   aggressionScore?: number
   /** Pre-computed mode timeline segments (from profile JSON). */

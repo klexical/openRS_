@@ -1,6 +1,6 @@
 import JSZip from 'jszip'
 import type {
-  Session, SessionMeta, TripData, TripPoint, TripSummary, PeakEvent,
+  Session, SessionMeta, TripData, TripPoint, TripSummary, PeakEvent, KnockEvent,
   DiagnosticData, DtcEntry, CanFrame, FpsSample, SessionEvent, DecodeEntry, ProbeResult,
   DriveProfile, Bookmark, ThermalProgression, ModeTimelineEntry, NrcSuppression,
   FreezeFrameEntry,
@@ -138,6 +138,7 @@ async function importBatchZipInner(zip: JSZip, manifest: ExportManifest | null, 
     if (profileFile) {
       await mergeProfileJson(zip, profileFile, trip)
     }
+    await mergeKnockTable(zip, csvFile, trip)
 
     // DTC data (shared across batch — use first found)
     const dtcResults = await parseDtcData(zip, manifest)
@@ -207,6 +208,44 @@ function findProfileFor(zip: JSZip, manifest: ExportManifest | null, csvFile: st
   return csvId && profileId && csvId !== profileId ? null : candidates[0]
 }
 
+/**
+ * The drive's own knock table (#416 ticket 8): `drive_knock_<ts>.csv` beside `drive_<ts>.csv`, or
+ * `drive_<id>_<ts>_knock.csv` beside `drive_<id>_<ts>.csv` in a batch export, by that exact name only. The app writes it
+ * only when it caught an event; the session knock log (`drive_knock_session_*`) covers the connection, not the drive, and
+ * is never taken. No table: [TripData.knockEvents] stays absent (not read), never an empty list.
+ */
+async function mergeKnockTable(zip: JSZip, csvFile: string, trip: TripData): Promise<void> {
+  const name = baseName(csvFile), dir = dirName(csvFile)
+  const batch = name.match(BATCH_CSV), single = name.match(SINGLE_CSV)
+  const expected = batch ? `${dir}drive_${batch[1]}_${batch[2]}_knock.csv` : single ? `${dir}drive_knock_${single[1]}.csv` : null
+  const file = expected ? zip.files[expected] : undefined
+  if (!file || file.dir) return
+  const lines = (await file.async('string')).replace(/^\uFEFF/, '').split('\n').map((l) => l.replace(/\r$/, ''))
+    .filter((l) => l.trim() !== '' && !l.startsWith('#'))
+  if (lines.length === 0) return
+  const headers = lines[0].split(',').map((h) => h.trim())
+  const num = (v: string | undefined): number | null => {
+    const t = (v ?? '').trim()
+    const n = t === '' ? NaN : parseFloat(t)
+    return Number.isFinite(n) ? n : null
+  }
+  const events: KnockEvent[] = []
+  for (const line of lines.slice(1)) {
+    const cells = line.split(',')
+    const row: Record<string, string> = {}
+    headers.forEach((h, i) => { row[h] = cells[i] ?? '' })
+    const ts = num(row['timestamp_ms']), krDeg = num(row['kr_deg'])
+    if (ts === null || krDeg === null) continue
+    const source = (row['boost_source'] ?? '').trim()
+    events.push({
+      ts, krDeg, rpm: num(row['rpm']), boostPsi: num(row['boost_psi']), iatC: num(row['iat_c']), throttlePct: num(row['throttle_pct']),
+      gear: num(row['gear_est']), lat: num(row['lat']), lng: num(row['lng']), cylinder: num(row['cylinder']),
+      boostSource: source === '' || source === 'NONE' ? null : parseBoostSource(source),
+    })
+  }
+  trip.knockEvents = events
+}
+
 async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, filename: string, notes: string[] = []): Promise<Session> {
   const id = crypto.randomUUID()
   const trip = await parseTripData(zip, manifest)
@@ -218,6 +257,7 @@ async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, fi
     if (profileFile) {
       await mergeProfileJson(zip, profileFile, trip)
     }
+    await mergeKnockTable(zip, csvFiles[0], trip)
   }
 
   // Prefer DTC JSON over TXT when available

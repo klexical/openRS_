@@ -47,7 +47,7 @@ beforeEach(async () => {
   ;(await import('./lib/storage')).closeStorage()
   gate.failLoad.clear()
   vi.stubGlobal('localStorage', memoryStorage())
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
   window.history.replaceState(null, '', '/')
 })

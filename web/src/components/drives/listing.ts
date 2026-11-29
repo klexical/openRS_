@@ -47,8 +47,8 @@ export interface ListFilter { search: string; warnings: boolean; laps: boolean }
 
 /**
  * The list's search and quick filters (#384 ticket 04). Search: every word of the text, in any case, must be found in the
- * drive's name, its tags or its dates as the list writes them. "With warnings": a warning found (fault codes and gaps,
- * the causes checked in this delivery). "With laps": the drive has laps.
+ * drive's name, its tags or its dates as the list writes them. "With warnings": a warning found from any of the four
+ * causes (fault codes, recording gaps, critical temperatures, knock; #416 ticket 8). "With laps": the drive has laps.
  */
 export function matches(d: DriveRecord, f: ListFilter): boolean {
   if (f.warnings && !d.hasWarnings) return false

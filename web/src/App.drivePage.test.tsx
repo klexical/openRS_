@@ -67,7 +67,7 @@ async function shows(name: string) {
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')     // no dialog over the page
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')     // no dialog over the page
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/') })

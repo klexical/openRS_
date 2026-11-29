@@ -5,8 +5,8 @@
 //
 // Each ask states its failure contract: "rejects" means nothing was mirrored and the error reaches the caller, as today.
 import { useStore } from '../store'
-import { clearAllDrives, deleteDrives, fillBestLap, listDrives, loadDrive, renameDrive, setDriveNote, setDriveTags, storeImported,
-  type DriveRecord, type ImportOutcome } from './storage'
+import { clearAllDrives, deleteDrives, fillBestLap, fillWarnings, listDrives, loadDrive, renameDrive, setDriveNote, setDriveTags, storeImported,
+  WARNINGS_VERSION, type DriveRecord, type ImportOutcome } from './storage'
 import type { Session } from '../types/session'
 import type { FileResult, ImportProgress } from './importFiles'
 import type { RestoreOutcome } from './backup'
@@ -22,8 +22,28 @@ export async function loadList(): Promise<void> {
     const drives = await listDrives()
     store().setDrives(drives)
     store().setDrivesLoaded(true)
+    void fillStoredWarnings(drives)
   } catch (err) {
     console.error('[Sapphire] Failed to load drives from IndexedDB:', err)
+  }
+}
+
+/**
+ * The background pass (#416 ticket 8): each drive stored before knock events and critical temperatures were causes gets
+ * them worked out from its stored points, one drive per task so the page never waits, and mirrored into the list as it
+ * lands. A failure stops the pass and changes nothing more (the drive keeps "not checked"); the next start tries again.
+ */
+async function fillStoredWarnings(drives: DriveRecord[]): Promise<void> {
+  for (const d of drives) {
+    if ((d.warningsVersion ?? 0) >= WARNINGS_VERSION) continue
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    try {
+      const rec = await fillWarnings(d.id)
+      if (rec && store().drives.some((x) => x.id === rec.id)) store().updateDrive(rec)
+    } catch (err) {
+      console.warn('[Sapphire] Could not work out a stored drive\'s warnings:', err)
+      return
+    }
   }
 }
 
