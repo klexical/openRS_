@@ -38,7 +38,6 @@ static frs_state_t s_state = {
     .frame_260_valid      = false,
     .can_tx_errors        = 0,
     .can_bus_off          = false,
-    .abs_reachable        = false,
 };
 
 void frs_init(void) {
@@ -617,10 +616,11 @@ void frs_set_sleep_threshold(float volts) {
 }
 
 // ── Boot apply task ──────────────────────────────────────────
-// Waits for the CAN templates (the bus is up), then runs the read-only ABS UDS probe (TesterPresent + ReadDID to
-// 0x760). It sends no drive mode, ESC or start-stop button press (#628): older firmware restored the last app-set drive mode and ESC here — Drift and ESC Off included —
-// and pressed start-stop blind (a press toggles; the firmware reads no start-stop state, so a press could turn it back
-// on). The car keeps its own start-up modes; a press happens only on a request from the app.
+// Waits for the CAN templates (the bus is up) and logs it. It sends nothing to the car: no drive mode, ESC or
+// start-stop button press (#628) and no ABS UDS probe (#643). Older firmware restored the last app-set drive mode and
+// ESC here — Drift and ESC Off included — pressed start-stop blind (a press toggles; the firmware reads no start-stop
+// state), and sent TesterPresent + ReadDID to 0x760 while reporting the ABS module reachable whatever the answer.
+// A frame reaches the car only on a request from the app.
 static void frs_boot_apply_task(void *arg) {
     const int max_wait_ms = 10000;
     const int poll_ms = 200;
@@ -654,14 +654,6 @@ static void frs_boot_apply_task(void *arg) {
     if (ass_kill) {
         ESP_LOGI(TAG, "Boot apply: start-stop kill is on, but start-stop state is unknown — no press (#628)");
     }
-
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    ESP_LOGI(TAG, "Boot apply: running ABS module UDS probe");
-    frs_uds_probe_abs();
-
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    s_state.abs_reachable = true;  // updated by probe logs; default optimistic
-    xSemaphoreGive(s_state_mutex);
 
     ESP_LOGI(TAG, "Boot apply: complete");
     vTaskDelete(NULL);

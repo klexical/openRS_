@@ -35,7 +35,6 @@ void frs_nvs_save_ass_kill(bool e) { (void)e; }
 void frs_nvs_save_sleep_threshold(uint16_t mv) { (void)mv; }
 void frs_uds_init(void) {}
 void frs_uds_handle_response(uint32_t id, const uint8_t *d, uint8_t n) { (void)id; (void)d; (void)n; }
-void frs_uds_probe_abs(void) {}
 static int tx(uint32_t id, const uint8_t *d, uint8_t n, uint32_t t) { (void)id; (void)d; (void)n; (void)t; tx_frames++; return 0; }
 
 /** Fresh session in ESC On with a 0x260 template; runs one ESC request to [target] with [frames] scheduled. */

@@ -332,6 +332,20 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  firmware-host-tests:
+    # #650: the host tests in firmware/tests/run.sh compile the real focusrs sources against host stubs (FreeRTOS, TWAI,
+    # NVS) with the system C compiler. Nothing is built for an adapter, flashed or sent to a car.
+    name: Firmware Host Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run firmware host tests
+        run: sh firmware/tests/run.sh
+
   verify-firmware:
     name: Verify Firmware Binaries
     runs-on: ubuntu-latest

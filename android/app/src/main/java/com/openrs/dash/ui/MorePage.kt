@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.OpenRSDashApp
 import com.openrs.dash.can.FirmwareCommandSender
+import com.openrs.dash.can.FirmwareStartupRestore
 import com.openrs.dash.can.WicanApi
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
@@ -329,6 +330,11 @@ import kotlinx.coroutines.launch
                             MonoLabel("Flash openrs-fw to unlock CAN write, LC, Auto Start-Stop & more.",
                                 11.sp, Mid, letterSpacing = 0.2.sp)
                         }
+                    }
+                    // #628: firmware older than USB v1.62 / PRO v1.3 restores the last drive mode and ESC at start-up
+                    if (isFw && !com.openrs.dash.demo.DemoMode.isActive && FirmwareStartupRestore.mayRestoreModes(fwLabel)) {
+                        MonoLabel(FirmwareStartupRestore.WARNING, 11.sp, Warn, letterSpacing = 0.2.sp,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp))
                     }
 
                     // Device info from WiCAN /check_status (WiFi only)

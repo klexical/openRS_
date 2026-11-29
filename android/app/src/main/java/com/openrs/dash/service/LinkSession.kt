@@ -1,6 +1,7 @@
 package com.openrs.dash.service
 
 import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.can.DriveModeRequests
 import com.openrs.dash.data.LiveTelemetry
 import com.openrs.dash.data.PerfRunEntity
 import com.openrs.dash.data.VehicleState
@@ -124,7 +125,11 @@ internal class LinkSession(
                 }
                 decoded != null -> {
                     // #194 — stamp CAN-sourced fields (unchanged reports ≤1/s per ID, see stampFresh) so THERMAL availability works
-                    val updated = CanDecoder.stampFresh(canId, current, decoded, System.currentTimeMillis())
+                    val now = System.currentTimeMillis()
+                    val updated = CanDecoder.stampFresh(canId, current, decoded, now)
+                    // #628: log a mode change the app did not ask for (older firmware changed it at start-up unseen)
+                    DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, now)
+                        ?.let { DiagnosticLogger.event("DM_CHANGE", it) }
                     DiagnosticLogger.logFrame(canId, data, updated, CanDecoder.describeDecoded(canId, updated, data),
                         CanDecoder.validateDecoded(canId, updated))
                     updated

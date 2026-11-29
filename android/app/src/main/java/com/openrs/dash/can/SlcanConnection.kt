@@ -676,6 +676,10 @@ class SlcanConnection(
                     DiagnosticLogger.event("FIRMWARE", "Reply recognized: openRS_ $version after probe " +
                         "${probesSent.get()} of $probeTotal ($kind, +${fromAttempt()} ms" +
                         "${if (verdictDone.get()) ", late reply after the verdict" else ""})")
+                    if (FirmwareStartupRestore.mayRestoreModes("openRS_ $version")) {
+                        DiagnosticLogger.event("FIRMWARE", "Older than USB v1.62 / PRO v1.3: may change the drive mode " +
+                            "and ESC by itself at start-up (#628)")
+                    }
                 }
                 publish(FirmwareStatus(openRs = false, probing = true, label = transport.stockFirmwareLabel))
                 if (firstLine != null && firstLine.startsWith("OPENRS:")) detected(firstLine)

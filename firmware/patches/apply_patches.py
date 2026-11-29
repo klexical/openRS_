@@ -128,15 +128,14 @@ static esp_err_t frs_get_handler(httpd_req_t *req)
     snprintf(json, sizeof(json),
         "{\"driveMode\":%d,\"escMode\":%d,"
         "\"lcEnabled\":%s,\"assKill\":%s,\"battMv\":%lu,\"sleepMv\":%u,"
-        "\"canTxErrors\":%d,\"canBusOff\":%s,\"absReachable\":%s}",
+        "\"canTxErrors\":%d,\"canBusOff\":%s}",
         s->drive_mode, s->esc_mode,
         s->lc_enabled ? "true" : "false",
         s->ass_kill   ? "true" : "false",
         (unsigned long)s->battery_mv,
         (unsigned)s->sleep_threshold_mv,
         s->can_tx_errors,
-        s->can_bus_off    ? "true" : "false",
-        s->abs_reachable  ? "true" : "false");
+        s->can_bus_off    ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, strlen(json));
 }

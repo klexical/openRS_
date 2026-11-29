@@ -1,5 +1,5 @@
-// Host test (#628): adapter start-up sends no drive mode, ESC or button command to the car on its own (the read-only
-// ABS UDS probe remains; stubbed here). Runs the real focusrs.c (CAN parser, boot
+// Host test (#628, #643): adapter start-up sends no frame to the car on its own: no drive mode, ESC or button
+// command, no ABS UDS probe. Runs the real focusrs.c (CAN parser, boot
 // apply task, drive mode task, ESC task) and the real focusrs_nvs.c against an in-memory NVS (tests/stubs/nvs.h).
 // FreeRTOS, TWAI and ESP log are host stubs; time is a fake clock advanced by vTaskDelay; created tasks run in order.
 // Nothing is built for or flashed to an adapter. Run: firmware/tests/run.sh
@@ -63,12 +63,15 @@ static void run_tasks(void) { while (q_head < q_tail) { int i = q_head++; q_fn[i
 // ── UDS + CAN TX stubs ──────────────────────────────────────────────────────
 void frs_uds_init(void) {}
 void frs_uds_handle_response(uint32_t id, const uint8_t *d, uint8_t n) { (void)id; (void)d; (void)n; }
-void frs_uds_probe_abs(void) {}
+static int abs_probes;   // #643: ABS UDS requests (0x760) sent; counted in tx()
+static int tx_total;     // every frame sent
 static int tx_305, tx_260;
 static int tx(uint32_t id, const uint8_t *d, uint8_t n, uint32_t t) {
     (void)d; (void)n; (void)t;
     if (id == FRS_CAN_ID_DRIVE_MODE_BTN) tx_305++;
     if (id == FRS_CAN_ID_BODY_CTRL) tx_260++;
+    if (id == FRS_UDS_ABS_TX) abs_probes++;
+    tx_total++;
     return 0;
 }
 
@@ -86,7 +89,7 @@ static void bus_up(void) {
     frs_parse_can_frame(FRS_CAN_ID_AWD_MSG, NORMAL, 8);
     frs_parse_can_frame(FRS_CAN_ID_ESC_ABS, ESC_ON, 8);
 }
-static void reset_run(void) { now_ms = 0; n_sched = next_sched = 0; tx_305 = tx_260 = 0; nvs_writes = 0; }
+static void reset_run(void) { now_ms = 0; n_sched = next_sched = 0; tx_305 = tx_260 = 0; nvs_writes = 0; abs_probes = 0; tx_total = 0; }
 
 int main(void) {
     // An adapter that ran older firmware: last app-set mode Drift, ESC Off, start-stop kill on.
@@ -108,6 +111,8 @@ int main(void) {
         CHECK(tx_305 == 0, "start-up: no drive mode button press on 0x305");
         CHECK(tx_260 == 0, "start-up: no ESC or start-stop button press on 0x260");
         CHECK(frs_get_state_copy().drive_mode == FRS_MODE_NORMAL, "start-up: car stays in Normal");
+        CHECK(abs_probes == 0, "start-up: no ABS UDS probe sent (#643)");
+        CHECK(tx_total == 0, "start-up: no frame of any kind sent to the car (#643)");
     }
     {   // 2. A requested drive mode change that the car confirms is not saved for the next start-up
         reset_run(); bus_up();

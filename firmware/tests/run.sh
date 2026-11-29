@@ -12,8 +12,10 @@ cc -std=c99 -Wall -Wextra -Werror -I"$src" \
 cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src" \
    "$here/test_esc_confirm.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" -o "$out/test_esc_confirm"
 "$out/test_esc_confirm"
-# #628: start-up sends no drive mode, ESC or button command to the car (the read-only ABS UDS probe remains); the real focusrs_nvs.c runs against an in-memory NVS (stubs/nvs.h).
+# #628 / #643: start-up sends no frame to the car; the real focusrs_nvs.c runs against an in-memory NVS (stubs/nvs.h).
 cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src" \
    "$here/test_boot_apply.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" "$src/focusrs_nvs.c" -o "$out/test_boot_apply"
 "$out/test_boot_apply"
+# build.sh names its image from the reported version (patches/fw_version.py)
+python3 -m unittest -q "$here/test_fw_version.py"
 rm -rf "$out"
