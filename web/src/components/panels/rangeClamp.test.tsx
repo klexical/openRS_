@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, cleanup, screen } from '@testing-library/react'
 import { useStore } from '../../store'
 import { storeWithSessions } from '../../test/storeState'
-import { DashboardPanel } from './DashboardPanel'
+import { OverviewView } from '../drive/OverviewView'
 import type { Session } from '../../types/session'
 
 // #416 ticket 2: the page stores an address's range as written until the drive is
@@ -22,19 +22,19 @@ const drive: Session = {
       avgFuelEconomy: 0, modeBreakdown: {}, peakEvents: [] } },
   diagnostics: null, meta: { appVersion: '2.2.7', firmwareVersion: 'unknown', sessionStart: new Date(T0).toISOString(), generatedAt: '' },
 }
-const duration = () => screen.getByText('Duration', { selector: 'span' }).parentElement!.textContent
+const duration = () => screen.getByText('Duration', { selector: 'dt' }).parentElement!.textContent
 afterEach(() => { cleanup(); useStore.setState({ selection: { range: null, cursor: null } }) })
 
 describe('#416 ticket 2: a view draws only a range its drive has', () => {
-  it('a range past the drive\'s end, still in the selection: the Dashboard draws the clamped range', () => {
+  it('a range past the drive\'s end, still in the selection: Overview draws the clamped range', () => {
     useStore.setState({ ...storeWithSessions([drive], 'a'), selection: { range: { from: 2000, to: 90_000 }, cursor: null } })
-    render(<DashboardPanel />)
+    render(<OverviewView />)
     expect(duration()).toBe('Duration2s')                     // 0:02 to 0:04, not 88 s
   })
 
-  it('a reversed range in the selection: the Dashboard draws the whole drive', () => {
+  it('a reversed range in the selection: Overview draws the whole drive', () => {
     useStore.setState({ ...storeWithSessions([drive], 'a'), selection: { range: { from: 3000, to: 1000 }, cursor: null } })
-    render(<DashboardPanel />)
+    render(<OverviewView />)
     expect(duration()).toBe('Duration4s')                     // the stored summary, never −2 s
   })
 })

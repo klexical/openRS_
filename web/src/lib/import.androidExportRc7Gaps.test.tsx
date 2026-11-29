@@ -7,8 +7,8 @@ import { tripChartData } from './readings'
 import { pressureChartRows, pressurePeaks, pressureSeries, primaryBoostSource } from './boost'
 import { useStore } from '../store'
 import { useSettings } from '../store/settings'
-import { DashboardPanel } from '../components/panels/DashboardPanel'
-import { TripPanel } from '../components/panels/TripPanel'
+import { OverviewView } from '../components/drive/OverviewView'
+import { overviewCharts } from './chartSpec'
 import type { Session } from '../types/session'
 import { storeWithSessions } from '../test/storeState'
 
@@ -86,34 +86,31 @@ describe('rc.7 release export with both pressure sources missing → Sapphire (#
     expect(peaks.find((e) => e.source === 'TIP_033E')!.value).toBeCloseTo(PSI_TIP * KPA_PER_PSI, 1)
   })
 
-  it('TripPanel names the sources and the selected unit', () => {
-    useSettings.setState({ boostUnit: 'kPa' })
-    useStore.setState(storeWithSessions([session], session.id))
-    const { container } = render(<TripPanel />)
-    expect(container.textContent).toContain('Pressure (kPa)')              // two sources on one chart
-    expect(container.textContent).not.toContain('(PSI)')
+  it('Overview\'s boost chart names both sources, in the selected unit, on one chart', () => {
+    const boost = overviewCharts(session.trip!.points, { unitSystem: 'metric', boostUnit: 'kPa' }).find((c) => c.id === 'boost')!
+    expect(boost.unit).toBe('kPa')
+    expect(boost.series.map((x) => x.role).sort()).toEqual(['boostCan', 'boostTip'])
   })
 
-  it('Dashboard trace series: TIP only, one value per sample, null where TIP was not measured', () => {
+  it('the boost trace series: TIP only, one value per sample, null where TIP was not measured', () => {
     expect(primaryBoostSource(session.trip!.points)).toBe('TIP_033E')
     const series = pressureSeries(session.trip!.points, 'TIP_033E', 'bar')
     expect(series).toHaveLength(72)
     expect(runs(series.map((v) => (v == null ? 'gap' : 'v')))).toEqual([['v', 19], ['gap', 24], ['v', 29]])
   })
 
-  it('DashboardPanel trace: the gap breaks the line, samples keep their positions, unit converted', () => {
+  it('Overview: the gap breaks the boost line, samples keep their positions, unit converted', () => {
+    const boost = overviewCharts(session.trip!.points, { unitSystem: 'metric', boostUnit: 'bar' }).find((c) => c.id === 'boost')!
+    const tip = boost.series.find((x) => x.role === 'boostTip')!.values
+    expect(tip).toHaveLength(72)                                           // one value per sample, never compacted
+    expect(runs(tip.map((v) => (v == null ? 'gap' : 'v')))).toEqual([['v', 19], ['gap', 24], ['v', 29]])
+    expect(Math.max(...tip.filter((v): v is number => v != null))).toBeCloseTo(PSI_TIP * KPA_PER_PSI / 100, 3)
     act(() => {
       useSettings.setState({ boostUnit: 'bar' })
       useStore.setState(storeWithSessions([session], session.id))
     })
-    const { container } = render(<DashboardPanel />)
-    expect(container.textContent).toContain('TIP Trace')
-    expect(container.textContent).toMatch(/0[.,]62\s*bar/)                 // 8.95 psi peak shown in bar
-    const card = [...container.querySelectorAll('span')].find((s) => s.textContent === 'TIP Trace')!.parentElement!
-    const paths = [...card.querySelectorAll('path')].map((p) => p.getAttribute('d') ?? '')
-    const line = paths.find((d) => d.startsWith('M') && !d.includes('Z'))!
-    expect(line.match(/M/g)).toHaveLength(2)                              // [0..18] and [43..71], not joined
-    expect(line.endsWith('120.0,' + line.split(',').pop())).toBe(true)    // last sample at the right edge
-    expect(paths.some((d) => d.includes('Z') && d.length > 2)).toBe(false) // no fill drawn across the gap
+    const { container } = render(<OverviewView />)
+    const dt = [...container.querySelectorAll('dt')].find((e) => e.textContent!.startsWith('Peak boost'))!
+    expect(dt.nextElementSibling!.textContent).toMatch(/0[.,]62\s*bar/)  // 8.95 psi peak shown in bar
   })
 })

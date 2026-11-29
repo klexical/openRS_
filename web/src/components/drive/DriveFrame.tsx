@@ -8,11 +8,11 @@ import { lazyChunk } from '../ui/lazyChunk'
 
 const Views = lazyChunk(() => import('./DriveViews').then((m) => m.DriveViews), 'this drive')
 
-const LABELS: Record<DriveView, string> = { overview: 'Overview', dashboard: 'Dashboard', trip: 'Trip', diagnostics: 'Diagnostics' }
+const LABELS: Record<DriveView, string> = { overview: 'Overview', charts: 'More charts', diagnostics: 'Diagnostics' }
 
 /**
- * One drive at `#/drive/<id>` (#384 ticket 03): its name, the way back to the list, and today's Dashboard, Trip and
- * Diagnostics views reached from the drive. The old views keep their own layout and colours (slice 3 replaces them).
+ * One drive at `#/drive/<id>` (#384 ticket 03): its name, the way back to the list, and its Overview, More charts and
+ * Diagnostics views. More charts and Diagnostics keep their older layout and colours until slice 4 replaces them.
  * The drive is the Drive library's Current drive (#416 ticket 1): the page and its views read it through
  * `useCurrentDrive`, and show it only once it is the drive this address names.
  * The address names the view and the time range (#416 ticket 2): the range goes into the one selection

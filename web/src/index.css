@@ -332,3 +332,7 @@
 .look-a .a-baro { color: var(--a-mid); margin: 10px 0 0; font-size: 0.9em; }
 .look-a .a-runs { margin: 0; padding-left: 1.2em; }
 .look-a .a-runs li { margin: 2px 0; }
+.look-a .a-about { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: space-between; margin-top: 10px; font-size: 0.85em; color: var(--a-mid); }
+.look-a .a-about p { margin: 0; display: flex; gap: 12px; flex-wrap: wrap; }
+.look-a .a-about .a-warn { color: var(--a-warn-text); flex-basis: 100%; }
+.look-a .a-tag { border: 1px solid var(--a-brd2); border-radius: 6px; padding: 0 6px; color: var(--a-ink); }

@@ -1,0 +1,1 @@
+- **The Dashboard view** — Overview replaces it: its headline numbers, route and charts are on Overview, its tyre-pressure card and observer's notes under More charts. Its gauges, sparkline trace and metric cards went with it (`DashboardPanel.tsx`, `GaugeChart.tsx`, `Sparkline.tsx`, `MetricCard.tsx`). ([#416](https://github.com/klexical/openRS_/issues/416))

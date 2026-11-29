@@ -24,7 +24,7 @@ function drive(id: string, name: string, startOffsetMs = 0): Session {
         peakBoostPsi: null, peakLatG: 0, peakLongG: 0, peakSpeedKph: 44, peakCoolantC: 90, peakOilTempC: 95, avgRpm: 3000,
         avgFuelEconomy: 0, modeBreakdown: {}, peakEvents: [] } },
     diagnostics: null,
-    meta: { appVersion: '2.2.7', firmwareVersion: 'unknown', sessionStart: new Date(t0).toISOString(), generatedAt: '' },
+    meta: { appVersion: `2.2.7-${id}`, firmwareVersion: 'unknown', sessionStart: new Date(t0).toISOString(), generatedAt: '' },
   }
 }
 
@@ -55,8 +55,12 @@ async function list() {
   return root
 }
 const pageName = () => screen.getByRole('heading', { level: 1 }).textContent
-/** The name the open view shows: the Dashboard's heading, drawn from the drive the view was given. */
-const viewName = () => screen.queryByRole('heading', { level: 2 })?.textContent ?? null
+/** The drive the open view was drawn from: Overview's app version, which each invented drive ends with its id. */
+const NAMES: Record<string, string> = { a: 'Invented loop', b: 'Invented commute' }
+const viewName = () => {
+  const v = document.querySelector('.a-about span')?.textContent?.match(/^App v2\.2\.7-(\w+)$/)?.[1]
+  return v ? NAMES[v] ?? v : null
+}
 async function shows(name: string) {
   await waitFor(() => { expect(pageName()).toBe(name); expect(viewName()).toBe(name) }, { timeout: 3000 })
 }
@@ -88,8 +92,8 @@ describe('#416 ticket 1: the page shows the drive its address names, read from t
     const seen: string[] = []
     const watch = new MutationObserver(() => {
       const h1 = document.querySelector('h1')?.textContent
-      const h2 = document.querySelector('h2')?.textContent
-      if (h1 && h2 && h1 !== h2) seen.push(`${h1} / ${h2}`)
+      const shown = viewName()
+      if (h1 && shown && h1 !== shown) seen.push(`${h1} / ${shown}`)
     })
     watch.observe(document.body, { childList: true, subtree: true, characterData: true })
     await act(async () => { window.location.hash = '#/drive/b' })
@@ -113,12 +117,11 @@ describe('#416 ticket 1: the page shows the drive its address names, read from t
     await boot('#/drive/a')
     await shows('Invented loop')
     const views = screen.getByRole('navigation', { name: 'Views of this drive' })
-    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Dashboard', 'Trip', 'Diagnostics'])
-    fireEvent.click(within(views).getByRole('button', { name: 'Trip' }))
-    // the view is in the address (ticket 2): the switch lands with the hash change; the Dashboard has a Route heading too
-    await waitFor(() => expect(within(views).getByRole('button', { name: 'Trip' })).toHaveAttribute('aria-pressed', 'true'))
-    expect(await screen.findByRole('heading', { level: 3, name: 'Route' }, { timeout: 3000 })).toBeInTheDocument()
-    expect(viewName()).toBe('Invented loop')
+    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'More charts', 'Diagnostics'])
+    fireEvent.click(within(views).getByRole('button', { name: 'More charts' }))
+    // the view is in the address (ticket 2): the switch lands with the hash change
+    await waitFor(() => expect(within(views).getByRole('button', { name: 'More charts' })).toHaveAttribute('aria-pressed', 'true'))
+    expect(await screen.findByRole('heading', { level: 2, name: 'More charts' }, { timeout: 3000 })).toBeInTheDocument()
     fireEvent.click(within(views).getByRole('button', { name: 'Diagnostics' }))
     await waitFor(() => expect(within(views).getByRole('button', { name: 'Diagnostics' })).toHaveAttribute('aria-pressed', 'true'))
     // this invented drive has no diagnostic log: the view says so for this drive (not "No Session Selected")
@@ -127,30 +130,30 @@ describe('#416 ticket 1: the page shows the drive its address names, read from t
 })
 
 // Ticket 2: one selection holds the page's time range; the address carries the view and the range. Each invented drive
-// has five points a second apart (0:00 to 0:04), RPM 3000, 3100, 3200, 3300, 3400, and a stored Avg RPM of 3000.
-const card = (label: string) => screen.getByText(label, { selector: 'span' }).parentElement!.textContent
+// has five points a second apart (0:00 to 0:04), RPM 3000, 3100, 3200, 3300, 3400, and a stored average RPM of 3000.
+const card = (label: string) => screen.getByText(label, { selector: 'dt' }).parentElement!.textContent
 const readout = () => screen.getByRole('status', { name: 'Range' }).textContent
-const WHOLE_LINE = 'Fuel, aggression, thermal progression and tyre pressures are for the whole drive.'
+const WHOLE_LINE = 'Fuel used, economy and aggression are for the whole drive.'
 
 describe('#416 ticket 2: one selection, held in the address', () => {
   it('loading an address restores the view and the range (a reload keeps the place)', async () => {
     await seed([drive('a', 'Invented loop')])
-    await boot('#/drive/a/trip?range=1000-3000')
-    expect(await screen.findByRole('heading', { level: 3, name: 'Route' }, { timeout: 3000 })).toBeInTheDocument()
+    await boot('#/drive/a/charts?range=1000-3000')
+    expect(await screen.findByRole('heading', { level: 2, name: 'More charts' }, { timeout: 3000 })).toBeInTheDocument()
     expect(readout()).toBe('Range: 0:01 – 0:03 of 0:04')
     expect(screen.getByRole('button', { name: 'Whole drive' })).toBeInTheDocument()
-    expect(window.location.hash).toBe('#/drive/a/trip?range=1000-3000')
+    expect(window.location.hash).toBe('#/drive/a/charts?range=1000-3000')
   })
 
   it('the summary numbers follow the range; "Whole drive" resets it in one step, in place', async () => {
     await seed([drive('a', 'Invented loop')])
     await boot('#/drive/a?range=1000-2000')
-    await waitFor(() => expect(card('Avg RPM')).toMatch(/^Avg RPM3150$/), { timeout: 3000 })   // (3100 + 3200) / 2
+    await waitFor(() => expect(card('Average RPM')).toMatch(/^Average RPM3150$/), { timeout: 3000 })   // (3100 + 3200) / 2
     expect(card('Duration')).toBe('Duration1s')
     expect(screen.getByText(WHOLE_LINE)).toBeInTheDocument()
     const steps = window.history.length
     fireEvent.click(screen.getByRole('button', { name: 'Whole drive' }))
-    await waitFor(() => expect(card('Avg RPM')).toMatch(/^Avg RPM3000$/))                  // the stored summary, as before
+    await waitFor(() => expect(card('Average RPM')).toMatch(/^Average RPM3000$/))                  // the stored summary, as before
     expect(readout()).toBe('Range: Whole drive')
     expect(screen.queryByRole('button', { name: 'Whole drive' })).toBeNull()
     expect(screen.queryByText(WHOLE_LINE)).toBeNull()
@@ -161,22 +164,22 @@ describe('#416 ticket 2: one selection, held in the address', () => {
   it('a change of view keeps the range and adds a Back step; Back restores the view and the range', async () => {
     await seed([drive('a', 'Invented loop')])
     await boot('#/drive/a?range=1000-2000')
-    await waitFor(() => expect(card('Avg RPM')).toMatch(/3150$/), { timeout: 3000 })
+    await waitFor(() => expect(card('Average RPM')).toMatch(/3150$/), { timeout: 3000 })
     const views = screen.getByRole('navigation', { name: 'Views of this drive' })
-    await act(async () => { fireEvent.click(within(views).getByRole('button', { name: 'Trip' })) })
-    await waitFor(() => expect(window.location.hash).toBe('#/drive/a/trip?range=1000-2000'))
-    expect(within(views).getByRole('button', { name: 'Trip' })).toHaveAttribute('aria-pressed', 'true')
+    await act(async () => { fireEvent.click(within(views).getByRole('button', { name: 'More charts' })) })
+    await waitFor(() => expect(window.location.hash).toBe('#/drive/a/charts?range=1000-2000'))
+    expect(within(views).getByRole('button', { name: 'More charts' })).toHaveAttribute('aria-pressed', 'true')
     expect(readout()).toBe('Range: 0:01 – 0:02 of 0:04')
     await act(async () => { window.history.back() })
     await waitFor(() => expect(window.location.hash).toBe('#/drive/a?range=1000-2000'))
-    await waitFor(() => expect(card('Avg RPM')).toMatch(/3150$/))
+    await waitFor(() => expect(card('Average RPM')).toMatch(/3150$/))
   })
 
   it('an unknown view or a garbled range: the first view on the whole drive, no message, the address put right in place', async () => {
     await seed([drive('a', 'Invented loop')])
     await boot('#/drive/a/engine?range=soon')
     const steps = window.history.length
-    await shows('Invented loop')                                                           // the Dashboard: the first view
+    await shows('Invented loop')                                                           // Overview: the first view
     await waitFor(() => expect(window.location.hash).toBe('#/drive/a'))
     expect(readout()).toBe('Range: Whole drive')
     expect(screen.queryAllByRole('alert')).toEqual([])
@@ -185,8 +188,8 @@ describe('#416 ticket 2: one selection, held in the address', () => {
 
   it('a range is clamped to the drive, in the address too; one that covers the drive is the whole drive', async () => {
     await seed([drive('a', 'Invented loop')])
-    await boot('#/drive/a/trip?range=2000-90000')
-    await waitFor(() => expect(window.location.hash).toBe('#/drive/a/trip?range=2000-4000'), { timeout: 3000 })
+    await boot('#/drive/a/charts?range=2000-90000')
+    await waitFor(() => expect(window.location.hash).toBe('#/drive/a/charts?range=2000-4000'), { timeout: 3000 })
     expect(readout()).toBe('Range: 0:02 – 0:04 of 0:04')
     await boot('#/drive/a?range=0-4000')
     await waitFor(() => expect(window.location.hash).toBe('#/drive/a'), { timeout: 3000 })
@@ -196,35 +199,34 @@ describe('#416 ticket 2: one selection, held in the address', () => {
   it('another drive opens on its whole drive: the range was the first drive\'s', async () => {
     await seed([drive('a', 'Invented loop'), drive('b', 'Invented commute', -86_400_000)])
     await boot('#/drive/a?range=1000-2000')
-    await waitFor(() => expect(card('Avg RPM')).toMatch(/3150$/), { timeout: 3000 })
+    await waitFor(() => expect(card('Average RPM')).toMatch(/3150$/), { timeout: 3000 })
     await act(async () => { window.location.hash = '#/drive/b' })
     await shows('Invented commute')
     expect(readout()).toBe('Range: Whole drive')
-    await waitFor(() => expect(card('Avg RPM')).toMatch(/^Avg RPM3000$/))
+    await waitFor(() => expect(card('Average RPM')).toMatch(/^Average RPM3000$/))
   })
 })
 
-// #416 ticket 2: while a range is set, thermal progression (a start, peak and end of the whole drive) is
-// left out on Trip as on the Dashboard. Trip says so in its own line: its tyre-pressure charts follow
-// the range, so the Dashboard's line, which names tyre pressures, would be wrong there.
-const TRIP_LINE = 'Thermal progression and the thermal record are for the whole drive.'   // #315 names the record too
-describe('#416 ticket 2: thermal progression is whole-drive on both views', () => {
+// #416 ticket 2: while a range is set, thermal progression (a start, peak and end of the whole drive) is left out on More
+// charts (the old Trip view). It says so in its own line, not Overview's: its figures that cannot be cut are not Overview's.
+const TRIP_LINE = 'Thermal progression, the thermal record and the TPMS card are for the whole drive.'   // #315 names the record too
+describe('#416 ticket 2: thermal progression is whole-drive on More charts', () => {
   const thermal = { oil: { startC: 40, peakC: 101, endC: 96 }, coolant: { startC: 35, peakC: 92, endC: 90 } }
   const withThermal = () => { const d = drive('a', 'Invented loop'); d.trip!.thermalProgression = thermal; return d }
   const heading = () => screen.queryByRole('heading', { level: 3, name: 'Thermal Progression' })
 
-  it('Trip, while a range is set: no thermal progression, and Trip\'s own line, not the Dashboard\'s', async () => {
+  it('More charts, while a range is set: no thermal progression, and its own line, not Overview\'s', async () => {
     await seed([withThermal()])
-    await boot('#/drive/a/trip?range=1000-2000')
-    expect(await screen.findByRole('heading', { level: 3, name: 'Route' }, { timeout: 3000 })).toBeInTheDocument()
+    await boot('#/drive/a/charts?range=1000-2000')
+    expect(await screen.findByRole('heading', { level: 2, name: 'More charts' }, { timeout: 3000 })).toBeInTheDocument()
     expect(heading()).toBeNull()
     expect(screen.getByText(TRIP_LINE)).toBeInTheDocument()
     expect(screen.queryByText(WHOLE_LINE)).toBeNull()
   })
 
-  it('Trip, on the whole drive: thermal progression as before, no line', async () => {
+  it('More charts, on the whole drive: thermal progression as before, no line', async () => {
     await seed([withThermal()])
-    await boot('#/drive/a/trip')
+    await boot('#/drive/a/charts')
     expect(await screen.findByRole('heading', { level: 3, name: 'Thermal Progression' }, { timeout: 3000 })).toBeInTheDocument()
     expect(screen.queryByText(WHOLE_LINE)).toBeNull()
     expect(screen.queryByText(TRIP_LINE)).toBeNull()

@@ -6,11 +6,10 @@ import { join } from 'node:path'
 import { importZip } from '../../lib/import'
 import { useStore } from '../../store'
 import type { Session } from '../../types/session'
-import { DashboardPanel } from './DashboardPanel'
+import { OverviewView } from '../drive/OverviewView'
 import { TripPanel } from './TripPanel'
 import { ComparePanel } from './ComparePanel'
 import { DrivesPage } from '../drives/DrivesPage'
-import { Sparkline } from '../charts/Sparkline'
 import { storeWithSessions } from '../../test/storeState'
 
 // Leaflet needs a real layout engine; the map is not what these tests are about.
@@ -68,22 +67,22 @@ function expectNoHookErrors() {
 }
 
 describe('hook order across data transitions (same mounted component)', () => {
-  it('DashboardPanel — no sessions → drive → other drive → diagnostics-only → none selected → no sessions', () => {
-    const { container } = render(<DashboardPanel />)
-    expect(container.textContent).toContain('Welcome to Sapphire')
+  it('OverviewView — no sessions → drive → other drive → diagnostics-only → none selected → drive → no sessions', () => {
+    const { container } = render(<OverviewView />)
+    expect(container.textContent).not.toContain('Whole drive')
 
     set(storeWithSessions([driveA, driveB, diagOnly], driveA.id))
-    expect(container.textContent).toContain('1-track')
+    expect(container.textContent).toContain('Whole drive')
     set({ activeSessionId: driveB.id, activeSession: driveB })
-    expect(container.textContent).toContain('3-street-to-race')
+    expect(container.textContent).toContain('Whole drive')
     set({ activeSessionId: diagOnly.id, activeSession: diagOnly })
-    expect(container.textContent).toContain('diag-only')
+    expect(container.textContent).toContain('no drive recording')
     set({ activeSessionId: null, activeSession: null })
-    expect(container.textContent).toContain('No Session Selected')
+    expect(container.textContent).not.toContain('Whole drive')
     set({ activeSessionId: driveA.id, activeSession: driveA })
-    expect(container.textContent).toContain('1-track')
+    expect(container.textContent).toContain('Whole drive')
     set(storeWithSessions([]))
-    expect(container.textContent).toContain('Welcome to Sapphire')
+    expect(container.textContent).not.toContain('Whole drive')
     expectNoHookErrors()
   })
 
@@ -92,14 +91,14 @@ describe('hook order across data transitions (same mounted component)', () => {
     expect(container.textContent).toContain('No Session Selected')
 
     set(storeWithSessions([driveA, driveB, diagOnly], driveA.id))
-    expect(container.textContent).toContain('1-track')
+    expect(container.textContent).toContain('More charts')
     set({ activeSessionId: driveB.id, activeSession: driveB })
-    expect(container.textContent).toContain('3-street-to-race')
+    expect(container.textContent).toContain('More charts')
     set({ activeSessionId: diagOnly.id, activeSession: diagOnly })
     expect(container.textContent).toContain('No Trip Data')
     expect(container.textContent).toContain('diagnostic data but no drive recording')   // points at TRIP → SHARE
     set({ activeSessionId: driveA.id, activeSession: driveA })
-    expect(container.textContent).toContain('1-track')
+    expect(container.textContent).toContain('More charts')
     set(storeWithSessions([]))
     expect(container.textContent).toContain('No Session Selected')
     expectNoHookErrors()
@@ -131,21 +130,6 @@ describe('hook order across data transitions (same mounted component)', () => {
     expect(container.textContent).toContain('diag-only')
     set(storeWithSessions([]))
     expect(container.textContent).toContain('No drives stored')
-    expectNoHookErrors()
-  })
-
-  it('Sparkline — no data → data → other data → no data', () => {
-    const { container, rerender } = render(<Sparkline data={[]} />)
-    expect(container.querySelector('svg')).toBeNull()
-
-    rerender(<Sparkline data={[1, 3, 2]} />)
-    const svg = container.querySelector('svg')!
-    const fillId = svg.querySelector('linearGradient')!.getAttribute('id')!
-    expect(svg.querySelector('path')!.getAttribute('fill')).toBe(`url(#${fillId})`)
-    rerender(<Sparkline data={[5, 4, 6, 7]} />)
-    expect(container.querySelector('svg')).not.toBeNull()
-    rerender(<Sparkline data={[NaN]} />)
-    expect(container.querySelector('svg')).toBeNull()
     expectNoHookErrors()
   })
 })

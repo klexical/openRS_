@@ -6,7 +6,9 @@ import { useMemo } from 'react'
 import { useCurrentDrive, useStore } from '../../store'
 import { overviewCharts, type ChartSpec } from '../../lib/chartSpec'
 import { driveSpanMs, useDriveRange } from '../../lib/selection'
-import { summaryInRange } from '../../lib/rangeSummary'
+import { OVERVIEW_WHOLE_DRIVE_ONLY, summaryInRange } from '../../lib/rangeSummary'
+import { exportSchemaNote } from '../../lib/exportSchema'
+import { ExportDropdown } from '../ui/ExportDropdown'
 import { primaryBoostSource, sourceName } from '../../lib/boost'
 import { fmtDuration, fmtNumber, useUnitFormatters } from '../../lib/format'
 import { DISTANCE_ESTIMATE_NOTE, isDistanceEstimate } from '../../lib/distance'
@@ -28,9 +30,22 @@ export function OverviewView() {
   const boostSource = useMemo(() => primaryBoostSource(points), [points])
   const ranged = useMemo(() => summaryInRange(points, range, boostSource), [points, range, boostSource])
 
-  if (state === 'being read' || state === 'read failed') return <div aria-busy="true" />
+  if (state === 'being read' || state === 'read failed' || !session) return <div aria-busy="true" />
+  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion)
+  // the import's identity: the app and firmware that wrote it, a newer export than this Sapphire knows, Race Ready
+  const about = (
+    <div className="a-about">
+      <p>
+        <span>App v{session.meta.appVersion}</span>
+        {session.meta.firmwareVersion !== 'unknown' && <span>Firmware {session.meta.firmwareVersion}</span>}
+        {points.some((p) => p.raceReady) && <span className="a-tag">Race Ready detected</span>}
+      </p>
+      {schemaNote && <p className="a-warn">{schemaNote}</p>}
+      <ExportDropdown session={session} />
+    </div>
+  )
   if (!trip || points.length === 0) {
-    return <p className="a-notice">This import has no drive recording, so there is no route or chart to show.</p>
+    return <>{about}<p className="a-notice">This import has no drive recording, so there is no route or chart to show. Its session log is under Diagnostics.</p></>
   }
 
   const s = trip.summary
@@ -46,10 +61,21 @@ export function OverviewView() {
     { label: 'Average RPM', value: orDash(ranged ? ranged.avgRpm : s.avgRpm, (v) => fmtNumber(v, 0)) },
     { label: 'Peak RPM', value: orDash(ranged ? ranged.peakRpm : s.peakRpm, (v) => fmtNumber(v, 0)) },
     { label: `Peak boost (${sourceName(boostSource)})`, value: orDash(ranged ? ranged.peakBoostPsi : s.peakBoostPsi, fmt.boost) },
+    { label: 'Peak lateral G', value: orDash(ranged ? ranged.peakLatG : s.peakLatG, (v) => `${fmtNumber(v, 2)} G`) },
+    { label: 'Peak longitudinal G', value: orDash(ranged ? ranged.peakLongG : s.peakLongG, (v) => `${fmtNumber(v, 2)} G`) },
+    { label: 'Peak coolant', value: fmt.temp(ranged ? ranged.peakCoolantC : s.peakCoolantC) },
+    { label: 'Peak oil', value: fmt.temp(ranged ? ranged.peakOilTempC : s.peakOilTempC) },
+    // whole-drive figures: they cannot be cut to a range, so they are left out while one is set
+    ...(!ranged && s.fuelUsedL > 0 ? [
+      { label: 'Fuel used', value: `${fmtNumber(s.fuelUsedL)} L` },
+      { label: 'Economy', value: fmt.fuelEconomy(s.avgFuelEconomy) },
+    ] : []),
+    ...(!ranged && s.aggressionScore != null && s.aggressionScore > 0 ? [{ label: 'Aggression', value: `${Math.round(s.aggressionScore)} / 100` }] : []),
   ]
 
   return (
     <div className="a-overview">
+      {about}
       <div className="a-top">
         <GpsMap points={points} peakEvents={s.peakEvents} bookmarks={trip.bookmarks} height="clamp(140px, 26vh, 320px)"
           range={range} cursor={cursor} />
@@ -62,6 +88,7 @@ export function OverviewView() {
             <div key={h.label}><dt>{h.label}</dt><dd>{h.value}{h.note && <small>{h.note}</small>}</dd></div>
           ))}
         </dl>
+        {ranged && <p className="a-baro">{OVERVIEW_WHOLE_DRIVE_ONLY}</p>}
       </section>
       {/* the boost figures' context, once for the drive (#389 story 16) */}
       <p className="a-baro">{baroLine(points, fmt.boostUnit)}</p>

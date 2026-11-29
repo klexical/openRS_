@@ -5,7 +5,7 @@ import { importZip } from './import'
 import { computeDeltas } from './compare'
 import { useStore } from '../store'
 import type { Session } from '../types/session'
-import { DashboardPanel } from '../components/panels/DashboardPanel'
+import { OverviewView } from '../components/drive/OverviewView'
 import { storeWithSessions } from '../test/storeState'
 
 // #443: the app stores no fuel-used figure for a drive whose level fell by fewer than four gauge steps (#336): the
@@ -43,7 +43,7 @@ async function imported(csvText: string, profileJson?: string): Promise<Session>
 
 const dashboard = (s: Session) => {
   useStore.setState(storeWithSessions([s], s.id))
-  return render(<DashboardPanel />).container.textContent ?? ''
+  return render(<OverviewView />).container.textContent ?? ''
 }
 
 afterEach(() => cleanup())
@@ -61,9 +61,9 @@ describe('#443 fuel used: the drive JSON\'s figure, when it states one', () => {
     expect(s.avgFuelEconomy).toBe(0)
   })
 
-  it('Dashboard shows no Fuel Used or Economy card for it', async () => {
+  it('Overview shows no Fuel used or Economy figure for it', async () => {
     const text = dashboard({ ...(await imported(csv(IDLE_LEVELS), profile({ fuelUsedL: 0.0 }))), id: 'idle' })
-    expect(text).not.toContain('Fuel Used')
+    expect(text).not.toContain('Fuel used')
     expect(text).not.toContain('Economy')
   })
 

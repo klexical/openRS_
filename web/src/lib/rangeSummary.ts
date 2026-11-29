@@ -7,16 +7,13 @@ import { hasPosition, haversine } from './distance'
 import { numReading, tempReading } from './readings'
 import { pointsInRange, type TimeRange } from './selection'
 
+/** Overview's line under a narrowed range, in place of the figures that cannot be cut to it (#416 ticket 6). */
+export const OVERVIEW_WHOLE_DRIVE_ONLY = 'Fuel used, economy and aggression are for the whole drive.'
 /**
- * Under a narrowed range on the Dashboard, in place of the figures that cannot be cut to it (#416 ticket 2: they are left
- * out while a range is set).
+ * More charts' own line under a narrowed range, in place of thermal progression, the thermal record and the TPMS card
+ * (#416 ticket 2, #315). Its tyre-pressure charts follow the range, so the line names the card, not tyre pressures.
  */
-export const WHOLE_DRIVE_ONLY = 'Fuel, aggression, thermal progression and tyre pressures are for the whole drive.'
-/**
- * Trip's own line under a narrowed range, in place of thermal progression and the thermal record (#416 ticket 2, #315).
- * Trip's tyre-pressure charts follow the range, so the Dashboard's line, which names tyre pressures, would be wrong there.
- */
-export const TRIP_WHOLE_DRIVE_ONLY = 'Thermal progression and the thermal record are for the whole drive.'
+export const TRIP_WHOLE_DRIVE_ONLY = 'Thermal progression, the thermal record and the TPMS card are for the whole drive.'
 
 export interface RangeSummary {
   /** The range's own length. */
