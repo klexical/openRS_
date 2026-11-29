@@ -476,12 +476,8 @@ class SlcanConnection(
                     else moduleLedgers.getOrPut(responseId) { PcmRequestLedger() }
                 _ledgerFor = ::ledgerFor
                 possiblyDeliveredNoted.set(false)
-                /**
-                 * A non-PCM poll write: a Mode 22 read is registered in its module's ledger (response ID = request ID + 8
-                 * for every polled module) and withdrawn only when certainly not sent (#248); other lines pass through.
-                 */
-                suspend fun pollWrite(q: String) {
-                    val target = Mode22.request(q)
+                /** Writes [q]; a Mode 22 read ([target]) is registered first and returned, null if withdrawn or not a read. */
+                suspend fun rawPollWrite(q: String, target: Pair<Int, Int>?): PcmRequestLedger.Request? {
                     val ledger = target?.let { ledgerFor(it.first + 8) }
                     val req = target?.let { ledger!!.sent(it.second, clock()) }
                     val at = DiagnosticLogger.txStamp()
@@ -492,6 +488,34 @@ class SlcanConnection(
                         throw e
                     }
                     target?.let { DiagnosticLogger.countDidSent(it.first + 8, it.second) }                     // inventory (#253)
+                    return req
+                }
+                /**
+                 * One turn per module between the two pollers (#633): the BCM poller and the extended-session poller both
+                 * read the AWD module (0x703). A read waits, at most [PcmRequestLedger.REPLY_WINDOW_MS], for the other
+                 * poller's previous read to that module to get its final reply, so normally one is outstanding and its
+                 * NRC attributable. Two outstanding reads for different DIDs made every NRC ambiguous: neither was
+                 * resolved, both lapsed, and the module's ledger attributed nothing for the rest of the connection. A
+                 * poller never waits on its own read: its query gap already paces it, and its cycle stays as it was.
+                 */
+                class ModuleTurn { val lock = Mutex(); var last: PcmRequestLedger.Request? = null; var lastBy = "" }
+                val moduleTurns = java.util.concurrent.ConcurrentHashMap<Int, ModuleTurn>()
+                val BY_BCM = "bcm"; val BY_EXT = "ext"
+                /**
+                 * A non-PCM poll write: a Mode 22 read is registered in its module's ledger (response ID = request ID + 8
+                 * for every polled module) and withdrawn only when certainly not sent (#248); other lines pass through.
+                 */
+                suspend fun pollWrite(q: String, by: String) {
+                    val target = Mode22.request(q)
+                    if (target == null) { rawPollWrite(q, null); return }
+                    val turn = moduleTurns.getOrPut(target.first + 8) { ModuleTurn() }
+                    turn.lock.withLock {
+                        val prev = turn.last?.takeIf { turn.lastBy != by }
+                        if (prev != null) withTimeoutOrNull(PcmRequestLedger.REPLY_WINDOW_MS) { prev.reply.await() }
+                        turn.last = null
+                        turn.last = rawPollWrite(q, target)
+                        turn.lastBy = by
+                    }
                 }
                 /** Keeps a non-PCM module's ledger in step with its replies; true = the frame is the prober's NRC (taken). */
                 fun moduleReply(ledger: PcmRequestLedger, id: Int, d: ByteArray): Boolean {
@@ -516,15 +540,15 @@ class SlcanConnection(
                     delay(ObdConstants.BCM_INITIAL_DELAY_MS)
                     while (isActive) {
                         tpmsIdReads.due(getCurrentState()).forEach { q ->
-                            try { pollWrite(q) } catch (_: Exception) { }
+                            try { pollWrite(q, BY_BCM) } catch (_: Exception) { }
                             delay(ObdConstants.BCM_QUERY_GAP_MS)
                         }
                         ObdConstants.BCM_QUERIES.forEach { q ->
-                            try { pollWrite(q) } catch (_: Exception) { }
+                            try { pollWrite(q, BY_BCM) } catch (_: Exception) { }
                             delay(ObdConstants.BCM_QUERY_GAP_MS)
                         }
                         ObdConstants.AWD_QUERIES.forEach { q ->
-                            try { pollWrite(q) } catch (_: Exception) { }
+                            try { pollWrite(q, BY_BCM) } catch (_: Exception) { }
                             delay(ObdConstants.BCM_QUERY_GAP_MS)
                         }
                         delay(ObdConstants.BCM_POLL_INTERVAL_MS)
@@ -612,25 +636,25 @@ class SlcanConnection(
                     var odometerPolled = false
                     while (isActive) {
                         if (!odometerPolled) {
-                            try { pollWrite(ObdConstants.EXT_SESSION_BCM);   delay(ObdConstants.EXT_SESSION_GAP_MS)
-                                  pollWrite(ObdConstants.BCM_QUERY_ODOMETER); delay(ObdConstants.EXT_QUERY_GAP_MS)
+                            try { pollWrite(ObdConstants.EXT_SESSION_BCM, BY_EXT);   delay(ObdConstants.EXT_SESSION_GAP_MS)
+                                  pollWrite(ObdConstants.BCM_QUERY_ODOMETER, BY_EXT); delay(ObdConstants.EXT_QUERY_GAP_MS)
                                   odometerPolled = true } catch (_: Exception) { }
                         }
-                        try { pollWrite(ObdConstants.EXT_SESSION_AWD);   delay(ObdConstants.EXT_SESSION_GAP_MS)
-                              pollWrite(ObdConstants.AWD_QUERY_RDU_STATUS); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
-                        try { pollWrite(ObdConstants.EXT_SESSION_PSCM);  delay(ObdConstants.EXT_SESSION_GAP_MS)
-                              pollWrite(ObdConstants.PSCM_QUERY_PDC);    delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                        try { pollWrite(ObdConstants.EXT_SESSION_AWD, BY_EXT);   delay(ObdConstants.EXT_SESSION_GAP_MS)
+                              pollWrite(ObdConstants.AWD_QUERY_RDU_STATUS, BY_EXT); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                        try { pollWrite(ObdConstants.EXT_SESSION_PSCM, BY_EXT);  delay(ObdConstants.EXT_SESSION_GAP_MS)
+                              pollWrite(ObdConstants.PSCM_QUERY_PDC, BY_EXT);    delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
                         if (fengMisses.get() < PROBE_TIMEOUT_CYCLES) {
-                            try { pollWrite(ObdConstants.EXT_SESSION_FENG);  delay(ObdConstants.EXT_SESSION_GAP_MS)
-                                  pollWrite(ObdConstants.FENG_QUERY_STATUS); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                            try { pollWrite(ObdConstants.EXT_SESSION_FENG, BY_EXT);  delay(ObdConstants.EXT_SESSION_GAP_MS)
+                                  pollWrite(ObdConstants.FENG_QUERY_STATUS, BY_EXT); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
                             if (fengMisses.incrementAndGet() >= PROBE_TIMEOUT_CYCLES) {
                                 onObdUpdate(getCurrentState().copy(fengTimedOut = true))
                             }
                         }
                         if (rsprotMisses.get() < PROBE_TIMEOUT_CYCLES) {
                             ObdConstants.RSPROT_PROBE_QUERIES.forEach { q ->
-                                try { pollWrite(ObdConstants.EXT_SESSION_RSPROT); delay(ObdConstants.EXT_SESSION_GAP_MS)
-                                      pollWrite(q);                               delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                                try { pollWrite(ObdConstants.EXT_SESSION_RSPROT, BY_EXT); delay(ObdConstants.EXT_SESSION_GAP_MS)
+                                      pollWrite(q, BY_EXT);                               delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
                             }
                             if (rsprotMisses.incrementAndGet() >= PROBE_TIMEOUT_CYCLES) {
                                 onObdUpdate(getCurrentState().copy(rsprotTimedOut = true))
