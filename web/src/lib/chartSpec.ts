@@ -73,7 +73,7 @@ export function chartSummary(spec: ChartSpec, range: TimeRange | null): string {
     let lo = Infinity, hi = -Infinity, gaps = 0
     s.values.forEach((v, i) => {
       if (!inside[i]) return
-      if (v === null) { gaps++; return }
+      if (v === null) { if (readingAt(s, spec.xs, i) === null) gaps++; return }
       if (v < lo) lo = v
       if (v > hi) hi = v
     })
@@ -89,6 +89,20 @@ export function chartSummary(spec: ChartSpec, range: TimeRange | null): string {
   const each = parts.map((p) => (p.any ? `${p.label} lowest ${num(p.lo)}, highest ${num(p.hi)}` : `${p.label} no reading`)
     + (p.any && p.gaps ? `, ${gapText(p.gaps)}` : ''))
   return `${spec.title} (${spec.unit}), ${where}: ${each.join('; ')}.`
+}
+
+/**
+ * The reading the chart shows at sample [i]: its own, or, inside a run of no reading that the line is drawn across
+ * ([ChartSeries.spanGapsMs], bounded by readings on both sides), the nearer of the two; the earlier one on a tie.
+ */
+export function readingAt(s: ChartSeries, xs: readonly number[], i: number): number | null {
+  const v = s.values[i]
+  if (v !== null || s.spanGapsMs === undefined) return v
+  let b = i - 1, a = i + 1
+  while (b >= 0 && s.values[b] === null) b--
+  while (a < s.values.length && s.values[a] === null) a++
+  if (b < 0 || a >= s.values.length || xs[a] - xs[b] > s.spanGapsMs) return null
+  return xs[i] - xs[b] <= xs[a] - xs[i] ? s.values[b] : s.values[a]
 }
 
 /** The index of the sample nearest [at] in [xs] (ascending); the earlier one on a tie. */

@@ -10,7 +10,6 @@ import { useUnitFormatters } from '../../lib/format'
 import { DriveChart } from '../chart/DriveChart'
 import { DriveTop } from './DriveTop'
 
-
 const ORDINAL = ['', '1st', '2nd', '3rd', '4th', '5th', '6th']
 
 export function EngineView() {

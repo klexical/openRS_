@@ -2,7 +2,7 @@
 // (lib/selection.ts) and writes them: a wheel or a pinch zooms about the moment under it, a drag pans, hovering or
 // touching moves the cursor. Every chart carries a short text summary, and a missing value is a gap (lib/chartSpec.ts).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { chartSummary, clock, nearestIndex, type ChartSpec } from '../../lib/chartSpec'
+import { chartSummary, clock, nearestIndex, readingAt, type ChartSpec } from '../../lib/chartSpec'
 import { commitRangeToAddress, setCursor, setRange } from '../../lib/selection'
 import { panBy, zoomAt } from '../../lib/rangeGestures'
 import { cssColor, loadEngine, ROLE_COLOR, type AlignedData, type UPlot } from './engine'
@@ -98,7 +98,7 @@ function Readout({ spec, cursor }: { spec: ChartSpec; cursor: number | null }) {
     <p className="a-chart-readout" aria-hidden="true">
       <span>{clock(spec.xs[i])}</span>
       {spec.series.map((s) => {
-        const v = s.values[i]
+        const v = readingAt(s, spec.xs, i)
         return <span key={s.key}><i style={{ background: ROLE_COLOR[s.role] }} /> {s.label} {v === null ? '—' : v.toFixed(spec.decimals)}</span>
       })}
     </p>

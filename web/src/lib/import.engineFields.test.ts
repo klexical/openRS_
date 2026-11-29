@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import JSZip from 'jszip'
 import { importZip } from './import'
 
-// #416 ticket 7: what Engine reads from the drive CSV. The shape is an invented-data copy of a real openrs_csv_v2 export
-// (2026-11-22, 53 min): TIP actual and the boost target are kPa absolute, written 0.00 (or, from #523, empty) when the
+// #416 ticket 7: what Engine reads from the drive CSV. The shape is an invented-data copy of a real openrs_csv_v2 export:
+// TIP actual and the boost target are kPa absolute, written 0.00 (or, from #523, empty) when the
 // app had no fresh decode at the point; WGDC is written -1 (or empty) then, and 0 is a reading. Each is polled on its
 // own, so a point can carry one and not the other. Invented values only.
 

@@ -16,7 +16,7 @@ describe('#416 ticket 6: barometric pressure, shown once', () => {
   it('a drive with no reading says so; a drive stored before Sapphire read it says that instead', () => {
     expect(baroLine(pts([null, null]), 'PSI')).toBe('Barometric pressure: no reading in this drive.')
     expect(baroLine(pts([undefined, undefined]), 'PSI'))
-      .toBe('Barometric pressure: not read for this drive (imported before Sapphire read it; import it again to see it).')
+      .toBe('Barometric pressure: not read for this drive (imported before Sapphire read it; to see it, delete the drive and import its export again).')
   })
 })
 

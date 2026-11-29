@@ -103,7 +103,7 @@ export const ENGINE_WORDS = {
   measurement: "Actual is TIP 0x033E, the pressure before the throttle, against the PCM's boost target, both as gauge pressure",
   baroMeasured: 'against the measured barometric pressure.',
   baroPartly: 'against the measured barometric pressure where the drive has it, else standard atmosphere.',
-  noPressure: 'This import has no TIP actual or boost target: its export does not carry them, or the drive was stored before Sapphire read them. Importing it again reads them if the export has them.',
-  noWastegate: 'This import has no wastegate duty: its export does not carry it, or the drive was stored before Sapphire read it. Importing it again reads it if the export has it.',
+  noPressure: 'This import has no TIP actual or boost target: its export does not carry them, or the drive was stored before Sapphire read them. To see them, delete the drive and import its export again, if the export has them.',
+  noWastegate: 'This import has no wastegate duty: its export does not carry it, or the drive was stored before Sapphire read it. To see it, delete the drive and import its export again, if the export has it.',
   noSweep: `No sample with boost asked for (a target of at least ${LOADED_TARGET_KPA_MIN} kPa absolute with an actual reading at the same moment)`,
 } as const
