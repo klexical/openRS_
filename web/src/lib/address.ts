@@ -17,7 +17,7 @@ export function parseRange(text: string): TimeRange | null {
 }
 
 /** The views of one drive, in the order the page offers them; the first is the one a bare drive address opens. */
-export const DRIVE_VIEWS = ['dashboard', 'trip', 'diagnostics'] as const
+export const DRIVE_VIEWS = ['overview', 'dashboard', 'trip', 'diagnostics'] as const
 export type DriveView = typeof DRIVE_VIEWS[number]
 
 /** A drive's address; a view or range left out is the first view, the whole drive. */

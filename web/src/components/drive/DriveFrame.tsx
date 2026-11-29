@@ -8,7 +8,7 @@ import { lazyChunk } from '../ui/lazyChunk'
 
 const Views = lazyChunk(() => import('./DriveViews').then((m) => m.DriveViews), 'this drive')
 
-const LABELS: Record<DriveView, string> = { dashboard: 'Dashboard', trip: 'Trip', diagnostics: 'Diagnostics' }
+const LABELS: Record<DriveView, string> = { overview: 'Overview', dashboard: 'Dashboard', trip: 'Trip', diagnostics: 'Diagnostics' }
 
 /**
  * One drive at `#/drive/<id>` (#384 ticket 03): its name, the way back to the list, and today's Dashboard, Trip and

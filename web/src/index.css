@@ -311,3 +311,24 @@
     page-break-inside: avoid;
   }
 }
+
+/* #416 ticket 5: a drive's page, the fixed top (route map and range strip) and the charts drawn by components/chart/ */
+.look-a .a-top { position: sticky; top: 0; z-index: 20; background: var(--a-bg); padding: 8px 0 6px; display: grid; gap: 6px; }
+.look-a .a-strip-plot { width: 100%; touch-action: none; border: 1px solid var(--a-brd2); border-radius: 8px; overflow: hidden; cursor: crosshair; }
+.look-a .a-strip-plot:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.look-a .a-h2 { color: var(--a-mid); font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; margin: 14px 0 6px; }
+.look-a .a-headline { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin: 0; }
+.look-a .a-headline > div { background: var(--a-card); border: 1px solid var(--a-brd2); border-radius: 8px; padding: 8px 10px; }
+.look-a .a-headline dt { color: var(--a-mid); font-size: 0.8em; }
+.look-a .a-headline dd { margin: 2px 0 0; font-size: 1.15em; font-weight: 700; }
+.look-a .a-headline small { display: block; font-weight: 400; color: var(--a-mid); font-size: 0.7em; }
+.look-a .a-charts { display: grid; gap: 10px; margin-top: 12px; }
+.look-a .a-chart { margin: 0; background: var(--a-card); border: 1px solid var(--a-brd2); border-radius: 8px; padding: 8px; }
+.look-a .a-chart-title { color: var(--a-mid); font-size: 0.85em; font-weight: 700; margin-bottom: 4px; }
+.look-a .a-chart-plot { width: 100%; touch-action: pan-y; }
+.look-a .a-chart-readout { display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 0; font-size: 0.85em; color: var(--a-ink); min-height: 1.3em; }
+.look-a .a-chart-readout i { display: inline-block; width: 10px; height: 3px; vertical-align: middle; }
+.look-a .a-chart-none { color: var(--a-mid); margin: 8px 0; }
+.look-a .a-baro { color: var(--a-mid); margin: 10px 0 0; font-size: 0.9em; }
+.look-a .a-runs { margin: 0; padding-left: 1.2em; }
+.look-a .a-runs li { margin: 2px 0; }
