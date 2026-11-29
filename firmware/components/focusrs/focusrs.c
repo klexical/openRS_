@@ -272,18 +272,20 @@ static bool frs_send_button_long(uint32_t can_id,
 
 // ── Drive mode write ─────────────────────────────────────────
 // Copies template under mutex to avoid torn reads on dual-core S3.
-static void frs_send_dm_button(void) {
+// Returns false when the press was not sent in full (no 0x305 template, no TX callback, aborted on TX errors): the
+// drive mode task then ends the sequence, as the ESC task does (#644).
+static bool frs_send_dm_button(void) {
     uint8_t tmpl[8];
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     if (!s_state.frame_305_valid) {
         xSemaphoreGive(s_state_mutex);
         ESP_LOGW(TAG, "No 0x305 template yet — cannot simulate drive mode button");
-        return;
+        return false;
     }
     memcpy(tmpl, s_state.frame_305_template, 8);
     xSemaphoreGive(s_state_mutex);
 
-    frs_send_button_long(FRS_CAN_ID_DRIVE_MODE_BTN, tmpl,
+    return frs_send_button_long(FRS_CAN_ID_DRIVE_MODE_BTN, tmpl,
                          FRS_DM_BTN_BYTE, FRS_DM_BTN_BIT,
                          FRS_BUTTON_TX_INTERVAL_MS,
                          FRS_BUTTON_TX_DURATION_MS);
@@ -364,7 +366,10 @@ static void frs_drive_mode_task(void *arg) {
         bool gui_open = frs_dm_is_gui_open();
         if (!gui_open) {
             ESP_LOGI(TAG, "Drive mode: activation press");
-            frs_send_dm_button();
+            if (!frs_send_dm_button()) {
+                ESP_LOGE(TAG, "Drive mode: activation press not sent — sequence aborted");
+                goto done;
+            }
             vTaskDelay(pdMS_TO_TICKS(FRS_DM_ACTIVATION_DELAY_MS));
         } else {
             ESP_LOGI(TAG, "Drive mode: GUI already open, skipping activation");
@@ -373,7 +378,10 @@ static void frs_drive_mode_task(void *arg) {
         // Step 2: Send scroll presses (open-loop).
         for (uint8_t i = 0; i < cycle_dist; i++) {
             ESP_LOGI(TAG, "Drive mode: scroll press %d/%d", i + 1, cycle_dist);
-            frs_send_dm_button();
+            if (!frs_send_dm_button()) {
+                ESP_LOGE(TAG, "Drive mode: scroll press %d/%d not sent — sequence aborted", i + 1, cycle_dist);
+                goto done;
+            }
             if (i < cycle_dist - 1) {
                 vTaskDelay(pdMS_TO_TICKS(FRS_DM_SCROLL_DELAY_MS));
             }

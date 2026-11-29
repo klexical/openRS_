@@ -16,6 +16,10 @@ cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src"
 cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src" \
    "$here/test_boot_apply.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" "$src/focusrs_nvs.c" -o "$out/test_boot_apply"
 "$out/test_boot_apply"
+# #644: a drive-mode press that could not be sent ends the sequence (no further presses, no confirm wait).
+cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src" \
+   "$here/test_dm_abort.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" -o "$out/test_dm_abort"
+"$out/test_dm_abort"
 # build.sh names its image from the reported version (patches/fw_version.py)
 python3 -m unittest -q "$here/test_fw_version.py"
 rm -rf "$out"
