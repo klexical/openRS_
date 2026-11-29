@@ -115,7 +115,6 @@ typedef struct {
     // CAN bus health
     uint8_t  can_tx_errors;       // Consecutive TX failures (reset on success)
     bool     can_bus_off;         // TWAI controller in bus-off state
-    bool     abs_reachable;       // ABS module responded to UDS probe
 } frs_state_t;
 
 // ── CAN TX callback (set once from main after CAN is initialised) ─────────
@@ -132,7 +131,7 @@ bool     frs_set_esc(uint8_t esc_mode);      // queues the presses, never saved 
 void     frs_set_lc(bool enabled);
 void     frs_set_ass_kill(bool enabled);     // sends CAN + updates NVS
 void     frs_set_sleep_threshold(float volts);
-void     frs_boot_apply(void);         // Start-up: ABS UDS probe only — no drive mode, ESC or start-stop press (#628)
+void     frs_boot_apply(void);         // Start-up: sends nothing to the car (#628, #643)
 frs_state_t  frs_get_state_copy(void);  // Thread-safe snapshot
 frs_state_t *frs_get_state(void);      // DEPRECATED: not thread-safe on dual-core
 
@@ -146,7 +145,6 @@ int frs_handle_at_command(const char *cmd, char *resp_buf, int resp_buf_size);
 // ── UDS diagnostic API ──────────────────────────────────────
 void frs_uds_init(void);
 void frs_uds_handle_response(uint32_t can_id, const uint8_t *data, uint8_t dlc);
-void frs_uds_probe_abs(void);
 
 
 #ifdef __cplusplus
