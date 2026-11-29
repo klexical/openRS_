@@ -382,7 +382,15 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     brakePressure: parseFloat(row['brakePressure'] || row['brake_pressure'] || '0'),      // T1A
     steeringAngle: parseFloat(row['steeringAngle'] || row['steering_angle'] || '0'),      // T1A
     raceReady: (row['raceReady'] || row['race_ready'] || 'false') === 'true',             // T1A
+    baroKpa: parseBaro(row),                                                              // #416 ticket 6
   }
+}
+
+/** baro_kpa, absolute kPa: an empty cell or no such column is no reading (null), never 0 (#416 ticket 6). */
+function parseBaro(row: Record<string, string>): number | null {
+  const raw = (row['baro_kpa'] ?? row['baroKpa'] ?? '').trim()
+  const v = raw === '' ? NaN : parseFloat(raw)
+  return Number.isFinite(v) ? v : null
 }
 
 // ── Profile JSON parsing (T1D) ──
@@ -466,6 +474,8 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
       trip.perfRuns = data.perfRuns.map((r: Record<string, unknown>) => ({
         type: String(r.type || ''),
         timeMs: Number(r.timeMs || 0),
+        // #441: the 0–100 time is its own field; timeMs is always the 0–60 time
+        timeTo100Ms: r.timeTo100Ms != null ? Number(r.timeTo100Ms) : undefined,
         launchRpm: r.launchRpm != null ? Number(r.launchRpm) : undefined,
         peakBoostPsi: r.peakBoostPsi != null ? Number(r.peakBoostPsi) : undefined,
         densityAltFt: r.densityAltFt != null ? Number(r.densityAltFt) : undefined,
