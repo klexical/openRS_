@@ -71,5 +71,6 @@ paths:
 - **A process death loses at most the point being written (#512)** — the loop writes every point as it is recorded
   (`POINTS_PER_FLUSH` = 1; batch tests pass `pointsPerFlush`) and every `CHECKPOINT_MS` writes `summarize`'s live summary
   to the open row (endTime stays 0, score left to the close), so a drive closed at the next launch keeps it. A new
-  per-drive in-memory figure goes into `summarize`'s live branch, or a crash loses it. Laps are not checkpointed, and the
-  drive started after the restart is a separate drive (#512) (`RecorderProcessDeathTest`)
+  per-drive in-memory figure goes into `summarize`'s live branch, or a crash loses it. Each completed lap rewrites the
+  drive's one lap session (`LapTimer.lapsSoFar`), and STOP replaces it (written first, older removed after; no laps removes
+  it). The drive started after the restart is a separate drive (#512) (`RecorderProcessDeathTest`)
