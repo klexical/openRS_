@@ -272,6 +272,66 @@ jobs:
           files: ${{ steps.apk.outputs.path }}
           prerelease: ${{ contains(github.ref_name, '-rc.') }}
 
+  firmware-build:
+    # #651: build-only check that both firmware targets still compile, in the ESP-IDF version build.sh pins. Runs only
+    # when the change touches firmware/ or ci.yml. It uploads the images as a short-lived workflow artifact and never flashes,
+    # tags or publishes anything.
+    name: Firmware Build (${{ matrix.target }})
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.2.3
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [ usb, pro ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Does the change touch firmware/ or this workflow?
+        id: changed
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "$EVENT" = "pull_request" ]; then base="$PR_BASE"; else base="$PUSH_BEFORE"; fi
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"          # no usable base: build
+          elif git diff --name-only "$base" HEAD -- firmware/ .github/workflows/ci.yml | grep -q .; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No change under firmware/ or ci.yml: build skipped."
+          fi
+
+      - name: Build ${{ matrix.target }}
+        if: steps.changed.outputs.run == 'true'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          command -v shasum >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq --no-install-recommends perl; }
+          bash firmware/build.sh --target "$TARGET"
+
+      - name: Upload images (workflow artifact, 7 days)
+        if: steps.changed.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            firmware/release/*_${{ matrix.target }}.bin
+            firmware/release/openrs-fw-${{ matrix.target }}_*.bin
+            firmware/release/BUILD_MANIFEST_${{ matrix.target }}.json
+          retention-days: 7
+          if-no-files-found: error
+
   firmware-host-tests:
     # #650: the host tests in firmware/tests/run.sh compile the real focusrs sources against host stubs (FreeRTOS, TWAI,
     # NVS) with the system C compiler. Nothing is built for an adapter, flashed or sent to a car.
