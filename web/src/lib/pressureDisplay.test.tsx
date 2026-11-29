@@ -1,6 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
-import { render, cleanup } from '@testing-library/react'
-import { Sparkline } from '../components/charts/Sparkline'
+import { describe, it, expect } from 'vitest'
 import {
   pressureIn, pressureChartRows, pressurePeaks, pressureSeries, pressureTitle, sourceName, primaryBoostSource,
 } from './boost'
@@ -41,16 +39,6 @@ describe('positions and gaps survive', () => {
   it('one value per sample — another source or no reading is null, never dropped', () => {
     expect(pressureSeries(pts, 'TIP_033E', 'PSI')).toEqual([1, 2, null, null, 3])
   })
-
-  it('the sparkline breaks at the gap and keeps x positions (no joined line, no fill across it)', () => {
-    const { container } = render(<Sparkline data={pressureSeries(pts, 'TIP_033E', 'PSI')} width={120} height={36} />)
-    const paths = [...container.querySelectorAll('path')].map((p) => p.getAttribute('d') ?? '')
-    const line = paths.find((d) => d.startsWith('M') && !d.includes('Z'))!
-    expect(line.match(/M/g)).toHaveLength(2)                            // two sub-paths: [0,1] and [4]
-    expect(line).toContain('M120.0')                                    // the last sample stays at the right edge (x = 4/4)
-    expect(paths.some((d) => d.includes('Z') && d.length > 2)).toBe(false)
-  })
-  afterEach(cleanup)
 })
 
 describe('single-source views name the measurement', () => {

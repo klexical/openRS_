@@ -104,6 +104,11 @@ export interface TripPoint {
   brakePressure: number
   steeringAngle: number
   raceReady: boolean
+  /**
+   * Barometric pressure, kPa absolute (#416 ticket 6); null = no reading at this point. Absent on points stored before
+   * Sapphire read it: the drive then says it was not read, never "no reading".
+   */
+  baroKpa?: number | null
 }
 
 export interface TripSummary {
@@ -240,7 +245,10 @@ export interface Lap {
 
 export interface PerfRun {
   type: string        // "0-60" | "0-100"
+  /** The 0–60 mph time, whatever the type (#441). */
   timeMs: number
+  /** The 0–100 mph time, present when the run reached it (#441). */
+  timeTo100Ms?: number
   launchRpm?: number
   peakBoostPsi?: number
   densityAltFt?: number

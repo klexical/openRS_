@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { importBatchZip, importZip } from './import'
 import { KNOWN_EXPORT_SCHEMA_VERSION, exportSchemaNote } from './exportSchema'
 import { useStore } from '../store'
-import { DashboardPanel } from '../components/panels/DashboardPanel'
+import { OverviewView } from '../components/drive/OverviewView'
 import type { Session } from '../types/session'
 import { storeWithSessions } from '../test/storeState'
 
@@ -267,12 +267,12 @@ describe('malformed version', () => {
   })
 })
 
-describe('note on the dashboard (never in the way)', () => {
+describe('note on Overview (never in the way)', () => {
   async function shown(files: Files): Promise<string> {
     const s = await importZip(await file(files))
     useStore.setState(storeWithSessions([s], s.id))
-    const { container } = render(<DashboardPanel />)
-    expect(container.textContent).toContain(s.name)   // the session's page rendered, not an empty state
+    const { container } = render(<OverviewView />)
+    expect(container.textContent).toContain(`App v${s.meta.appVersion}`)   // the session's Overview rendered, not an empty state
     return container.textContent ?? ''
   }
 

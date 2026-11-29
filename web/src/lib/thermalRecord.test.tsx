@@ -261,7 +261,7 @@ describe('#315 on Trip', () => {
       const c = trip(s)
       expect(c.textContent).not.toContain('Thermal Record')
       expect(c.querySelector('[data-testid="thermal-record"]')).toBeNull()
-      expect(c.textContent).toContain('Thermal progression and the thermal record are for the whole drive.')
+      expect(c.textContent).toContain('Thermal progression, the thermal record and the TPMS card are for the whole drive.')
     } finally { setRange(null) }
   })
 

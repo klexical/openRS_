@@ -38,7 +38,8 @@ const { importZip } = await import('../../lib/import')
 const { useStore } = await import('../../store')
 const { useSettings } = await import('../../store/settings')
 const { TripPanel } = await import('./TripPanel')
-const { DashboardPanel } = await import('./DashboardPanel')
+const { OverviewView } = await import('../drive/OverviewView')
+const { overviewCharts } = await import('../../lib/chartSpec')
 const { storeWithSessions } = await import('../../test/storeState')
 
 const HDR = 'timestamp_ms,lat,lng,speed_kph,rpm,gear,boost_psi,boost_source,coolant_c,oil_c,ambient_c,rdu_c,ptu_c,fuel_pct,' +
@@ -104,32 +105,36 @@ function chartAfter(container: HTMLElement, heading: string): Element {
 }
 const seriesAfter = (c: HTMLElement, heading: string): Record<string, (number | null)[]> =>
   JSON.parse(chartAfter(c, heading).getAttribute('data-series')!)
-const peaksAfter = (c: HTMLElement, heading: string): number[] => JSON.parse(chartAfter(c, heading).getAttribute('data-peaks')!)
 const maxAfter = (c: HTMLElement, heading: string): number =>
   Math.max(...Object.values(seriesAfter(c, heading)).flat().filter((v): v is number => v != null))
 
-describe('#381 Trip charts plot in the selected units', () => {
+/** Overview's speed, RPM and boost are described as data (lib/chartSpec.ts): the highest value of the chart titled `title`. */
+const described = (s: Session, title: string) => {
+  const { unitSystem, boostUnit } = useSettings.getState()
+  const spec = overviewCharts(s.trip!.points, { unitSystem, boostUnit }).find((c) => `${c.title} (${c.unit})`.startsWith(title))
+  if (!spec) throw new Error(`no chart titled "${title}"`)
+  return spec
+}
+const describedMax = (s: Session, title: string) =>
+  Math.max(...described(s, title).series.flatMap((x) => x.values).filter((v): v is number => v != null))
+
+describe('#381 charts plot in the selected units', () => {
   it('control: the boost chart converts (20 psi plotted as about 137.9 kPa)', () => {
     units({ ...IMPERIAL_BAR, boostUnit: 'kPa' })
-    const { container } = render(<TripPanel />)
-    expect(maxAfter(container, 'Boost 0x0F8 (kPa)')).toBeCloseTo(137.9, 0)
+    expect(describedMax(drive, 'Boost (kPa)')).toBeCloseTo(137.9, 0)
   })
 
   it('metric stays as recorded: Speed (KPH) peaks at 200, temperatures at 100 °C, tyres at 36 psi', () => {
     units({ unitSystem: 'metric', boostUnit: 'PSI', tirePressUnit: 'PSI' })
     const { container } = render(<TripPanel />)
-    expect(maxAfter(container, 'Speed (KPH)')).toBeCloseTo(200, 5)
+    expect(describedMax(drive, 'Speed (KPH)')).toBeCloseTo(200, 5)
     expect(maxAfter(container, 'Temperatures (°C)')).toBeCloseTo(100, 5)
     expect(maxAfter(container, 'Tire Pressure (PSI)')).toBeCloseTo(36, 5)
   })
 
-  it('"Speed (MPH)" plots mph: 200 km/h → about 124.3, and its peak line too', () => {
+  it('"Speed (MPH)" plots mph: 200 km/h → about 124.3', () => {
     units(IMPERIAL_BAR)
-    const { container } = render(<TripPanel />)
-    expect(maxAfter(container, 'Speed (MPH)')).toBeCloseTo(124.3, 0)
-    const peaks = peaksAfter(container, 'Speed (MPH)')
-    expect(peaks).toHaveLength(1)
-    expect(peaks[0]).toBeCloseTo(124.3, 0)
+    expect(describedMax(drive, 'Speed (MPH)')).toBeCloseTo(124.3, 0)
   })
 
   it('"Temperatures (°F)" plots °F: oil 100 °C → 212', () => {
@@ -168,26 +173,23 @@ describe('#381 Trip charts plot in the selected units', () => {
     expect(press.tirePressLF[4]).toBeCloseTo(2.48, 2)
     const tireTemps = seriesAfter(container, 'Tire Temperature (°F)')
     expect(tireTemps.tireTempRR.slice(0, 4)).toEqual([null, null, null, 32])
-    const speed = seriesAfter(container, 'Speed (MPH)')
-    expect(speed.speedKph[0]).toBe(0)
-    expect(speed.speedKph[4]).toBeCloseTo(62.1, 1)
+    const speed = described(gaps, 'Speed (MPH)').series[0].values
+    expect(speed[0]).toBe(0)
+    expect(speed[4]).toBeCloseTo(62.1, 1)
   })
 })
 
-describe('#381 Dashboard values follow the units setting', () => {
-  it('the "Peak Speed" gauge shows 124 MPH for a 200 km/h peak', () => {
+describe('#381 Overview and More charts values follow the units setting', () => {
+  it('Overview\'s "Top speed" shows 124 MPH for a 200 km/h peak', () => {
     units(IMPERIAL_BAR)
-    const { container } = render(<DashboardPanel />)
-    const label = [...container.querySelectorAll('*')].find((e) => e.children.length === 0 && e.textContent!.trim() === 'Peak Speed')!
-    let box: Element | null = label.parentElement
-    while (box && !box.querySelector('svg')) box = box.parentElement
-    const texts = [...box!.querySelector('svg')!.querySelectorAll('text')].map((t) => t.textContent)
-    expect(texts).toEqual(['124', 'MPH'])
+    const { container } = render(<OverviewView />)
+    const dt = [...container.querySelectorAll('dt')].find((e) => e.textContent === 'Top speed')!
+    expect(dt.nextElementSibling!.textContent).toMatch(/^124(\.\d)? MPH$/)
   })
 
-  it('the observer\'s-notes table shows the note\'s speed in mph: 100 km/h → 62 MPH', () => {
+  it('the observer\'s-notes table (now under More charts) shows the note\'s speed in mph: 100 km/h → 62 MPH', () => {
     units(IMPERIAL_BAR)
-    const { container } = render(<DashboardPanel />)
+    const { container } = render(<TripPanel />)
     const row = [...container.querySelectorAll('tr')].find((r) => r.textContent!.includes('invented note'))!
     expect(row.textContent).toContain('62 MPH')
     expect(row.textContent).not.toMatch(/kph/i)

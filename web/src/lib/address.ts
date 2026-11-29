@@ -16,9 +16,15 @@ export function parseRange(text: string): TimeRange | null {
   return m ? { from: Number(m[1]), to: Number(m[2]) } : null
 }
 
-/** The views of one drive, in the order the page offers them; the first is the one a bare drive address opens. */
-export const DRIVE_VIEWS = ['dashboard', 'trip', 'diagnostics'] as const
+/**
+ * The views of one drive, in the order the page offers them; the first is the one a bare drive address opens. Overview
+ * replaces the Dashboard and Trip's route, speed, RPM and boost; Trip's other charts stay in "More charts" until slice 4
+ * replaces them (#416 ticket 6; the owner's choice, 2026-11-29).
+ */
+export const DRIVE_VIEWS = ['overview', 'charts', 'diagnostics'] as const
 export type DriveView = typeof DRIVE_VIEWS[number]
+/** An address saved before Overview opens what took the old view's place. */
+const OLD_VIEWS: Record<string, DriveView> = { dashboard: 'overview', trip: 'charts' }
 
 /** A drive's address; a view or range left out is the first view, the whole drive. */
 export type DriveAddress = { place: 'drive'; id: string; view?: DriveView; range?: TimeRange | null }
@@ -37,7 +43,7 @@ export function parseAddress(hash: string): Address {
     try {
       const id = decodeURIComponent(m[1])
       if (id) {
-        const view = (DRIVE_VIEWS as readonly string[]).includes(m[2] ?? '') ? m[2] as DriveView : DRIVE_VIEWS[0]
+        const view = (DRIVE_VIEWS as readonly string[]).includes(m[2] ?? '') ? m[2] as DriveView : OLD_VIEWS[m[2] ?? ''] ?? DRIVE_VIEWS[0]
         const rangeText = /^range=(.*)$/.exec(m[3] ?? '')?.[1]
         return { place: 'drive', id, view, range: rangeText === undefined ? null : parseRange(rangeText) }
       }
