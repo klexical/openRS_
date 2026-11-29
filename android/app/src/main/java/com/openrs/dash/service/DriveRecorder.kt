@@ -625,8 +625,9 @@ class DriveRecorder(
                             name = current.name ?: autoName,
                         ).also { final ->
                             dao.updateDrive(final)
-                            // Lap timer results completed in this drive, with the row (no FK from lap_sessions)
-                            laps?.let { (sf, done) -> persistLaps(id, sf, done) }
+                            // Lap timer results completed in this drive, with the row (no FK from lap_sessions). They
+                            // replace the loop's lap checkpoint (#512); none (line cleared or reset) removes it
+                            replaceLaps(id, laps)
                         }
                     })
                     if (finalDrive == null) {
@@ -863,6 +864,8 @@ class DriveRecorder(
                             "x=${"%.1f".format(java.util.Locale.ROOT, report.xM ?: 0.0)} y=${"%.1f".format(java.util.Locale.ROOT, report.yM ?: 0.0)} " +
                             "-> ${report.verdict}${report.lap?.let { " lap ${it.lapNumber} ${it.lapTimeMs} ms" } ?: ""}")
                     }
+                    // #512: a completed lap is written now, so a process death before STOP keeps the drive's laps
+                    if (report.lap != null) checkpointLaps(driveId, timer)
                 }
 
                 // Buffer point
@@ -1283,21 +1286,58 @@ class DriveRecorder(
 
     // ── Lap persistence ────────────────────────────────────────────────────
 
-    /** Writes the laps one drive completed (taken from the UI-scoped [LapTimer] at its STOP) to Room. */
-    private fun persistLaps(driveId: Long, sf: com.openrs.dash.data.StartFinishLine, laps: List<com.openrs.dash.data.LapResult>) {
+    /**
+     * The lap checkpoint (#512): the laps [driveId] has completed so far, written to its open row's lap session as each
+     * lap completes, so a drive closed at the next launch keeps them. A closed or deleted row gets nothing; a failed write
+     * is logged and the drive records on (STOP's own write replaces it).
+     */
+    private suspend fun checkpointLaps(driveId: Long, timer: LapTimer) {
+        val laps = timer.lapsSoFar(driveId) ?: return
         try {
-            val sessionId = dao.insertLapSession(
+            withContext(NonCancellable + Dispatchers.IO) {
+                db.runInTransaction(Runnable {
+                    val current = dao.getDrive(driveId) ?: return@Runnable
+                    if (current.endTime != 0L) return@Runnable
+                    replaceLaps(driveId, laps)
+                })
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "drive $driveId lap checkpoint failed", e)
+        }
+    }
+
+    /**
+     * Makes [laps] (from the UI-scoped [LapTimer]) the drive's only lap session: the new session is written first and
+     * the drive's older ones (an earlier checkpoint) removed after, so a failed write keeps the last good one. Null
+     * removes them all (STOP with no laps: the line was cleared or reset).
+     */
+    private fun replaceLaps(driveId: Long, laps: Pair<com.openrs.dash.data.StartFinishLine, List<com.openrs.dash.data.LapResult>>?) {
+        if (laps == null) {
+            try { dao.deleteLapSessionsForDriveExcept(driveId, keepId = -1L) } catch (e: Exception) { Log.w(TAG, "Lap removal failed", e) }
+            return
+        }
+        val (sf, done) = laps
+        persistLaps(driveId, sf, done)?.let { kept ->
+            try { dao.deleteLapSessionsForDriveExcept(driveId, kept) } catch (e: Exception) { Log.w(TAG, "Old lap session removal failed", e) }
+        }
+    }
+
+    /** Writes one lap session of [driveId] with [laps]; its id, or null when nothing was written. */
+    private fun persistLaps(driveId: Long, sf: com.openrs.dash.data.StartFinishLine, laps: List<com.openrs.dash.data.LapResult>): Long? {
+        var sessionId: Long? = null
+        try {
+            val sid = dao.insertLapSession(
                 LapSessionEntity(
                     driveId = driveId,
                     startFinishLat = sf.lat,
                     startFinishLng = sf.lng,
-                    startFinishBearing = sf.bearing ?: return,   // laps exist only once the line's direction is known
+                    startFinishBearing = sf.bearing ?: return null,   // laps exist only once the line's direction is known
                     createdAt = clock()
                 )
-            )
+            ).also { sessionId = it }
             dao.insertLaps(laps.map { lap ->
                 LapEntity(
-                    sessionId = sessionId,
+                    sessionId = sid,
                     lapNumber = lap.lapNumber,
                     lapTimeMs = lap.lapTimeMs,
                     peakRpm = lap.peakRpm,
@@ -1307,8 +1347,12 @@ class DriveRecorder(
                 )
             })
             Log.d(TAG, "Persisted ${laps.size} laps for drive $driveId")
+            return sid
         } catch (e: Exception) {
             Log.w(TAG, "Lap persistence failed", e)
+            // A session without its laps is removed, so the drive's last good session stays its only one
+            sessionId?.let { id -> try { dao.deleteLapSessionById(id) } catch (_: Exception) { } }
+            return null
         }
     }
 

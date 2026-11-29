@@ -394,6 +394,13 @@ interface DriveDao {
     @Insert
     fun insertLaps(laps: List<LapEntity>)
 
+    /** A drive's other lap sessions: the one just written ([keepId]) replaces them (#512, lap checkpoint and STOP). */
+    @Query("DELETE FROM lap_sessions WHERE driveId = :driveId AND id != :keepId")
+    fun deleteLapSessionsForDriveExcept(driveId: Long, keepId: Long)
+
+    @Query("DELETE FROM lap_sessions WHERE id = :id")
+    fun deleteLapSessionById(id: Long)
+
     @Query("SELECT * FROM lap_sessions WHERE driveId = :driveId ORDER BY createdAt DESC")
     fun getLapSessionsForDrive(driveId: Long): List<LapSessionEntity>
 

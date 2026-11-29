@@ -1,6 +1,7 @@
 package com.openrs.dash
 
 import android.location.Location
+import android.os.SystemClock
 import com.openrs.dash.data.CommandResult
 import com.openrs.dash.data.DriveDao
 import com.openrs.dash.data.DrivePhase
@@ -113,5 +114,70 @@ class RecorderProcessDeathTest {
         check(h.waitUntil { (h.dao.getDrive(id)?.endTime ?: 0L) != 0L }) { "the drive was never closed" }
         assertEquals(1, h.dao.getPoints(id).size)
         assertEquals("no fuel figure from one point", 0.0, h.dao.getDrive(id)!!.fuelUsedL, 0.0)
+    }
+
+    /**
+     * #512, the open part — laps lived only in the lap timer until STOP wrote them, so a process death mid-drive lost every
+     * lap of the drive. Now each completed lap is written to the drive's lap session as it completes. The synthetic
+     * circuit (LapReplay) gives exactly 3 laps; the process dies after them, and the drive closed at the next launch keeps
+     * all 3, in one session.
+     */
+    @Test fun `a process death after laps - the closed drive keeps every completed lap`() {
+        h.vs.value = VehicleState(isConnected = true, rpm = 5_000.0, speedKph = LapReplay.CAN_SPEED_KPH)
+        val rec = DriveRecorder(h.app, h.vs, WeatherRepository(""), h.db, dyingDao(), { _, _ -> null }, h.gps, { },
+            clock = { h.now })
+        assertEquals(CommandResult.Done, rec.startDrive())
+        check(h.waitUntil { rec.driveState.value.phase == DrivePhase.RECORDING && h.gps.opened.get() > 0 }) { "no start" }
+        val id = rec.driveState.value.driveId
+
+        val timer = lapCircuit(rec)
+        assertEquals("the timer completed the circuit's 3 laps", LapReplay.EXPECTED_LAPS_MS, timer.laps.map { it.lapTimeMs })
+
+        dead = true                                            // the process dies: nothing more is written
+        rec.cancel()
+
+        h.now += 5_000L
+        h.recorder()
+        check(h.waitUntil { (h.dao.getDrive(id)?.endTime ?: 0L) != 0L }) { "the drive was never closed" }
+        val sessions = h.dao.getLapSessionsForDrive(id)
+        assertEquals("one lap session for the drive", 1, sessions.size)
+        val laps = h.dao.getLaps(sessions.single().id)
+        assertEquals("laps numbered 1-3", listOf(1, 2, 3), laps.map { it.lapNumber })
+        assertEquals("every completed lap kept", LapReplay.EXPECTED_LAPS_MS, laps.map { it.lapTimeMs })
+    }
+
+    /** SET S/F, then the synthetic circuit (LapReplay, 3 laps) through the recording loop. */
+    private fun lapCircuit(rec: DriveRecorder): com.openrs.dash.data.LapTimer {
+        val route = LapReplay.fixes(true).filter { it.kind != LapReplay.Kind.REPLAYED && it.kind != LapReplay.Kind.STALE }
+        val timer = rec.lapTimerForUi()
+        timer.setStartFinish(route.first().lat, route.first().lng, route.first().bearing)      // SET S/F
+        val timeBase = 1_700_000_000_000L
+        for (f in route) {
+            val loc = Location("fused").apply {
+                latitude = f.lat; longitude = f.lng
+                f.bearing?.let { bearing = it }
+                speed = LapReplay.SPEED_MS.toFloat(); time = timeBase + f.tMs
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() - f.ageMs * 1_000_000L
+            }
+            val before = rec.driveState.value.totalPointCount
+            h.gps.current!!.trySend(loc)
+            check(h.waitUntil { rec.driveState.value.totalPointCount == before + 1 }) { "fix ${f.n} not recorded" }
+        }
+        h.settle()
+        return timer
+    }
+
+    /** The lap checkpoint is replaced at STOP: a line cleared before STOP still saves no laps, as before #512. */
+    @Test fun `laps checkpointed, then the line cleared before STOP - the drive keeps no laps`() {
+        h.vs.value = VehicleState(isConnected = true, rpm = 5_000.0, speedKph = LapReplay.CAN_SPEED_KPH)
+        val rec = h.recorder()
+        assertEquals(CommandResult.Done, rec.startDrive())
+        check(h.waitUntil { rec.driveState.value.phase == DrivePhase.RECORDING && h.gps.opened.get() > 0 }) { "no start" }
+        val id = rec.driveState.value.driveId
+        val timer = lapCircuit(rec)
+        assertEquals("checkpointed while recording", 1, h.dao.getLapSessionsForDrive(id).size)
+        timer.clearStartFinish()                               // CLEAR S/F
+        kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(15_000) { rec.stopDrive().join() } }
+        assertEquals("no lap session after STOP", 0, h.dao.getLapSessionsForDrive(id).size)
     }
 }
