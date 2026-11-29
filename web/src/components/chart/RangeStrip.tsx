@@ -10,6 +10,8 @@ import { cssColor, loadEngine, ROLE_COLOR, type AlignedData, type UPlot } from '
 import { useSelection } from './useSelection'
 
 const HEIGHT = 56
+/** A press that moves less than this inside the window is a tap, not a pan. */
+const TAP_PX = 4
 export const STRIP_HELP = 'Arrow keys move the cursor. Shift with an arrow key moves the range. Plus and minus zoom. Escape shows the whole drive.'
 
 export function RangeStrip({ spec, spanMs }: { spec: ChartSpec | null; spanMs: number | null }) {
@@ -109,7 +111,7 @@ function useStripGestures(holder: React.RefObject<HTMLDivElement | null>, spanMs
       const box = el.getBoundingClientRect()
       return box.width > 0 ? ((clientX - box.left) / box.width) * spanMs : 0
     }
-    let mode: 'pan' | 'pick' | null = null, start = 0, lastX = 0
+    let mode: 'pan' | 'pick' | null = null, start = 0, lastX = 0, downX = 0
     const pointers = new Map<number, number>()
     let lastPinch: number | null = null
     const onDown = (e: PointerEvent) => {
@@ -118,7 +120,7 @@ function useStripGestures(holder: React.RefObject<HTMLDivElement | null>, spanMs
       if (pointers.size > 1) { mode = null; return }
       const at = momentAt(e.clientX), r = sel.current.range
       mode = r && at >= r.from && at <= r.to ? 'pan' : 'pick'
-      start = at; lastX = e.clientX
+      start = at; lastX = e.clientX; downX = e.clientX
     }
     const onMove = (e: PointerEvent) => {
       if (!pointers.has(e.pointerId)) return
@@ -145,7 +147,9 @@ function useStripGestures(holder: React.RefObject<HTMLDivElement | null>, spanMs
       if (pointers.size < 2) lastPinch = null
       if (pointers.size > 0) return
       const at = momentAt(e.clientX)
-      if (mode === 'pick' && Math.abs(at - start) < MIN_RANGE_MS) setCursor(at)   // a tap places the cursor
+      // a tap places the cursor: outside the window (a pick shorter than a range) or inside it (a pan that did not move)
+      const tap = mode === 'pick' ? Math.abs(at - start) < MIN_RANGE_MS : mode === 'pan' && Math.abs(e.clientX - downX) < TAP_PX
+      if (tap) setCursor(at)
       mode = null
       commitRangeToAddress()
     }

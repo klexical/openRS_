@@ -4,7 +4,9 @@
 // every .png and web-font request aborted (no tiles or fonts needed).
 // Checks: the first visit stays under 300 kB and does not load the engine; Overview draws the strip and its charts; a drag
 // across the strip sets the range in the address and every chart; the keyboard zooms and Escape returns to the whole
-// drive; dragging the range reaches 30 redraws a second in mobile emulation with the CPU slowed 4× (labelled emulation).
+// drive; dragging the range keeps 30 animation frames a second in mobile emulation with the CPU slowed 4× (labelled
+// emulation). The figure counts the browser's animation frames while one pointer move is sent each frame and the page
+// handles it; it is not a count of chart redraws.
 // Playwright is not a project dependency: install it outside the repo, as for scripts/range-check:
 //   T=$(mktemp -d) && (cd $T && npm i playwright@1.48.2 && PLAYWRIGHT_BROWSERS_PATH=$T/b npx playwright install chromium)
 //   node_modules/.bin/vite build --outDir $T/dist                                                     # from web/
@@ -115,8 +117,8 @@ for (let i = 0; i < 3; i++) {
     requestAnimationFrame(step)
   })))
 }
-console.log(`drag on a one-hour drive, Pixel 7 emulation, CPU 4× (emulation): ${JSON.stringify(runs)}`)
-check(runs.every((r) => r.fps >= 30), 'dragging the range reaches 30 redraws a second (emulation)')
+console.log(`drag on a one-hour drive, Pixel 7 emulation, CPU 4× (emulation), animation frames a second: ${JSON.stringify(runs)}`)
+check(runs.every((r) => r.fps >= 30), 'dragging the range keeps 30 animation frames a second (emulation)')
 await browser.close()
 server.close()
 process.exit(failures ? 1 : 0)
