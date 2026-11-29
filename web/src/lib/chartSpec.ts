@@ -85,6 +85,13 @@ export function chartSummary(spec: ChartSpec, range: TimeRange | null): string {
   return `${spec.title} (${spec.unit}), ${where}: ${each.join('; ')}.`
 }
 
+/** The index of the sample nearest [at] in [xs] (ascending); the earlier one on a tie. */
+export function nearestIndex(xs: readonly number[], at: number): number {
+  let lo = 0, hi = xs.length - 1
+  while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m] < at) lo = m + 1; else hi = m }
+  return lo > 0 && Math.abs(xs[lo - 1] - at) <= Math.abs(xs[lo] - at) ? lo - 1 : lo
+}
+
 function roundTo(v: number, decimals: number): string {
   const f = 10 ** decimals
   return String(Math.round(v * f) / f)
