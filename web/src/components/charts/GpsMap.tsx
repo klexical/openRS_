@@ -27,6 +27,12 @@ interface GpsMapProps {
   peakEvents: PeakEvent[]
   bookmarks?: Bookmark[]
   height?: string
+  /**
+   * The drive page's selection (#416 ticket 5), in ms from the first point: the stretch inside [range] is drawn over the
+   * route in the palette's ink colour, and the [cursor] as a ring with a dot, so the route follows the strip and the charts.
+   */
+  range?: { from: number; to: number } | null
+  cursor?: number | null
 }
 
 // ── Color-segmented polyline builder ────────────────────────────────
@@ -111,7 +117,7 @@ function AttributionHeight({ onHeight }: { onHeight: (px: number) => void }) {
 
 // ── Main component ──────────────────────────────────────────────────
 
-export function GpsMap({ points, peakEvents, bookmarks, height = '55vh' }: GpsMapProps) {
+export function GpsMap({ points, peakEvents, bookmarks, height = '55vh', range = null, cursor = null }: GpsMapProps) {
   const [colorMode, setColorMode] = useState<ColorMode>('speed')
   const [attributionPx, setAttributionPx] = useState(18)          // one line until measured
   // #384 ticket 09: when the map server cannot be reached, the route is drawn on a plain background and says so. A tile
@@ -185,6 +191,8 @@ export function GpsMap({ points, peakEvents, bookmarks, height = '55vh' }: GpsMa
             pathOptions={{ color: seg.color, weight: 4, opacity: 0.9, lineJoin: 'round', lineCap: 'round' }}
           />
         ))}
+
+        <SelectionOnRoute points={points} range={range} cursor={cursor} />
 
         {/* Start marker */}
         <CircleMarker
@@ -355,5 +363,38 @@ export function GpsMap({ points, peakEvents, bookmarks, height = '55vh' }: GpsMa
         ))}
       </div>
     </div>
+  )
+}
+
+/** The page's range as a highlighted stretch of the route and its cursor as a ring with a dot (#416 ticket 5). */
+function SelectionOnRoute({ points, range, cursor }: { points: TripPoint[]; range: { from: number; to: number } | null; cursor: number | null }) {
+  const t0 = points[0]?.ts ?? 0
+  const stretch = useMemo(() => (range
+    ? points.filter((p) => p.ts - t0 >= range.from && p.ts - t0 <= range.to && (p.lat !== 0 || p.lng !== 0)).map((p) => [p.lat, p.lng] as [number, number])
+    : []), [points, range, t0])
+  const at = useMemo(() => {
+    if (cursor === null) return null
+    let best: TripPoint | null = null
+    for (const p of points) {
+      if (p.lat === 0 && p.lng === 0) continue
+      if (!best || Math.abs(p.ts - t0 - cursor) < Math.abs(best.ts - t0 - cursor)) best = p
+    }
+    return best
+  }, [points, cursor, t0])
+  // Leaflet draws SVG attributes, which take a colour value, not var(): the palette's ink and background, read once a
+  // render (the page sets them on .look-a)
+  const box = typeof document !== 'undefined' ? document.querySelector('.look-a') : null
+  const ink = (box && getComputedStyle(box).getPropertyValue('--a-ink').trim()) || '#E8F4FF'
+  const ground = (box && getComputedStyle(box).getPropertyValue('--a-bg').trim()) || '#05070A'
+  return (
+    <>
+      {stretch.length > 1 && (
+        <Polyline positions={stretch} pathOptions={{ color: ink, weight: 7, opacity: 0.45, lineCap: 'round', lineJoin: 'round' }} />
+      )}
+      {at && (
+        <CircleMarker center={[at.lat, at.lng]} radius={8}
+          pathOptions={{ color: ink, weight: 3, fillColor: ground, fillOpacity: 1 }} />
+      )}
+    </>
   )
 }
