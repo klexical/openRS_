@@ -465,7 +465,7 @@ describe('#384 already imported', () => {
 
   it('values are compared as the CSV rounds them (lat / lng 6 decimals, speed 2)', () => {
     const base = session('r')
-    const noisy = { ...base, trip: { ...base.trip!, points: base.trip!.points.map((p) => ({ ...p, lat: p.lat + 1e-9, speedKph: p.speedKph + 1e-4 })) } }
+    const noisy = { ...base, trip: { ...base.trip!, points: base.trip!.points.map((p) => ({ ...p, lat: p.lat + 1e-9, speedKph: p.speedKph! + 1e-4 })) } }
     expect(toDriveRecord(noisy).contentHash).toBe(toDriveRecord(base).contentHash)
   })
 

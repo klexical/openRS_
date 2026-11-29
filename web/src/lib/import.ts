@@ -346,6 +346,17 @@ function parseBoost(row: Record<string, string>): { boostPsi: number | null; boo
   return { boostPsi: psi, boostSource: parseBoostSource(rawSource) }
 }
 
+/**
+ * Speed cell (#515). From #515 the app writes an empty speed_kph for a point recorded while no current 0x130 speed frame
+ * had arrived: that is no reading, never 0 km/h. A genuine 0.00 (the car standing) stays 0. A drive CSV without a speed
+ * column reads as no speed on every point.
+ */
+function parseSpeed(row: Record<string, string>): number | null {
+  const raw = (row['speedKph'] ?? row['speed_kph'] ?? '').trim()
+  const kph = raw === '' ? NaN : parseFloat(raw)
+  return Number.isFinite(kph) ? kph : null
+}
+
 function parseTripRow(row: Record<string, string>): TripPoint {
   return {
     ts: parseFloat(row['timestamp_ms'] || row['timestamp'] || row['ts'] || '0'),
@@ -353,7 +364,7 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     lng: parseFloat(row['lng'] || row['lon'] || '0'),
     rpm: parseFloat(row['rpm'] || '0'),
     ...parseBoost(row),
-    speedKph: parseFloat(row['speedKph'] || row['speed_kph'] || '0'),
+    speedKph: parseSpeed(row),
     coolantC: parseFloat(row['coolantC'] || row['coolant_c'] || '-99'),
     oilTempC: parseFloat(row['oilTempC'] || row['oil_c'] || row['oil_temp_c'] || '-99'),
     rduTempC: parseFloat(row['rduTempC'] || row['rdu_c'] || row['rdu_temp_c'] || '-99'),
@@ -571,7 +582,9 @@ function computeSummary(points: TripPoint[]): TripSummary {
   }
 
   const rpmArr = points.map((p) => p.rpm)
-  const speedArr = points.map((p) => p.speedKph)
+  // #515: points with no speed reading take no part in the average, the top speed or the speed peak
+  const speedPts = points.filter((p) => p.speedKph != null)
+  const speedArr = speedPts.map((p) => p.speedKph!)
   const latGArr = points.map((p) => Math.abs(p.latG))
   const longGArr = points.map((p) => Math.abs(p.longG))
   const coolantArr = points.map((p) => p.coolantC).filter((v) => v > -90)
@@ -610,7 +623,7 @@ function computeSummary(points: TripPoint[]): TripSummary {
     if (!peakBoost || (source && (!peakBoost.source || best.boostPsi! > peakBoost.psi)) ||
         (!source && !peakBoost.source && best.boostPsi! > peakBoost.psi)) peakBoost = { psi: best.boostPsi!, source }
   }
-  addPeak('speed', speedArr, points)
+  if (speedArr.length > 0) addPeak('speed', speedArr, speedPts)
   addPeak('latG', latGArr.map((_, i) => Math.abs(points[i].latG)), points)
 
   return {
@@ -624,7 +637,7 @@ function computeSummary(points: TripPoint[]): TripSummary {
     peakBoostSource: peakBoost?.source ?? null,
     peakLatG: Math.max(...latGArr),
     peakLongG: Math.max(...longGArr),
-    peakSpeedKph: Math.max(...speedArr),
+    peakSpeedKph: speedArr.length > 0 ? Math.max(...speedArr) : 0,
     peakCoolantC: coolantArr.length > 0 ? Math.max(...coolantArr) : -99,
     peakOilTempC: oilArr.length > 0 ? Math.max(...oilArr) : -99,
     avgRpm: avg(rpmArr),
