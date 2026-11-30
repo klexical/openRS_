@@ -119,7 +119,7 @@ class CanDecoderTest {
     @Test
     fun `decode engine temps`() {
         // oil = byte7 - 60 -> 100 raw = 40°C (#229)
-        // boost = byte5 + baro -> 50 raw + 101.325 kPa
+        // boost = byte5 as gauge kPa, stored + 101.325 whatever baro reads (#207) -> 50 raw = 151.325 kPa
         // PTU = byte1 - 50 -> 130 raw = 80°C (#229)
         val state = blank.copy(barometricPressure = 101.325)
         val data = byteArrayOf(0x00, 130.toByte(), 0x00, 0x00, 0x00, 50, 0x00, 100)
@@ -131,8 +131,8 @@ class CanDecoderTest {
     }
 
     @Test
-    fun `decode engine temps baro fallback`() {
-        // When baro not yet populated (0.0), use 101.325 fallback
+    fun `decode engine temps boost stored independent of baro`() {
+        // Baro not yet received (0.0): byte5 is still stored + 101.325, the same as with any baro (#207)
         val data = byteArrayOf(0x00, 130.toByte(), 0x00, 0x00, 0x00, 50, 0x00, 100)
         val result = CanDecoder.decode(0x0F8, data, blank)
         assertNotNull(result)
