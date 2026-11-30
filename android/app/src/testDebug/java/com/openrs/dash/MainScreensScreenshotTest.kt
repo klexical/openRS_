@@ -79,7 +79,7 @@ import java.util.TimeZone
 
 /**
  * Screenshot tests of the main screens at 360 dp (the smallest phone width the layout is checked at), at the phone's font
- * size 1.0, 1.3 and 2.0: DRIVE, PERF, THERMAL, TRIP (and its delete confirmation), GARAGE (CONTROL and DIAG), Settings (its first page and
+ * size 1.0, 1.3 and 2.0: DRIVE, PERF, THERMAL, TRIP (and its delete confirmation), GARAGE, Settings (its first page and
  * UNITS) and What's New, each under
  * the app's header and bottom tab bar as MainActivity lays them out. Each image is the screen as it opens (no scrolling).
  *
@@ -381,10 +381,6 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
     }
 
     @Test fun garage() = shoot("garage", driving) {
-        Frame(4, driving) { GaragePage(debugLines = emptyList(), vs = driving, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) }
-    }
-
-    @Test fun diag() = shoot("diag", driving, before = { clickText("DIAG") }) {
         Frame(4, driving) { GaragePage(debugLines = emptyList(), vs = driving, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) }
     }
 

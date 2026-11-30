@@ -35,8 +35,8 @@ paths:
   0 Nm, PCM 0x0304) is merged by the reply's own stamp (`ObdMerge.carried`), never by value (#226, #223).
   - PCM 0x0304 is the charging system's target, not the battery's voltage (#365; with the engine off, on one car, it
     equalled BCM 0x411D and sat below a meter on the battery, #223). DRIVE and the Custom Dashboard label it CHG and show
-    it only by `ChargeTarget.showable` (engine running, from a reply decoded while it ran), "— —" for a reported 0; GARAGE →
-    DIAG keeps the raw value (owner decision: unavailable on DRIVE, raw on DIAG); never a warning level
+    it only by `ChargeTarget.showable` (engine running, from a reply decoded while it ran), "— —" for a reported 0; GARAGE
+    (CAR HEALTH, DIAGNOSTICS) keeps the raw value (owner decision: unavailable on DRIVE, raw on DIAG); never a warning level
     (`BatteryChargingTargetTest`)
 - **KR sign convention** — `ignCorrCyl1..4 = raw / −512` → retard is **POSITIVE**. Knock capture uses `≥ 0.1°`, the header counter and POWER KR cells `> 1°`. Cyl 2–4 DIDs (0x03ED–EF) are unverified — 0x03ED/0x03EE NRC 0x31 on two RS PCMs (#182 and the owner's car), so not tune-specific; 0x03EF answers but read 0 for a whole drive. NrcTracker suppresses 2/3; polling left as is (owner decision)
 - **Mode 01 equivalents live in Mode 22 `22F4xx`** — load (F404), timing (F40E), O2 V (F415), STFT/LTFT (F406/07), λ
@@ -60,7 +60,7 @@ paths:
   an FF releases the poller at the FF, unchecked on hardware (#216). Not handled (#253): no N_Cr timer (two lost lines
   can join reply B to reply A's head), a restarted reply waiting for FC ends as TIMEOUT, no counter for dropped ISO-TP
   replies.
-- **Request capture (#209 Step B, the owner's decisions)** — `can/RequestCapture.kt`, the GARAGE → DIAG switch beside the
+- **Request capture (#209 Step B, the owner's decisions)** — `can/RequestCapture.kt`, the GARAGE switch beside the
   DID prober (the owner's text as `REQUEST_CAPTURE_TEXT`). While on, PCM only:
   - the poller sends its next request only after the previous one's own answer (positive reply or final `7F 22`, not
     `78`) or `WAIT_MS` (2,000 ms), after a possibly delivered write too; one gate (`captureGate`) is shared with PCM DID

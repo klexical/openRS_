@@ -89,11 +89,11 @@ can/
   DriveCommand.kt         — Shared drive mode command flow: executeDriveModeChange() suspend function
                             Accepts FirmwareCommandSender → 2s settle → 15s CAN poll → offer (no further
                             command without the driver's tap, #252 S5)
-                            Returns DriveCommandResult sealed class; used by MorePage + ModeStage
+                            Returns DriveCommandResult sealed class; used by ModeStage
   DriveModeRequests.kt    — When the app last sent a drive-mode request; a reported change outside its 20 s window is
                             logged "not requested by the app" (DM_CHANGE, from LinkSession; #628)
   FirmwareStartupRestore.kt — Firmware older than USB v1.62 / PRO v1.3 restores drive mode + ESC at start-up (#628):
-                            mayRestoreModes(label) + the owner's warning text shown on MORE
+                            mayRestoreModes(label) + the owner's warning text shown on GARAGE (ADAPTER)
 demo/                     — DEBUG BUILDS ONLY (DemoMode.AVAILABLE = BuildConfig.DEBUG)
   DemoSimulator.kt        — Pure, deterministic VehicleState generator per DemoScenario (IDLE / DRIVING / WARNING /
                             CONNECTION_LOSS) — same (scenario, t) → same frame; stamps CAN + OBD freshness tags
@@ -259,10 +259,13 @@ ui/
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
   TripPage.kt (trip/)      — TRIP tab: live Google Map + drive history list; see trip/DriveMap.kt
-  GaragePage.kt            — GARAGE tab: CONTROL/DIAG segmented picker → MorePage + DiagPage
-  DiagPage.kt              — DTC scan/clear, PID browser, DID prober, Request capture (#209), diagnostic export (inside GARAGE)
-  MorePage.kt              — Drive mode selector, ESC band, fw features, module status, custom dash entry
-                            (inside GARAGE); offline branches added for ESC descriptor + MODULE STATUS
+  GaragePage.kt            — GARAGE tab, one page (no picker): DiagPage with GarageModulesAndAdapter in its slot. No drive mode or
+                            ESC control: the Mode stage is the one place for both (#668)
+  DiagPage.kt              — GARAGE's page: CAR HEALTH (status, DTCs, CHG (PCM)) + snapshot export, DTC scan/clear, the slot
+                            (CAR MODULES + ADAPTER), then DIAGNOSTICS detail and DEVELOPER (PID browser, DID prober,
+                            Request capture #209, live CAN, crash history)
+  MorePage.kt              — GarageModulesAndAdapter (module status + Launch Control "LC", firmware banner, adapter info and
+                            reboot); ThemePicker (Settings); escChipEnabled (Mode stage)
   CustomDashPage.kt        — Custom dashboard overlay: user-configurable gauge rows from DashLayout (instrument cells,
                             limit-only colours, temps on ThresholdBar); hides the bottom nav, takes every touch, Back
                             closes it; title carries the header pill's link state (DEMO · RCN / RCN / OFF)

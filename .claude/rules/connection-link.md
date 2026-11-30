@@ -50,7 +50,7 @@ paths:
 - Firmware REST POST `/api/frs` returns `{"ok":false,"busy":true}` when a drive mode change is in progress — app must handle this
 - Android 10+ silently routes new sockets through cellular when WiFi has no internet — `WiFiFirmwareApi` uses `Network.socketFactory` via `ConnectivityManager` to force all traffic on WiFi, and the SLCAN transports (TCP and WebSocket) open their sockets and resolve the host through the adapter network's socket factory and lookup (#324). BLE transport avoids this entirely (not a "network" in Android's routing model)
 - **Firmware commands never throw** — every `FirmwareCommandSender` keeps failures inside its `Result` (cancellation
-  still propagates): the UI launches (the Mode stage, MorePage ESC) have no catch, so an escaped exception ends the
+  still propagates): the UI launches (the Mode stage) have no catch, so an escaped exception ends the
   process (`BleCommandSendFailureTest`)
 - **SLCAN framing is exact, per connection (#251)** — a frame line's data is exactly DLC × 2 hex digits, or DLC × 2 + 4
   only once `SlcanFraming` has locked the connection to timestamped; never accept "+4" statelessly: a spliced line and a
@@ -83,7 +83,7 @@ paths:
   `firmware/tests/run.sh` runs the real `focusrs.c`). Firmware detection ≠ control capability, and the label is not to
   be relied on in a car until #125's hardware acceptance
 - **ESC command while the state is unknown (#288)** — `EscCommand` sends nothing (Outcome.Refused) for an unknown target or
-  while the car's ESC state is unknown: no 0x1C0 on this connection, or raw 3. GARAGE disables its ESC chips then.
+  while the car's ESC state is unknown: no 0x1C0 on this connection, or raw 3. The Mode stage disables its ESC chips then.
 - **Drive-mode confirmation (#252)** — the adapter's OK is "ACCEPTED". `executeDriveModeChange` confirms only from CAN
   observed after the request on the same link generation (0x1B0, and for Sport / Track also documented 0x420 details;
   `DriveModeConfirmTest`, `ModeAttributionReplayTest`, `CommandReconnectTest`).
