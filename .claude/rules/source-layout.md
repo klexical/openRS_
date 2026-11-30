@@ -259,13 +259,9 @@ ui/
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
   TripPage.kt (trip/)      — TRIP tab: live Google Map + drive history list; see trip/DriveMap.kt
-  GaragePage.kt            — GARAGE tab, one page (no picker): DiagPage with GarageModulesAndAdapter in its slot. No drive mode or
-                            ESC control: the Mode stage is the one place for both (#668)
-  DiagPage.kt              — GARAGE's page: CAR HEALTH (status, DTCs, CHG (PCM)) + snapshot export, DTC scan/clear, the slot
-                            (CAR MODULES + ADAPTER), then DIAGNOSTICS detail and DEVELOPER (PID browser, DID prober,
-                            Request capture #209, live CAN, crash history)
-  MorePage.kt              — GarageModulesAndAdapter (module status + Launch Control "LC", firmware banner, adapter info and
-                            reboot); ThemePicker (Settings); escChipEnabled (Mode stage)
+  GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668)
+  DiagPage.kt              — CAR HEALTH + snapshot, DTC scan/clear, slot, DIAGNOSTICS detail, DEVELOPER tools
+  MorePage.kt              — GarageModulesAndAdapter (modules, LC, firmware, adapter); ThemePicker; escChipEnabled
   CustomDashPage.kt        — Custom dashboard overlay: user-configurable gauge rows from DashLayout (instrument cells,
                             limit-only colours, temps on ThresholdBar); hides the bottom nav, takes every touch, Back
                             closes it; title carries the header pill's link state (DEMO · RCN / RCN / OFF)
@@ -352,10 +348,10 @@ ui/
     ShiftLightBar.kt        — Horizontal LED-style shift indicator: green→yellow→red fill, redline flash
     CarDiagram.kt           — TopDownCar: approved top-down RS art (body in ink, tyres tinted per state, TOPDOWN_ASPECT,
                             WHEEL_ANCHORS measured from the tyre layer)
-  PidBrowserSection.kt    — GARAGE (DEVELOPER): expandable FORScan catalog per module with coverage bar
+  PidBrowserSection.kt    — GARAGE: expandable FORScan catalog per module with coverage bar
                             Long press copies the DID; the app's own "Copied" message only below API 33 (copyPidDid, #368)
   RequestCaptureRow.kt    — GARAGE's Request capture switch beside the DID prober (#209): the owner's label and text as constants
-  DidProberSection.kt     — GARAGE (DEVELOPER): interactive Mode 22 scanner for any ECU+DID (UI only; the scan runs in
+  DidProberSection.kt     — GARAGE: interactive Mode 22 scanner for any ECU+DID (UI only; the scan runs in
                             diagnostics/DidProbeScan.kt)
   WhatsNewDialog.kt       — Version changelog dialog; shown on first launch after update
                             Title row: the title (FlowRow, version drops to a second line) takes only the width the
