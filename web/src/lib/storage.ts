@@ -27,7 +27,10 @@ export interface WarningCauses {
    * table only when it caught an event, and its knock reading is not yet confirmed on a car (#337; owner, 2026-11-29).
    */
   knockEvents: 'found' | 'not-checked'
-  /** From the drive's thermal record (#416 ticket 8): a sensor's peak at its critical limit is found. */
+  /**
+   * From the drive's thermal record (#416 ticket 8): a sensor's peak at its critical limit is found. "none" speaks only
+   * for the sensors the record holds: a record of oil and coolant alone gives none without saying anything of the others.
+   */
   criticalTemperatures: CauseState
 }
 
@@ -313,6 +316,8 @@ function warningCauses(s: Session, trip: TripData | null, diagnostics: Diagnosti
  * Critical temperatures from the thermal record (#416 ticket 8): the app judged each sensor's peak against the limits saved
  * with the drive. Found = a peak at its critical level; none = every sensor in the record judged, and none critical; not
  * checked = no record, an unreadable one, a drive-end (legacy) one with no peaks, or a sensor it did not judge.
+ * A sensor missing from the record is not counted either way: none is judged over the sensors present, so a record of
+ * oil and coolant alone gives none (#667 review; storage.warningCauses.test.ts, "every sensor judged", holds it).
  */
 function criticalTemperatures(record: ThermalRecord | undefined): CauseState {
   if (!record || record.basis !== 'profile') return 'not-checked'

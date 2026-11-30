@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { TripPoint } from '../types/session'
-import { chartSummary, overviewCharts, readingAt, type ChartSpec, type ChartUnits } from './chartSpec'
+import { chartSummary, overviewCharts, drawnReadings, readingAt, type ChartSpec, type ChartUnits } from './chartSpec'
 
 // #416 ticket 5: a view describes a chart as data, and one adapter draws it. These tests hold the description at the
 // module's public functions: units converted once, an empty value a gap (never 0), a genuine 0 kept, and the short text
@@ -103,5 +103,28 @@ describe('#416 ticket 7: readout and summary follow a spanned polled line', () =
   })
   it('the summary counts only the samples in runs the line breaks at', () => {
     expect(chartSummary(spec, null)).toBe('Polled (%), whole drive: lowest 10, highest 60. 1 sample with no reading.')
+  })
+})
+
+// #667 review nit: the summary worked each sample of a run of no reading out on its own, walking the run both ways, so
+// a long run cost the square of its length. It is one pass now: the reads of the values stay in proportion to the drive.
+describe('#416 ticket 7: the summary reads a long spanned run once', () => {
+  it('a run of 2,000 samples with no reading costs reads in proportion to it, not to its square', () => {
+    const n = 2002
+    const raw: (number | null)[] = Array.from({ length: n }, (_, i) => (i === 0 ? 5 : i === n - 1 ? 7 : null))
+    let reads = 0
+    const values = new Proxy(raw, {
+      get(t, p, r) { if (typeof p === 'string' && /^\d+$/.test(p)) reads++; return Reflect.get(t, p, r) },
+    })
+    const spec: ChartSpec = { id: 'p', title: 'Polled', unit: '%', decimals: 0, xs: raw.map((_, i) => i),
+      series: [{ key: 'w', label: 'WGDC', role: 'wgdc', spanGapsMs: 10_000, values }] }
+    expect(chartSummary(spec, null)).toBe('Polled (%), whole drive: lowest 5, highest 7.')
+    expect(reads).toBeLessThan(10 * n)
+  })
+  it('the summary and the readout agree at every sample', () => {
+    const xs = [0, 1000, 2000, 3000, 9000, 10_000, 11_000, 12_000]
+    const s = { key: 'w', label: 'WGDC', role: 'wgdc' as const, spanGapsMs: 5000, values: [null, 10, null, 40, null, null, 60, null] }
+    expect(drawnReadings(s, xs)).toEqual(xs.map((_, i) => readingAt(s, xs, i)))
+    expect(drawnReadings(s, xs)).toEqual([null, 10, 10, 40, null, null, 60, null])
   })
 })
