@@ -165,7 +165,7 @@ Every adapter ships with the same published Wi-Fi password and Bluetooth PIN, so
 3. Change the Bluetooth PIN from the default to another number from 1 to 999999.
 4. Save.
 
-A factory reset restores the defaults and locks the commands again. Reading data, the launch-control flag, the sleep voltage and the state query work either way. While locked, REST replies `{"ok":false,"locked":true}` and AT+FRS replies `+FRS:LOCKED`; the app (from the next app release after v2.2.6) shows a message asking for the change.
+A factory reset restores the defaults and locks the commands again. Reading data, the launch-control flag, the sleep voltage and the state query work either way. While locked, REST replies `{"ok":false,"locked":true}` and AT+FRS replies `+FRS:LOCKED`; the app shows a message asking for the change in builds that include [#640](https://github.com/klexical/openRS_/issues/640) (not in stable v2.2.6).
 
 ---
 
