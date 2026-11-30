@@ -11,6 +11,8 @@
 
 static int failures = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } else printf("ok   %s\n", msg); } while (0)
+/** The adapter's link passwords were changed from the factory defaults (#640): car commands are accepted. */
+static bool links_changed(void) { return false; }
 
 // ── In-memory NVS ("openrs" namespace only) ─────────────────────────────────
 typedef struct { char key[16]; uint16_t val; int used; } nvs_entry_t;
@@ -98,7 +100,7 @@ int main(void) {
     put("rs_ass_kill", 1);
 
     frs_init();
-    frs_set_can_tx_fn(tx);
+    frs_set_can_tx_fn(tx); frs_set_link_defaults_fn(links_changed);
     CHECK(!has("rs_bootmode"), "saved drive mode erased at start-up");
     CHECK(!has("rs_esc"), "saved ESC erased at start-up");
     CHECK(has("rs_ass_kill") && frs_get_state_copy().ass_kill, "start-stop kill setting kept");
