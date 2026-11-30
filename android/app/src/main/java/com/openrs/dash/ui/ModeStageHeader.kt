@@ -61,7 +61,7 @@ private val TabShape = GenericShape { size, _ ->
     moveTo(size.height * 9f / 34f, 0f); lineTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close()
 }
 
-/** The slanted cut shared by the mode mark and the tab: the design's skew, as a parallelogram. */
+/** The slanted cut shared by the mode mark and the tab: one skew, as a parallelogram (#668). */
 private fun slant(lead: Float) = GenericShape { size, _ ->
     moveTo(lead, 0f); lineTo(size.width, 0f); lineTo(size.width - lead, size.height); lineTo(0f, size.height); close()
 }

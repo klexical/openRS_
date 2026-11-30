@@ -101,7 +101,7 @@ internal object ModeStageShared {
 
 /**
  * How many times the driver has opened the Mode stage. Until [LEARNED] the closed header control breathes and, after a
- * close, a label points at it (the design's first-use hint).
+ * close, a label points at it (#668: a first-use hint, gone once the stage is learned).
  */
 internal object ModeStageHints {
     private const val PREFS = "openrs_settings"

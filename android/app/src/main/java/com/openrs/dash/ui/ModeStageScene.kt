@@ -403,7 +403,7 @@ private fun silhouette(): Path = Path().apply {
     close()
 }
 
-/** One side of the outline, from the ground up to the roof centre, smoothed like the design's quadratic curve. */
+/** One side of the outline, from the ground up to the roof centre, smoothed with a quadratic curve. */
 private fun sidePath(sd: Float): Path {
     val p = SIL.reversed().map { (sx, sy) -> (sx - 150) * KS * sd to (sy - 360) * KS }
     return Path().apply {
@@ -481,7 +481,7 @@ private fun DrawScope.drawModeWord(tm: TextMeasurer, word: String, sc: StageScen
         scale(slam, slam, Offset.Zero)
         transform(Matrix().apply { values[Matrix.SkewX] = -.22f })
     }) {
-        // The baseline sits at y = 0, as the design's canvas text does
+        // The word is placed by its baseline: y = 0 here is the baseline, centred on x
         val top = Offset(-lay.size.width / 2f, -lay.firstBaseline)
         drawLabel(tm, word, top, style.copy(color = c.copy(alpha = fillA)))
         drawLabel(tm, word, top, style.copy(color = c2.copy(alpha = lineA), drawStyle = Stroke(1.5f),
