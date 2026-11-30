@@ -24,6 +24,12 @@ cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src"
 cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src" \
    "$here/test_ass_kill.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" -o "$out/test_ass_kill"
 "$out/test_ass_kill"
+# #640: car commands are refused while a link password is a factory default (or the check isn't registered).
+cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src" \
+   "$here/test_links_locked.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" -o "$out/test_links_locked"
+"$out/test_links_locked"
 # build.sh names its image from the reported version (patches/fw_version.py)
 python3 -m unittest -q "$here/test_fw_version.py"
+# #640: the patched config server registers the link check and refuses car commands over REST while it is locked
+python3 -m unittest -q "$here/test_link_lock_patch.py"
 rm -rf "$out"

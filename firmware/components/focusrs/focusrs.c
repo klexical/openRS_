@@ -26,6 +26,21 @@ frs_can_tx_fn_t frs_get_can_tx(void) {
     return s_can_tx;
 }
 
+// ── Link lock (#640) ─────────────────────────────────────────
+// Every adapter ships with the same published Wi-Fi password and Bluetooth PIN, and anyone on either link could command
+// the car. Car commands are refused until both are changed (owner decision); the config server, which holds them,
+// registers the check. No check registered = locked.
+static volatile frs_link_defaults_fn_t s_link_defaults = NULL;
+
+void frs_set_link_defaults_fn(frs_link_defaults_fn_t fn) {
+    s_link_defaults = fn;
+}
+
+bool frs_car_commands_locked(void) {
+    frs_link_defaults_fn_t fn = s_link_defaults;
+    return fn == NULL || fn();
+}
+
 static frs_state_t s_state = {
     .drive_mode           = FRS_MODE_NORMAL,
     .mode_420_detail      = 0xC4,
@@ -439,6 +454,10 @@ done:
 
 bool frs_set_drive_mode(uint8_t target_mode) {
     if (target_mode > FRS_MODE_TRACK) return false;
+    if (frs_car_commands_locked()) {
+        ESP_LOGW(TAG, "Drive mode refused: a link password is a factory default (#640)");
+        return false;
+    }
 
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     if (s_pending_mode != 0xFF) {
@@ -550,6 +569,10 @@ bool frs_set_esc(uint8_t esc_mode) {
              esc_mode, s_pending_esc, s_state.frame_260_valid, s_state.esc_mode);
     if (esc_mode > FRS_ESC_OFF) {
         ESP_LOGW(TAG, "ESC: invalid mode %d (max=%d)", esc_mode, FRS_ESC_OFF);
+        return false;
+    }
+    if (frs_car_commands_locked()) {
+        ESP_LOGW(TAG, "ESC refused: a link password is a factory default (#640)");
         return false;
     }
 
@@ -688,6 +711,13 @@ int frs_handle_at_command(const char *cmd, char *resp_buf, int resp_buf_size) {
 
     int key_len = (int)(comma - kv);
     const char *val = comma + 1;
+
+    bool car_cmd = (key_len == 9 && strncmp(kv, "driveMode", 9) == 0) ||
+                   (key_len == 7 && strncmp(kv, "escMode", 7) == 0) ||
+                   (key_len == 7 && strncmp(kv, "killASS", 7) == 0);
+    if (car_cmd && frs_car_commands_locked()) {
+        return snprintf(resp_buf, resp_buf_size, "+FRS:LOCKED\r");   // #640: change the link defaults first
+    }
 
     if (key_len == 9 && strncmp(kv, "driveMode", 9) == 0) {
         int mode = atoi(val);
