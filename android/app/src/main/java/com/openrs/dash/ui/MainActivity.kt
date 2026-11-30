@@ -250,14 +250,16 @@ class MainActivity : ComponentActivity() {
             var settingsOpen    by remember { mutableStateOf(false) }
             var settingsAtConnection by remember { mutableStateOf(false) }
             var showCustomDash  by remember { mutableStateOf(false) }
-            var dockOpen        by remember { mutableStateOf(false) }
+            var stageOpen       by remember { mutableStateOf(false) }
             // The Mode stage's first-use hint: the closed header control breathes until the stage has been opened twice
             val appCtx = androidx.compose.ui.platform.LocalContext.current
             var stageOpens      by remember { mutableIntStateOf(ModeStageHints.opens(appCtx)) }
             var stageTip        by remember { mutableStateOf(false) }
-            LaunchedEffect(dockOpen) {
-                if (dockOpen) { ModeStageHints.noteOpened(appCtx); stageOpens++ }
-                else if (stageOpens in 1..ModeStageHints.LEARNED) { stageTip = true; kotlinx.coroutines.delay(3_000); stageTip = false }
+            // The tip follows a close only: the first composition (closed) is not one, so a cold start shows no tip
+            var stageWasOpen    by remember { mutableStateOf(false) }
+            LaunchedEffect(stageOpen) {
+                if (stageOpen) { ModeStageHints.noteOpened(appCtx); stageOpens++; stageWasOpen = true }
+                else if (stageWasOpen && stageOpens in 1..ModeStageHints.LEARNED) { stageTip = true; kotlinx.coroutines.delay(3_000); stageTip = false }
             }
             val isFw            by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
             val demo            by DemoMode.status.collectAsState()
@@ -356,10 +358,10 @@ class MainActivity : ComponentActivity() {
                                         link         = link,
                                         cancelable   = cancelable,
                                         driveState   = headerDriveState,
-                                        onModeClick  = { dockOpen = !dockOpen },
-                                        onPullDown   = { dockOpen = true },
+                                        onModeClick  = { stageOpen = !stageOpen },
+                                        onPullDown   = { stageOpen = true },
                                         demoActive   = demo.active,
-                                        stageOpen    = dockOpen,
+                                        stageOpen    = stageOpen,
                                         stageHint    = stageOpens < ModeStageHints.LEARNED,
                                     )
 
@@ -384,14 +386,14 @@ class MainActivity : ComponentActivity() {
 
                                     // Back closes the Mode stage and stays on this screen; the mode is untouched.
                                     // Disabled while closed, so Back works as usual again.
-                                    BackHandler(enabled = dockOpen) { dockOpen = false }
+                                    BackHandler(enabled = stageOpen) { stageOpen = false }
 
                                     // The Mode stage drops over the page (nothing under it moves); the header control closes it
                                     Box(Modifier.weight(1f)) {
                                     Column(Modifier.fillMaxSize()) {
                                     WifiCoexistenceBanner()
                                     // Auto-dismiss dock on tab change
-                                    LaunchedEffect(selectedTab) { dockOpen = false }
+                                    LaunchedEffect(selectedTab) { stageOpen = false }
 
                                     // TRIP on screen at all (settled or mid-swipe) — pinned off-screen pages don't count
                                     val tripVisible by remember {
@@ -462,14 +464,14 @@ class MainActivity : ComponentActivity() {
                                                     requestCaptureOn = requestCaptureOn,
                                                     onRequestCapture = service?.let { svc -> { on: Boolean -> svc.setRequestCapture(on) } },
                                                     onResetSession = { service?.resetSession() },
-                                                    onOpenDock = { dockOpen = true },
+                                                    onOpenStage = { stageOpen = true },
                                                 )
                                             }
                                         }
                                     }
                                     }
                                     androidx.compose.animation.AnimatedVisibility(
-                                        visible = dockOpen,
+                                        visible = stageOpen,
                                         enter = slideInVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) { -it } + fadeIn(tween(180)),
                                         exit = slideOutVertically(tween(220)) { -it } + fadeOut(tween(200)),
                                     ) {
@@ -480,7 +482,7 @@ class MainActivity : ComponentActivity() {
                                             snackbarHostState = snackbarHostState,
                                         )
                                     }
-                                    ModeStageTip(visible = stageTip && !dockOpen)
+                                    ModeStageTip(visible = stageTip && !stageOpen)
                                     }
                                 }
 

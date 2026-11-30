@@ -9,7 +9,10 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -65,7 +68,11 @@ class ModeStageControlTest {
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
     private fun idleFrames(totalMs: Long) = repeat((totalMs / 16).toInt()) { idle(16) }
 
+    /** What the stage is shown; a test changes it mid-gesture (the link dropping). */
+    private var live by mutableStateOf(VehicleState())
+
     private fun open(vs: VehicleState, sender: FirmwareCommandSender): ComponentActivity {
+        live = vs
         OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
@@ -73,7 +80,7 @@ class ModeStageControlTest {
         c.get().setContent {
             val snack = remember { SnackbarHostState() }
             Box(Modifier.fillMaxSize()) {
-                ModeStage(vs = vs, canControl = vs.isConnected, firmwareApi = sender, snackbarHostState = snack)
+                ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack)
             }
         }
         idleFrames(400)
@@ -166,5 +173,20 @@ class ModeStageControlTest {
         assertEquals(emptyList<Int>(), r.esc)
         assertEquals(listOf("Not connected. Mode and ESC unknown"),
             node(a, "modeStageBadge").config.getOrNull(SemanticsProperties.ContentDescription))
+    }
+
+    @Test fun `connection drops mid hold - ESC Off is not sent`() {
+        val r = Recorder()
+        val a = open(car(DriveMode.TRACK, EscStatus.PARTIAL), r)
+        val b = node(a, "escButton_OFF").boundsInWindow
+        val root = a.window.decorView
+        val t = SystemClock.uptimeMillis()
+        root.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, b.center.x, b.center.y, 0))
+        idleFrames(400)
+        live = live.copy(isConnected = false)
+        idleFrames(1_200)
+        root.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, b.center.x, b.center.y, 0))
+        idleFrames(200)
+        assertEquals("the hold must not outlive the connection", emptyList<Int>(), r.esc)
     }
 }

@@ -44,11 +44,17 @@ class ModeStageRulesTest {
         assertNull(ModeStageRules.fordUse(DriveMode.UNKNOWN))
     }
 
-    @Test fun `the traction note only for Track and Drift`() {
-        assertNull(ModeStageRules.fordTractionNote(DriveMode.NORMAL))
-        assertNull(ModeStageRules.fordTractionNote(DriveMode.SPORT))
-        assertEquals("TRACTION OFF, E-DIFF ON", ModeStageRules.fordTractionNote(DriveMode.TRACK))
-        assertEquals("TRACTION OFF, E-DIFF ON", ModeStageRules.fordTractionNote(DriveMode.DRIFT))
+    @Test fun `the traction note only for Track and Drift, and only when the live ESC agrees`() {
+        val note = "TRACTION OFF, E-DIFF ON"
+        assertNull(ModeStageRules.fordTractionNote(DriveMode.NORMAL, EscStatus.PARTIAL, connected = true))
+        assertNull(ModeStageRules.fordTractionNote(DriveMode.SPORT, EscStatus.OFF, connected = true))
+        assertEquals(note, ModeStageRules.fordTractionNote(DriveMode.TRACK, EscStatus.PARTIAL, connected = true))
+        assertEquals(note, ModeStageRules.fordTractionNote(DriveMode.DRIFT, EscStatus.OFF, connected = true))
+        // Never beside a live reading that contradicts it, or one the app doesn't have
+        assertNull(ModeStageRules.fordTractionNote(DriveMode.TRACK, EscStatus.ON, connected = true))
+        assertNull(ModeStageRules.fordTractionNote(DriveMode.DRIFT, EscStatus.UNKNOWN, connected = true))
+        assertNull(ModeStageRules.fordTractionNote(DriveMode.TRACK, EscStatus.UNRECOGNIZED, connected = true))
+        assertNull(ModeStageRules.fordTractionNote(DriveMode.TRACK, EscStatus.PARTIAL, connected = false))
     }
 
     @Test fun `the owner's mode colours, fixed`() {

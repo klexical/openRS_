@@ -60,7 +60,7 @@ fun GaragePage(
     requestCaptureOn: Boolean = false,
     onRequestCapture: ((Boolean) -> Boolean)? = null,
     onResetSession: () -> Unit = {},
-    onOpenDock: () -> Unit = {},
+    onOpenStage: () -> Unit = {},
 ) {
     var panel by remember { mutableStateOf(GaragePanel.CONTROL) }
 
@@ -72,7 +72,7 @@ fun GaragePage(
                 p = p,
                 snackbarHostState = snackbarHostState,
                 firmwareApi = firmwareApi,
-                onOpenDock = onOpenDock,
+                onOpenStage = onOpenStage,
             )
             GaragePanel.DIAGNOSTICS -> DiagPage(
                 lines = debugLines,

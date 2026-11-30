@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
@@ -312,13 +313,19 @@ internal fun ModeStage(
                             Spacer(Modifier.height(10.dp))
                             SectionRule(icon = true, title = "ESC")
                             Spacer(Modifier.height(6.dp))
+                            val offAllowed = rememberUpdatedState(
+                                !busy && escChipEnabled(vs.escStatus, EscStatus.OFF, canTap, firmwareApi != null))
                             EscButtons(
                                 vs = vs, accent = accent, pending = pendingEsc, pendingFraction = escCountdown?.fraction ?: 0f,
                                 hold = hold,
                                 enabledFor = { chip -> !busy && escChipEnabled(vs.escStatus, chip, canTap, firmwareApi != null) },
                                 onTap = { requestEsc(it) },
                                 onHold = { h -> hold = h; if (h > 0f) tick = clock.now },
-                                onHoldFired = { hold = 0f; requestEsc(EscStatus.OFF) },
+                                onHoldFired = {
+                                    hold = 0f
+                                    // Re-checked when the hold completes, on the latest state: never Off after a drop
+                                    if (offAllowed.value) requestEsc(EscStatus.OFF)
+                                },
                                 onEarlyRelease = {
                                     scope.launch { snackbarHostState.showSnackbar("Keep holding for 1 s to turn ESC off") }
                                 },
@@ -329,7 +336,7 @@ internal fun ModeStage(
                             }
                             Spacer(Modifier.height(12.dp))
                             SectionRule(icon = false, title = "MODE SETS",
-                                note = "PER FORD, NOT LIVE" + (current?.let { ModeStageRules.fordTractionNote(it) }?.let { " · $it" } ?: ""))
+                                note = "PER FORD, NOT LIVE" + (current?.let { ModeStageRules.fordTractionNote(it, vs.escStatus, connected) }?.let { " · $it" } ?: ""))
                             Spacer(Modifier.height(6.dp))
                             ModeSets(vs, current)
                         }
@@ -577,9 +584,13 @@ private fun EscButtons(
                                     }
                                 }
                                 haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                tryAwaitRelease()
-                                job.cancel()
-                                if (!fired) { onHold(0f); onEarlyRelease() }
+                                // The timer dies with the press, however it ends: a release, or the chip turning
+                                // disabled mid-hold (the link drops), which restarts this block and throws here
+                                var released = false
+                                try { released = tryAwaitRelease() } finally {
+                                    job.cancel()
+                                    if (!fired) { onHold(0f); if (released) onEarlyRelease() }
+                                }
                             })
                         }
                     )

@@ -75,7 +75,7 @@ import kotlinx.coroutines.launch
     p: UserPrefs,
     snackbarHostState: SnackbarHostState,
     firmwareApi: FirmwareCommandSender? = null,
-    onOpenDock: () -> Unit = {},
+    onOpenStage: () -> Unit = {},
 ) {
     val isFw   by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
     val fwLabel by OpenRSDashApp.instance.firmwareVersionLabel.collectAsState()
@@ -134,7 +134,7 @@ import kotlinx.coroutines.launch
                                 )
                                 .pressClick(enabled = canControl) {
                                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                    onOpenDock()
+                                    onOpenStage()
                                 }
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center

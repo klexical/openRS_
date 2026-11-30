@@ -71,10 +71,15 @@ object ModeStageRules {
 
     /**
      * Ford's owner's manual supplement: in Track and Drift, traction control is disabled except its electronic
-     * differential function. Shown beside the "Mode sets" heading for those two modes.
+     * differential function. Shown beside the "Mode sets" heading for those two modes, and only while the car's live ESC
+     * reading (0x1C0) is Sport or Off: beside a live Normal, an unknown reading or no connection it would claim what the
+     * car may not be doing (#668).
      */
-    fun fordTractionNote(mode: DriveMode): String? =
-        if (mode == DriveMode.TRACK || mode == DriveMode.DRIFT) "TRACTION OFF, E-DIFF ON" else null
+    fun fordTractionNote(mode: DriveMode, esc: EscStatus, connected: Boolean): String? = when {
+        mode != DriveMode.TRACK && mode != DriveMode.DRIFT -> null
+        !connected || !esc.isKnown || esc == EscStatus.ON -> null
+        else -> "TRACTION OFF, E-DIFF ON"
+    }
 
     // ── Confirmation timing ────────────────────────────────────────────────────────────────────────────────────────
 
