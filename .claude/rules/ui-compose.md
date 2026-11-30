@@ -6,9 +6,15 @@ paths:
 ---
 # openRS_ Known Gotchas — Compose UI (layout, theme, navigation)
 
-- **Theme colours are mode-aware getters** — `Bg`, `Surf`, `Surf2`, `Surf3`, `Brd`, `Dim`, `Mid`, `Frost` in Theme.kt are `val ... get() = when { _isDay -> ...; isUltraNightNow() -> ...; else -> Night... }` backed by `mutableStateOf(ThemeMode)`. They are NOT static vals. Compose snapshot system tracks reads automatically. Call `setThemeMode(ThemeMode)` to change; all composables recompose. Do not cache these colors in non-composable contexts. `setBrightness()`/`getBrightness()` are deprecated no-ops retained for back-compat
+- **Theme colours are mode-aware getters** — `Bg`, `Surf`, `Surf2`, `Surf3`, `Brd`, `Dim`, `Mid`, `Frost` in Theme.kt
+  are getters over the current `ThemeMode` (snapshot state), NOT static vals: read them in composition and never cache
+  them in non-composable contexts. Change the mode with `setThemeMode(ThemeMode)`; `setBrightness()` is a deprecated
+  no-op. The palettes, paint themes and AUTO's hours are in `Theme.kt`; the settings defaults in `AppSettings.kt`
 - **Haze frosted glass placement** — `hazeSource` MUST be on the content composable (inside Scaffold), NOT on a parent Box that also contains the `hazeEffect` composable (BottomNavBar). If hazeEffect is inside the hazeSource tree, blur fails silently with no error. Also: Haze tint with `Bg.copy(alpha > 0.5f)` on a dark theme makes blur invisible — start at 0.0 and increase
-- **Bottom nav bar insets** — `Scaffold(contentWindowInsets = WindowInsets.statusBars)` drops the bottom inset so content extends behind the nav bar overlay. `enableEdgeToEdge(navigationBarStyle = SystemBarStyle.dark(TRANSPARENT))` removes the system nav bar scrim. Pages add `Tokens.NavBarHeight` as bottom scroll padding
+- **Bottom nav bar insets and page padding** — `Scaffold(contentWindowInsets = WindowInsets.statusBars)` lets content
+  run behind the nav bar overlay, which is NavBarHeight + the system gesture inset tall. Scrolling pages pad with
+  `pageBottomPadding()` (or `navBarClearance()` without the page margin): padding only `Tokens.NavBarHeight` hid the last
+  ~24 dp
 - **Live-only readouts go blank when `!vs.isConnected`** — the last frame stays in VehicleState after a drop, so gear,
   shift LEDs (bar + edge glow), e-brake and "LC" on the header and DRIVE, GARAGE's "LC", DRIVE throttle/brake/AWD/G/torque,
   the HUD overlay and Custom Dashboard cells all gate on connection. Fuel / battery / temps keep last value (THERMAL marks
@@ -26,92 +32,46 @@ paths:
   `isShiftPoint`). There is no battery-voltage limit — don't colour it. ThresholdBar's caution / redline zones are
   scale markings (like a tach redline), kept faint and always visible (owner wants them as reference points); the fill
   and value carry the state. Warnings lead DRIVE via StatusLine — temperatures through the readiness verdict, then tyre → fuel → knock
-  (CRIT before WARN; the VEHICLE panel keeps the instant oil → coolant → PTU → RDU order). THERMAL trims padding/gaps (not reading sizes) when the page viewport is < 760 dp tall
-  (`LocalThermalDensity`)
-- **E-brake / launch control never insert space** — shown as header chips in the wordmark's fixed slot (stacked
-  when both are on; launch control is the cluster's own "LC", outlined in the paint accent, no state word) and inside DRIVE's
-  fixed-height gear module (tag + caption + border); AnomalyStrip carries only update progress. Live flags only
-  (`vs.isConnected`). Every surface shows only "LC", from `data/LaunchControl.kt`
-  (`LaunchControl.shown`, #289); 0x225 and the 0x731 probe DIDs (`lcArmed`, `lcRpmTarget`, `assEnabled`) are diagnostics only
-- **Opening presentation** — system splash = background colour only (`splash_blank`). The composition draws alone at
-  full opacity (no fade-in); the splash exit listener completes `OpeningState.splashGone`, and only then does the
-  dashboard compose underneath (`composeDashboard`) and `CanDataService` bind — composing / binding earlier blocked the
-  splash hand-off by up to 1.5 s. Hold 2 s from the first visible frame, 300 ms fade; once per **app task**
-  (`OpeningState.shouldShow`, #213): cold launch, Force stop, or a new task after Recents dismissal (even if the process
-  survived) — never Home / resume, rotation, tab changes or service rebinds. Back is the system's: task moved to the
-  back → no replay; task removed (seen on the Android 16 emulator) → next launch is a new task → replay. `splashGone` is
-  a fresh deferred per opening.
-  Keep heavy work out of `onCreate` paths (PID catalog loads on IO). Debug timing: `adb logcat -s openRS_Startup`
-  (ms since process start, `ui/StartupTrace.kt`)
-- **Connection state never inserts space** — RECONNECTING / TAP TO CONNECT render inside DRIVE's fixed 48 dp
-  StatusLine (`LinkState`), and the header pill (RCN / OFF) covers the other tabs. `AnomalyStrip` is only for
-  update progress — don't add connection states back to it (they moved every page)
-- **Scrolling pages pad with `pageBottomPadding()`** — the bottom nav overlay is NavBarHeight + the system gesture
-  inset tall and content runs behind it; padding only `Tokens.NavBarHeight` hid the last ~24 dp (DRIVE ECONOMY). New
-  scrolling pages must use `pageBottomPadding()` (or `navBarClearance()` without the page margin)
-- **DRIVE layout never moves with motion** — the gear module height comes only from the page viewport
-  (`(viewportH × 0.22).coerceIn(124, 176) dp`, digit 84 sp / 72 sp under 680 dp); no auto-zoom, no gear pop/scale (the
-  old `driveAutoZoom` setting is removed). Only data availability (ECONOMY, recording strip, VEHICLE alert chips)
-  may add rows below the instruments; the StatusLine is permanent so alerts only change its content. Verify by
-  comparing card edges across `at:2.5 / 9.5 / 23` frames. A line under one hero value moves the whole page (the rejected
-  "THROTTLE INLET" line made the row ≈ 24 dp taller); the plain BOOST label costs 0 dp
-- **Header is a priority layout (#224)** — `HeaderRow` measures wordmark, MODE/ESC pills, link pill and cog first; REC gets
-  the rest and shows the longest of "REC time · distance" / "REC time" / "REC" / dot that fits (never cut mid-value).
-  Don't put header chips back in a plain Row
-- **Side system bars (#231)** — the root Box pads `WindowInsets.safeDrawing.only(Horizontal)`; never a fixed
-  margin (portrait gesture phones get 0). Settings / BLE picker are separate dialog windows with the default
-  `decorFitsSystemWindows` — Android insets them (emulator only: both rotations + split screen). Rotating portrait ↔
-  landscape closes Settings (state not saved). Whether a head unit's sidebar is a reported system bar is unknown
-- **Snackbars go above the bottom nav and the Custom Dashboard (#268)** — the `SnackbarHost` is the LAST child of
-  MainActivity's root Box, not the Scaffold's `snackbarHost`: `BottomNavBar` and the Custom Dashboard overlay are drawn
-  after the Scaffold, so a host inside it (even padded by `navBarClearance()`) sits under them — invisible, its action
-  untappable (NOT CONFIRMED, Connection changed, Busy, ESC results). Bottom padding = `navBarClearance()` on the pages,
-  the system navigation-bar inset over the dashboard. Settings is its own dialog window and still sits over a message.
-  A UI text dump reports a covered snackbar with bounds, so "shown" in a dump is not "visible" — a visibility claim
-  needs a screenshot
+  (CRIT before WARN; the VEHICLE panel keeps the instant oil → coolant → PTU → RDU order)
+- **Nothing moves the page** — e-brake and launch control show as header chips in the wordmark's fixed slot and inside
+  DRIVE's fixed-height gear module; RECONNECTING / TAP TO CONNECT render inside DRIVE's fixed 48 dp StatusLine and the
+  header pill covers the other tabs; `AnomalyStrip` carries only update progress (connection states there moved every
+  page). DRIVE's gear module height comes only from the viewport, with no auto-zoom or gear pop; only data availability
+  (ECONOMY, the recording strip, VEHICLE alert chips) may add rows below the instruments, and a line under one hero value
+  moves the whole page (the rejected "THROTTLE INLET" line). Verify by comparing card edges across demo `at:` frames
+- **Opening presentation (#213)** — the dashboard composes and `CanDataService` binds only after the system splash has
+  gone (`OpeningState.splashGone`): composing or binding earlier blocked the splash hand-off by up to 1.5 s. It plays
+  once per app task (`OpeningState.shouldShow`): cold launch, Force stop, or a new task after Recents dismissal — never
+  Home / resume, rotation, tab changes or service rebinds. Keep heavy work out of `onCreate` paths. Debug timing:
+  `adb logcat -s openRS_Startup`
+- **Header is a priority layout (#224)** — `HeaderRow` measures wordmark, the mode + ESC control, link pill and cog first; REC gets
+  the rest and shows the longest form that fits (never cut mid-value). Don't put header chips back in a plain Row
 - **Header line count is fixed per layout (#283)** — `HeaderRow` decides one or two lines from the width, density, font scale
-  and demo mode only: the worst-case MODE / ESC pills and link pill that can co-occur (compact, measured, never placed) plus
+  and demo mode only: the worst-case mode + ESC control and link pill that can co-occur (compact, measured, never placed) plus
   the wordmark, the 44 dp cog and the 7 dp REC dot. Never feed live mode, ESC, REC or link state into that decision: a header
   that changes height moves every page. The measured-only copies must stay out of the merged semantics tree, so TalkBack reads
-  each pill once (`EscHeaderPillTest` walks the merged tree; `HeaderFitMatrixTest` sweeps link and mode at the switch points).
-
-## Theme Colors
-
-v2.2.7 "Daylight" ships three discrete palettes selected via `setThemeMode(ThemeMode)`.
-NIGHT is the default; DAY is legibility-tuned for bright ambient light; ULTRA is pure-black AMOLED.
-AUTO resolves to DAY from 06:00 to 18:59 local (`HOUR_OF_DAY in 6..18`), NIGHT otherwise — it does not follow the
-system dark/light setting. `Frost` is `Ink` — adaptive primary text.
-Accents and semantic colors (Ok/Warn/Orange) shift per mode to preserve contrast.
-
-```
-NIGHT:  Bg #05070A  Surf #0A0D12  Surf2 #0F141C  Surf3 #141B26  Brd #162030  Dim #7A9AB8  Mid #B0D0E8  Ink #E8F4FF
-DAY:    Bg #EFF3F8  Surf #FFFFFF  Surf2 #E4EAF2  Surf3 #D4DCE8  Brd #B8C4D4  Dim #556374  Mid #293748  Ink #080D16
-ULTRA:  Bg #000000  Surf #050505  Surf2 #080808  Surf3 #0C0C0C  Brd #1A2230  (Dim/Mid/Ink share NIGHT values)
-Accent  NIGHT #0091EA / DAY #0064B0    Orange  NIGHT #FF4D00 / DAY #D93900
-Ok      NIGHT #00FF88 / DAY #00A85A    Warn    NIGHT #FFCC00 / DAY #E09500
-```
-
-Adaptive alpha helpers (`borderAlpha()`, `textMutedAlpha()`, `pillBgAlpha()`) scale dim-on-dark tunings
-up on DAY so borders, muted labels, and status-pill fills stay above WCAG contrast on the white surface.
-
-RS paint themes (`themeId`): `cyan`=Nitrous Blue, `red`=Race Red, `orange`=Deep Orange,
-`grey`=Stealth Grey, `black`=Shadow Black, `white`=Frozen White
-
-## AppSettings Defaults
-
-```
-Speed: MPH  |  Temp: °F  |  Boost: PSI  |  Tire: PSI  |  TireLowPsi: 30
-Engine: PSI  |  Air: INHG  |  Altitude: FT  |  Fuel: US_GAL  |  Economy: MPG_US  |  Torque: LBFT  |  Mixture: AFR
-  (the US preset; AppSettings.load runs the one-time units migration first, #464)
-MeatPi USB (C3): 192.168.80.1:80 (WebSocket)    MeatPi Pro (S3): 192.168.0.10:35000 (TCP)
-ScreenOn: true  |  AutoReconnect: true  |  MaxDiagZips: 5
-AdapterType: "MEATPI_USB"  (alt: "MEATPI_PRO")
-ConnectionMethod: "WIFI"  (alt: "BLUETOOTH")
-EdgeShiftLight: false  |  EdgeShiftColor: "accent"  |  EdgeShiftIntensity: "high"  |  EdgeShiftRpm: 6800
-AutoRecordDrives: false  |  MaxSavedDrives: 50
-UpdateChannel: "stable"  (alt: "beta")
-ThemeMode: NIGHT  (alt: DAY / AUTO / ULTRA)
-Prefs file: "openrs_settings"
-```
-
-**Adapter vs connection method:** `adapterType` identifies the hardware (determines protocol: WebSocket for USB, TCP for Pro). `connectionMethod` selects the transport (WiFi or BLE GATT). Both adapters support both WiFi and Bluetooth.
+  the control once (`EscHeaderPillTest` walks the merged tree; `HeaderFitMatrixTest` sweeps link and mode at the switch points).
+- **Side system bars (#231)** — the root Box pads `WindowInsets.safeDrawing.only(Horizontal)`; never a fixed margin.
+  Settings and the BLE picker are dialog windows that Android insets (emulator only). Rotating closes Settings (state not
+  saved). Whether a head unit's sidebar is a reported system bar is unknown
+- **Snackbars go above the bottom nav and the Custom Dashboard (#268)** — the `SnackbarHost` is the LAST child of
+  MainActivity's root Box, not the Scaffold's `snackbarHost`: `BottomNavBar` and the Custom Dashboard overlay are drawn
+  after the Scaffold, so a host inside it sits under them — invisible, its action untappable. A UI text dump reports a
+  covered snackbar with bounds, so "shown" in a dump is not "visible" — a visibility claim needs a screenshot
+- **Screenshot goldens** — `MainScreensScreenshotTest` (`android/app/src/testDebug/`) fails on any changed pixel of the
+  main screens against `src/testDebug/screenshots/*.png` (diffs in `app/build/outputs/roborazzi/`). A change that moves
+  one of those screens (a merge from staging included) re-records on Linux only — `./gradlew recordRoborazziDebug --tests
+  '*MainScreensScreenshotTest*'`; macOS renders other pixels — looks at every changed PNG and commits them with the
+  change. A PNG in a pull request needs the privacy scan's reviewer OK (`privacy-ok-compressed`). Goldens hold demo or
+  synthetic data only: never a real drive, VIN, location or device name
+- **Mode stage: the one mode + ESC control (owner's design)** — the header control (`HeaderModeControl`) opens `ModeStage`
+  over the page. Owner rules: a mode change is one tap, ESC Off is a 1 s hold (TalkBack: double-tap and hold), every step
+  back to safer is one tap, no speed limit (`ModeStageControlTest`). The four mode colours are fixed across paint themes
+  and amber / orange stay reserved for ESC (`ModeStageRules.modeColor`). "Mode sets" is Ford's table, labelled "per Ford,
+  not live"; only its ESC cell is live (0x1C0). Never derive ESC or any other system from the mode: whether a mode change
+  resets ESC, whether ESC can be Normal in Track / Drift and the ~4 s confirm wait are unconfirmed on the car, so the
+  countdown is an estimate that holds short of the top and only CAN confirms. Any new car fact on the stage names its Ford
+  source in `ModeStageRules` (owner: no guessed car facts)
+- **Header motion stays out of tests** — the closed control's breathing edge and arrow ripple run only while
+  `AppHeader(stageHint = true)`, which MainActivity passes until the stage has been opened twice (`ModeStageHints`). The
+  default is off so header goldens and fit tests never capture a moving frame (the LIVE pill's pulse already needs a mask)

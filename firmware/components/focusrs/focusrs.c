@@ -28,10 +28,8 @@ frs_can_tx_fn_t frs_get_can_tx(void) {
 
 static frs_state_t s_state = {
     .drive_mode           = FRS_MODE_NORMAL,
-    .boot_mode            = FRS_MODE_NORMAL,
     .mode_420_detail      = 0xC4,
     .esc_mode             = FRS_ESC_ON,
-    .boot_esc             = FRS_ESC_ON,
     .lc_enabled           = false,
     .ass_kill             = false,
     .battery_mv           = 12000,
@@ -40,7 +38,6 @@ static frs_state_t s_state = {
     .frame_260_valid      = false,
     .can_tx_errors        = 0,
     .can_bus_off          = false,
-    .abs_reachable        = false,
 };
 
 void frs_init(void) {
@@ -50,11 +47,10 @@ void frs_init(void) {
         abort();
     }
     frs_nvs_load(&s_state);
+    frs_nvs_erase_restore_keys();
     frs_uds_init();
     ESP_LOGI(TAG, "openrs-fw %s — Focus RS module init", OPENRS_FW_VERSION);
-    ESP_LOGI(TAG, "Boot mode: %d, ESC: %d, LC: %d, ASS kill: %d",
-             s_state.boot_mode, s_state.esc_mode,
-             s_state.lc_enabled, s_state.ass_kill);
+    ESP_LOGI(TAG, "LC: %d, ASS kill: %d", s_state.lc_enabled, s_state.ass_kill);
 }
 
 void frs_parse_can_frame(uint32_t can_id, const uint8_t *data, uint8_t dlc) {
@@ -276,18 +272,20 @@ static bool frs_send_button_long(uint32_t can_id,
 
 // ── Drive mode write ─────────────────────────────────────────
 // Copies template under mutex to avoid torn reads on dual-core S3.
-static void frs_send_dm_button(void) {
+// Returns false when the press was not sent in full (no 0x305 template, no TX callback, aborted on TX errors): the
+// drive mode task then ends the sequence, as the ESC task does (#644).
+static bool frs_send_dm_button(void) {
     uint8_t tmpl[8];
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     if (!s_state.frame_305_valid) {
         xSemaphoreGive(s_state_mutex);
         ESP_LOGW(TAG, "No 0x305 template yet — cannot simulate drive mode button");
-        return;
+        return false;
     }
     memcpy(tmpl, s_state.frame_305_template, 8);
     xSemaphoreGive(s_state_mutex);
 
-    frs_send_button_long(FRS_CAN_ID_DRIVE_MODE_BTN, tmpl,
+    return frs_send_button_long(FRS_CAN_ID_DRIVE_MODE_BTN, tmpl,
                          FRS_DM_BTN_BYTE, FRS_DM_BTN_BIT,
                          FRS_BUTTON_TX_INTERVAL_MS,
                          FRS_BUTTON_TX_DURATION_MS);
@@ -368,7 +366,10 @@ static void frs_drive_mode_task(void *arg) {
         bool gui_open = frs_dm_is_gui_open();
         if (!gui_open) {
             ESP_LOGI(TAG, "Drive mode: activation press");
-            frs_send_dm_button();
+            if (!frs_send_dm_button()) {
+                ESP_LOGE(TAG, "Drive mode: activation press not sent — sequence aborted");
+                goto done;
+            }
             vTaskDelay(pdMS_TO_TICKS(FRS_DM_ACTIVATION_DELAY_MS));
         } else {
             ESP_LOGI(TAG, "Drive mode: GUI already open, skipping activation");
@@ -377,7 +378,10 @@ static void frs_drive_mode_task(void *arg) {
         // Step 2: Send scroll presses (open-loop).
         for (uint8_t i = 0; i < cycle_dist; i++) {
             ESP_LOGI(TAG, "Drive mode: scroll press %d/%d", i + 1, cycle_dist);
-            frs_send_dm_button();
+            if (!frs_send_dm_button()) {
+                ESP_LOGE(TAG, "Drive mode: scroll press %d/%d not sent — sequence aborted", i + 1, cycle_dist);
+                goto done;
+            }
             if (i < cycle_dist - 1) {
                 vTaskDelay(pdMS_TO_TICKS(FRS_DM_SCROLL_DELAY_MS));
             }
@@ -411,12 +415,9 @@ static void frs_drive_mode_task(void *arg) {
 
         // Step 4: Check if we landed on the right mode.
         if (current == target) {
+            // Not saved: the car keeps its own start-up mode (#628).
             ESP_LOGI(TAG, "Drive mode: SUCCESS — reached %d on attempt %d",
                      target, attempt + 1);
-            xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-            s_state.boot_mode = target;
-            xSemaphoreGive(s_state_mutex);
-            frs_nvs_save_boot_mode(target);
             goto done;
         }
 
@@ -495,9 +496,8 @@ static bool frs_send_esc_long(void) {
 
 static uint8_t s_pending_esc = 0xFF;
 
-// #125: boot_esc / NVS are written only for a confirmed change — every planned press sent (valid 0x260 template,
-// no TX abort) and a 0x1C0 frame received *after* the presses reporting the target (frs_esc_should_persist). A
-// failed or unconfirmed sequence leaves the saved boot mode as it was.
+// The task stays busy until a 0x1C0 frame received *after* the presses reports the target, or the wait ends
+// (frs_esc_confirmed, #125). Nothing is saved: ESC starts at the car's own default every ignition (#628).
 static void frs_esc_mode_task(void *arg) {
     uint8_t target_esc = (uint8_t)(uintptr_t)arg;
 
@@ -530,17 +530,15 @@ static void frs_esc_mode_task(void *arg) {
         if (frame_after && observed == target_esc) break;
     }
 
-    bool persist = frs_esc_should_persist(sent, frame_after, observed, target_esc);
+    bool confirmed = frs_esc_confirmed(sent, frame_after, observed, target_esc);
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    if (persist) s_state.boot_esc = target_esc;
     s_pending_esc = 0xFF;
     xSemaphoreGive(s_state_mutex);
 
-    if (persist) {
-        ESP_LOGI(TAG, "ESC: CAN confirmed %d — saved as boot ESC", target_esc);
-        frs_nvs_save_esc(target_esc);
+    if (confirmed) {
+        ESP_LOGI(TAG, "ESC: CAN confirmed %d", target_esc);
     } else {
-        ESP_LOGW(TAG, "ESC: %d not confirmed (sent=%d, frame=%d, observed=%d) — boot ESC unchanged",
+        ESP_LOGW(TAG, "ESC: %d not confirmed (sent=%d, frame=%d, observed=%d)",
                  target_esc, sent, frame_after, observed);
     }
     vTaskDelete(NULL);
@@ -571,35 +569,16 @@ bool frs_set_esc(uint8_t esc_mode) {
 }
 
 // ── Auto Start/Stop kill ─────────────────────────────────────
-// Same 100 Hz injection on 0x260 as ESC.
-static void frs_send_ass_button(void) {
-    uint8_t tmpl[8];
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    if (!s_state.frame_260_valid) {
-        xSemaphoreGive(s_state_mutex);
-        ESP_LOGW(TAG, "No 0x260 template yet — cannot simulate ASS button");
-        return;
-    }
-    memcpy(tmpl, s_state.frame_260_template, 8);
-    xSemaphoreGive(s_state_mutex);
-
-    int count = FRS_ESC_SHORT_PRESS_MS / FRS_ESC_BTN_TX_INTERVAL_MS;
-    frs_send_button(FRS_CAN_ID_BODY_CTRL, tmpl,
-                    FRS_ASS_BTN_BYTE, FRS_ASS_BTN_BIT,
-                    FRS_ESC_BTN_TX_INTERVAL_MS, count);
-}
-
+// The setting only (#642, owner decision). The 0x260 start-stop button toggles and the firmware reads no start-stop
+// state, so a press on request could turn start-stop back on: nothing is pressed until a start-stop state signal is
+// found; then a press goes out only while that state reads on.
 void frs_set_ass_kill(bool enabled) {
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     s_state.ass_kill = enabled;
     xSemaphoreGive(s_state_mutex);
 
     frs_nvs_save_ass_kill(enabled);
-    ESP_LOGI(TAG, "Auto S/S kill: %s", enabled ? "ON" : "OFF");
-
-    if (enabled) {
-        frs_send_ass_button();
-    }
+    ESP_LOGI(TAG, "Auto S/S kill: %s (setting only; start-stop state unknown, no press)", enabled ? "ON" : "OFF");
 }
 
 // ── Launch control (NVS-only, no CAN write) ──────────────────
@@ -626,8 +605,11 @@ void frs_set_sleep_threshold(float volts) {
 }
 
 // ── Boot apply task ──────────────────────────────────────────
-// Waits for CAN templates to be captured, then applies persisted
-// boot mode, ESC mode, and ASS kill settings.
+// Waits for the CAN templates (the bus is up) and logs it. It sends nothing to the car: no drive mode, ESC or
+// start-stop button press (#628) and no ABS UDS probe (#643). Older firmware restored the last app-set drive mode and
+// ESC here — Drift and ESC Off included — pressed start-stop blind (a press toggles; the firmware reads no start-stop
+// state), and sent TesterPresent + ReadDID to 0x760 while reporting the ABS module reachable whatever the answer.
+// A frame reaches the car only on a request from the app.
 static void frs_boot_apply_task(void *arg) {
     const int max_wait_ms = 10000;
     const int poll_ms = 200;
@@ -646,11 +628,7 @@ static void frs_boot_apply_task(void *arg) {
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     bool f305 = s_state.frame_305_valid;
     bool f260 = s_state.frame_260_valid;
-    uint8_t boot_mode  = s_state.boot_mode;
-    uint8_t drive_mode = s_state.drive_mode;
-    uint8_t boot_esc   = s_state.boot_esc;
-    uint8_t esc_mode   = s_state.esc_mode;
-    bool ass_kill      = s_state.ass_kill;
+    bool ass_kill = s_state.ass_kill;
     xSemaphoreGive(s_state_mutex);
 
     if (!f305 || !f260) {
@@ -662,33 +640,9 @@ static void frs_boot_apply_task(void *arg) {
     }
 
     ESP_LOGI(TAG, "Boot apply: templates ready after %dms", waited);
-
-    if (boot_mode != drive_mode && boot_mode <= FRS_MODE_TRACK) {
-        ESP_LOGI(TAG, "Boot apply: drive mode %d → %d",
-                 drive_mode, boot_mode);
-        frs_set_drive_mode(boot_mode);
-        vTaskDelay(pdMS_TO_TICKS(3000));
-    }
-
-    if (boot_esc != esc_mode && boot_esc <= FRS_ESC_OFF) {
-        ESP_LOGI(TAG, "Boot apply: ESC %d → %d",
-                 esc_mode, boot_esc);
-        frs_set_esc(boot_esc);
-        vTaskDelay(pdMS_TO_TICKS(2000));
-    }
-
     if (ass_kill) {
-        ESP_LOGI(TAG, "Boot apply: sending ASS kill button press");
-        frs_send_ass_button();
+        ESP_LOGI(TAG, "Boot apply: start-stop kill is on, but start-stop state is unknown — no press (#628)");
     }
-
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    ESP_LOGI(TAG, "Boot apply: running ABS module UDS probe");
-    frs_uds_probe_abs();
-
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    s_state.abs_reachable = true;  // updated by probe logs; default optimistic
-    xSemaphoreGive(s_state_mutex);
 
     ESP_LOGI(TAG, "Boot apply: complete");
     vTaskDelete(NULL);

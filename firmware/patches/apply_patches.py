@@ -32,8 +32,8 @@ Pro-only patches:
 """
 
 OPENRS_FW_VERSIONS = {
-    "usb": "USB v1.61-rc.1",
-    "pro": "PRO v1.2-rc.1",
+    "usb": "USB v1.62-rc.1",
+    "pro": "PRO v1.3-rc.1",
 }
 OPENRS_FW_VERSION = None  # set per-target in main()
 
@@ -126,17 +126,16 @@ static esp_err_t frs_get_handler(httpd_req_t *req)
     frs_state_t *s = &snap;
     char json[512];
     snprintf(json, sizeof(json),
-        "{\"driveMode\":%d,\"bootMode\":%d,\"escMode\":%d,\"bootEsc\":%d,"
+        "{\"driveMode\":%d,\"escMode\":%d,"
         "\"lcEnabled\":%s,\"assKill\":%s,\"battMv\":%lu,\"sleepMv\":%u,"
-        "\"canTxErrors\":%d,\"canBusOff\":%s,\"absReachable\":%s}",
-        s->drive_mode, s->boot_mode, s->esc_mode, s->boot_esc,
+        "\"canTxErrors\":%d,\"canBusOff\":%s}",
+        s->drive_mode, s->esc_mode,
         s->lc_enabled ? "true" : "false",
         s->ass_kill   ? "true" : "false",
         (unsigned long)s->battery_mv,
         (unsigned)s->sleep_threshold_mv,
         s->can_tx_errors,
-        s->can_bus_off    ? "true" : "false",
-        s->abs_reachable  ? "true" : "false");
+        s->can_bus_off    ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, strlen(json));
 }
@@ -592,6 +591,24 @@ def patch_upstream_bugfixes(base):
             print("  patched: CMakeLists.txt (disabled MBEDTLS_FATAL_WARNINGS)")
         else:
             print("  skipped: CMakeLists.txt already has MBEDTLS_FATAL_WARNINGS override")
+
+    # 5. Upstream prints uint32_t with %u (long unsigned int on ESP-IDF 5.x), and IDF's -Werror=all turns each into a
+    #    build error: autopid.c and main/sync_sys_time.c on the Pro tag (#651). Keep the warnings, drop the error,
+    #    build-wide. Compile flags only: no code is changed. focusrs sets -Werror=format again for its own code.
+    if os.path.exists(top_cmake):
+        c = read(top_cmake)
+        if '-Wno-error=format' not in c:
+            c = c.replace(
+                'project(',
+                '# openrs-fw: upstream %u for uint32_t; warn, do not fail the build (#651)\n'
+                'idf_build_set_property(COMPILE_OPTIONS "-Wno-error=format" APPEND)\n\n'
+                'project(',
+                1
+            )
+            write(top_cmake, c)
+            print("  patched: CMakeLists.txt (-Wno-error=format for upstream code)")
+        else:
+            print("  skipped: CMakeLists.txt already has -Wno-error=format")
 
 # ── Entry point ──────────────────────────────────────────────────────────────
 

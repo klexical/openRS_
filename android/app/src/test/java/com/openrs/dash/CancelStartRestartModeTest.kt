@@ -85,7 +85,7 @@ class CancelStartRestartModeTest {
             .also { rec = it }
         CanDataService.recorderProvider = { r }                           // #316 seam 5; destroyAll puts the app's back
         service = TestServices.create()
-        OpenRSDashApp.instance.vehicleState.value = VehicleState(isConnected = true)
+        OpenRSDashApp.instance.liveTelemetry.showForTest(VehicleState(isConnected = true))
         r.startDrive()
         assertTrue(waitUntil { r.driveState.value.isRecording })
         link.begin()                                                      // still the initial attempt, but a drive records

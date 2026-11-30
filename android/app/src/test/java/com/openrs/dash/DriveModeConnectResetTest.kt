@@ -36,7 +36,7 @@ class DriveModeConnectResetTest {
     private fun receive(id: Int, data: ByteArray) {
         val before = appVs.value
         val decoded = CanDecoder.decode(id, data, before) ?: return
-        appVs.value = CanDecoder.stampFresh(id, before, decoded, System.currentTimeMillis())
+        OpenRSDashApp.instance.liveTelemetry.showForTest(CanDecoder.stampFresh(id, before, decoded, System.currentTimeMillis()))
     }
 
     @Test fun `a new connection starts with the drive mode unknown, then resolves from its own frames`() {
