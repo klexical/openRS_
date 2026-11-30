@@ -352,10 +352,10 @@ ui/
     ShiftLightBar.kt        — Horizontal LED-style shift indicator: green→yellow→red fill, redline flash
     CarDiagram.kt           — TopDownCar: approved top-down RS art (body in ink, tyres tinted per state, TOPDOWN_ASPECT,
                             WHEEL_ANCHORS measured from the tyre layer)
-  PidBrowserSection.kt    — DIAG tab: expandable FORScan catalog per module with coverage bar
+  PidBrowserSection.kt    — GARAGE (DEVELOPER): expandable FORScan catalog per module with coverage bar
                             Long press copies the DID; the app's own "Copied" message only below API 33 (copyPidDid, #368)
-  RequestCaptureRow.kt    — DIAG's Request capture switch beside the DID prober (#209): the owner's label and text as constants
-  DidProberSection.kt     — DIAG tab: interactive Mode 22 scanner for any ECU+DID (UI only; the scan runs in
+  RequestCaptureRow.kt    — GARAGE's Request capture switch beside the DID prober (#209): the owner's label and text as constants
+  DidProberSection.kt     — GARAGE (DEVELOPER): interactive Mode 22 scanner for any ECU+DID (UI only; the scan runs in
                             diagnostics/DidProbeScan.kt)
   WhatsNewDialog.kt       — Version changelog dialog; shown on first launch after update
                             Title row: the title (FlowRow, version drops to a second line) takes only the width the

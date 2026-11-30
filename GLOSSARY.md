@@ -115,7 +115,7 @@ _Avoid_: Session (a session is the diagnostic log), telemetry session, live sess
 ### Exports
 
 **Diagnostic export**:
-The ZIP made from the DIAG tab: the diagnostic record of the current connection, with the open drive folded in when one
+The ZIP made from GARAGE (CAPTURE & SHARE SNAPSHOT): the diagnostic record of the current connection, with the open drive folded in when one
 is open. "Snapshot" is only the word on its button.
 _Avoid_: Snapshot (for the file)
 
