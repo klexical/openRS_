@@ -147,13 +147,15 @@ static esp_err_t frs_get_handler(httpd_req_t *req)
 
 /* #640 (owner decision "lock the links"): every adapter ships with the same published Wi-Fi password and Bluetooth PIN,
  * and anyone on either link could command the car. focusrs refuses car commands while this returns true: the AP
- * password is still openRS_'s or upstream's default, or the BLE PIN is upstream's default or not a valid PIN. */
+ * password is still openRS_'s or upstream's default, or the BLE PIN is upstream's default or outside 1–999999. */
 static bool openrs_link_defaults(void)
 {
     if (strcmp(device_config.ap_pass, OPENRS_AP_PASS_DEFAULT) == 0) return true;
     if (strcmp(device_config.ap_pass, UPSTREAM_AP_PASS_DEFAULT) == 0) return true;
-    int pin = config_server_ble_pass();
-    return pin < 0 || pin == UPSTREAM_BLE_PIN_DEFAULT;
+    /* Read the stored PIN here rather than through upstream's helper, so an out-of-range value counts as locked
+     * whatever that helper returns for it. */
+    long pin = atol(device_config.ble_pass);
+    return pin <= 0 || pin > 999999 || pin == UPSTREAM_BLE_PIN_DEFAULT;
 }
 
 static esp_err_t frs_post_handler(httpd_req_t *req)

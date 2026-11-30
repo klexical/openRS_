@@ -56,16 +56,15 @@ class LinkLockPatchTest(unittest.TestCase):
         src = (
             "#include <stdbool.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdio.h>\n"
             "static struct { char ap_pass[65]; char ble_pass[17]; } device_config;\n"
-            "static int config_server_ble_pass(void) { int p = atoi(device_config.ble_pass);"
-            " return (p > 0 && p <= 999999) ? p : -1; }\n"
             + defines + "\n" + fn + "\n"
             "static int t(const char *ap, const char *pin) { strcpy(device_config.ap_pass, ap);"
             " strcpy(device_config.ble_pass, pin); return openrs_link_defaults(); }\n"
             "int main(void) {\n"
-            "  printf(\"%d%d%d%d%d%d\\n\",\n"
+            "  printf(\"%d%d%d%d%d%d%d%d\\n\",\n"
             "    t(OPENRS_AP_PASS_DEFAULT, \"482913\"), t(UPSTREAM_AP_PASS_DEFAULT, \"482913\"),\n"
             "    t(\"changed-wifi-pass\", \"123456\"), t(\"changed-wifi-pass\", \"0123456\"),\n"
-            "    t(\"changed-wifi-pass\", \"\"), t(\"changed-wifi-pass\", \"482913\"));\n"
+            "    t(\"changed-wifi-pass\", \"\"), t(\"changed-wifi-pass\", \"0\"),\n"
+            "    t(\"changed-wifi-pass\", \"1000000\"), t(\"changed-wifi-pass\", \"482913\"));\n"
             "  return 0; }\n")
         out_dir = tempfile.mkdtemp()
         try:
@@ -77,9 +76,9 @@ class LinkLockPatchTest(unittest.TestCase):
             result = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.strip()
         finally:
             shutil.rmtree(out_dir)
-        # openRS_ AP default, upstream AP default, upstream PIN, the same PIN with a leading zero, no valid PIN: locked;
-        # both changed: unlocked
-        self.assertEqual(result, "111110")
+        # openRS_ AP default, upstream AP default, upstream PIN, the same PIN with a leading zero, an empty PIN, PIN 0,
+        # a PIN above 999999: locked; both changed: unlocked
+        self.assertEqual(result, "11111110")
 
 
 if __name__ == "__main__":
