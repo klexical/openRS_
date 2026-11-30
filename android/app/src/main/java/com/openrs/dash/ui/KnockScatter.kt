@@ -188,7 +188,7 @@ fun KnockEventDetail(ev: KnockEventEntity, p: UserPrefs, modifier: Modifier = Mo
         Text(
             buildString {
                 append(time)
-                if (ev.cylinder in 1..4) append(" · CYL ${ev.cylinder}")
+                if (ev.cylinder in 1..3) append(" · CYL ${ev.cylinder}")
                 append(" · ${"%.2f".format(ev.krDeg)}° RETARD")
             },
             style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp,
@@ -269,19 +269,19 @@ fun KnockAggregate(
         AggCell("<2°", "${stats.lowCount}", bucket(stats.lowCount, 1.0), modifier = Modifier.weight(1f))
     }
     Spacer(Modifier.height(4.dp))
-    // Per-cylinder split (#186). Cyl 2–4 stay 0 if the PCM rejects DIDs 0x03ED–EF.
+    // Per-cylinder split (#186). Cyl 2–3 stay 0 if the PCM rejects DIDs 0x03ED–EE; 0x03EF is not a knock cylinder (#222).
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        for (cyl in 1..4) {
+        for (cyl in 1..3) {
             val n = stats.perCylinder[cyl - 1]
             AggCell("CYL $cyl", "$n", if (n > 0) Frost else Dim, modifier = Modifier.weight(1f))
         }
     }
     stats.worst?.let {
         Spacer(Modifier.height(4.dp))
-        val cylLabel = if (it.cylinder in 1..4) " · cyl ${it.cylinder}" else ""
+        val cylLabel = if (it.cylinder in 1..3) " · cyl ${it.cylinder}" else ""
         Text(
             "Worst cell: ${it.rpm} RPM" + KnockScatterMath.boost(it).let { b ->
                 b.psiOrNull?.let { psi -> " @ ${knockBoostText(psi, p)}${if (b.label == "TIP") " TIP" else ""}" } ?: "" } + cylLabel,

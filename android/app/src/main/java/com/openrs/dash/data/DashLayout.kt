@@ -40,7 +40,6 @@ val AVAILABLE_FIELDS = listOf(
     DashCell("ignCorrCyl1", "number", "KR C1"),
     DashCell("ignCorrCyl2", "number", "KR C2"),
     DashCell("ignCorrCyl3", "number", "KR C3"),
-    DashCell("ignCorrCyl4", "number", "KR C4"),
     DashCell("afrActual", "number", "AFR"),
     DashCell("shortFuelTrim", "number", "SHORT FT"),
     DashCell("longFuelTrim", "number", "LONG FT"),
@@ -62,6 +61,7 @@ private val fieldIndex = AVAILABLE_FIELDS.associateBy { it.fieldKey }
  */
 val WITHDRAWN_FIELDS: Map<String, String> = mapOf(
     "rearTorquePct" to "WITHDRAWN · rear ÷ engine torque isn't a physical split (#226)",
+    "ignCorrCyl4" to "WITHDRAWN · PCM 0x03EF is not identified as cylinder-4 knock (#222)",
 )
 
 /** Look up the default DashCell definition for a field key. */
@@ -108,7 +108,7 @@ fun resolveValue(vs: VehicleState, prefs: UserPrefs, cell: DashCell, nowMs: Long
         "ignCorrCyl1" -> polled("ignCorrCyl1", vs.ignCorrCyl1) { "%.1f\u00B0".format(it) }
         "ignCorrCyl2" -> polled("ignCorrCyl2", vs.ignCorrCyl2) { "%.1f\u00B0".format(it) }
         "ignCorrCyl3" -> polled("ignCorrCyl3", vs.ignCorrCyl3) { "%.1f\u00B0".format(it) }
-        "ignCorrCyl4" -> polled("ignCorrCyl4", vs.ignCorrCyl4) { "%.1f\u00B0".format(it) }
+        "ignCorrCyl4" -> "\u2014 \u2014" to 0.0            // withdrawn (#222) — see WITHDRAWN_FIELDS
         "afrActual" -> {
             if (vs.afrActual > 0) prefs.mixtureFromAfr(vs.afrActual).text to vs.afrActual
             else "\u2014 \u2014" to 0.0

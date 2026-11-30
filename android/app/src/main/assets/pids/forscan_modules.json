@@ -2,7 +2,7 @@
   "version": 1,
   "source": "FORScan Extended PID List — Focus RS MK3",
   "total_pids": 1148,
-  "monitored_pids": 33,
+  "monitored_pids": 32,
   "modules": [
     {
       "id": "ABS",
@@ -4460,12 +4460,7 @@
         {
           "name": "KNK_CNTR_CYL4",
           "description": "Cylinder 4 Knock/Combustion Performance Counter",
-          "status": "monitored",
-          "did": "0x03EF",
-          "bytes": 2,
-          "formula": "signed(A*256+B)/-512.0",
-          "field": "ignCorrCyl4",
-          "poll_group": "pcm_standard"
+          "status": "available"
         },
         {
           "name": "KNK_RATE_LRND",

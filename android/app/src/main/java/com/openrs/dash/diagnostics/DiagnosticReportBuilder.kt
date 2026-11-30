@@ -284,7 +284,9 @@ internal object DiagnosticReportBuilder {
             appendLine("  PTU Temp   : ${"%.0f".format(vs.ptuTempC)} °C  (0x0F8 byte 1 − 50, #229)")
             appendLine("  ETC Act/Des: ${"%.1f".format(vs.etcAngleActual)}° / ${"%.1f".format(vs.etcAngleDesired)}°")
             appendLine("  WGDC       : ${"%.1f".format(vs.wgdcDesired)} %")
-            appendLine("  KR Cyl1-4  : ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl1)} / ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl2)} / ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl3)} / ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl4)}")
+            appendLine("  KR Cyl1-3  : ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl1)} / ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl2)} / ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl3)}")
+            // #222: 0x03EF is not identified — raw, never as cylinder-4 knock
+            appendLine("  PCM 0x03EF : ${if (vs.pcm03EfRaw >= 0) "0x%04X raw, unidentified".format(vs.pcm03EfRaw.toInt()) else "— (not received)"}")
             appendLine("  Load/Timing: ${"%.1f".format(vs.calcLoad)} % / ${"%.1f".format(vs.timingAdvance)}°")
             appendLine("  Spark Adv  : ${if (vs.sparkAdvance > -90) "%.1f°".format(vs.sparkAdvance) else "— (not received)"}")
             appendLine("  Cmd λ / O2 : ${"%.3f".format(vs.commandedAfr)} / ${"%.3f".format(vs.o2Voltage)} V")
@@ -710,8 +712,10 @@ internal object DiagnosticReportBuilder {
  * whose type, unit, scale or meaning changes. Additive changes keep the number (a new section such as `linkIntegrity`, a new
  * key, a new file): readers ignore what they don't know and detect an added section by its presence. Sapphire imports every
  * number and says so when one is higher than it knows (`web/src/lib/exportSchema.ts`).
+ *
+ * 2 (#222): `vehicleState.ignCorrCyl4` removed — PCM 0x03EF is not cylinder-4 knock; its raw value is `pcm03EfRaw`.
  */
-internal const val EXPORT_SCHEMA_VERSION = 1
+internal const val EXPORT_SCHEMA_VERSION = 2
 
 /** LINK INTEGRITY summary lines (rc.8 #253) — counts only, never a raw line. */
 internal fun linkIntegrityText(li: DiagnosticLogger.LinkIntegrity, nrcUnattributed: Int): List<String> = listOf(
@@ -1026,7 +1030,7 @@ internal fun VehicleState.toJsonObject(nowMs: Long = System.currentTimeMillis())
     put("ignCorrCyl1", ignCorrCyl1)
     put("ignCorrCyl2", ignCorrCyl2)
     put("ignCorrCyl3", ignCorrCyl3)
-    put("ignCorrCyl4", ignCorrCyl4)
+    put("pcm03EfRaw", pcm03EfRaw.toInt())   // #222: raw, unidentified; -1 = not received
     put("sparkAdvance", sparkAdvance)
     put("commandedAfr", commandedAfr)
     put("o2Voltage", o2Voltage)

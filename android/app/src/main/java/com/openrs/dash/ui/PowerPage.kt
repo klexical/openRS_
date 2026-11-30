@@ -206,7 +206,7 @@ import kotlin.math.roundToInt
             // In range reads in ink; only a knocking cylinder turns amber.
             fun kr(cyl: Int, tag: String, v: Double) =
                 cell("CYL $cyl", tag, v, color = { if (it > 1.0) Warn else Frost }) { formatKr(it) }
-            val krLevel = if (listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
+            val krLevel = if (listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
             ReadoutGrid(listOf(
                 listOf(
                     cell("TIMING", "timingAdvance", vs.timingAdvance) { "${"%.1f".format(it)}°" },
@@ -220,8 +220,11 @@ import kotlin.math.roundToInt
                     null, null,
                 ),
                 listOf(kr(1, "ignCorrCyl1", vs.ignCorrCyl1), kr(2, "ignCorrCyl2", vs.ignCorrCyl2),
-                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), kr(4, "ignCorrCyl4", vs.ignCorrCyl4)),
-            ), level = krLevel, captions = mapOf(2 to "KNOCK RETARD"))
+                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), null),
+                // #222: PCM 0x03EF is not identified — its raw value, never a knock cylinder
+                listOf(cell("PCM 03EF", "pcm03EfRaw", vs.pcm03EfRaw, valid = { it >= 0 }) { "0x%04X".format(it.toInt()) },
+                       null, null, null),
+            ), level = krLevel, captions = mapOf(2 to "KNOCK RETARD", 3 to "UNIDENTIFIED"))
         }
 
         SectionLabel("FUEL TRIMS & AFR", modifier = pageEntrance(4, pageEntered), collapsible = true, expanded = fuelEff, onToggle = { if (!offline) fuelExpanded = !fuelExpanded })

@@ -20,7 +20,7 @@ class KnockCaptureTest {
         stamps: LongArray
     ) = VehicleState(
         rpm = 5200.0,
-        ignCorrCyl1 = kr[0], ignCorrCyl2 = kr[1], ignCorrCyl3 = kr[2], ignCorrCyl4 = kr[3],
+        ignCorrCyl1 = kr[0], ignCorrCyl2 = kr[1], ignCorrCyl3 = kr[2],
         fieldLastUpdateMs = KnockCapture.KR_TAGS.zip(stamps.toList())
             .filter { it.second > 0 }.toMap()
     )
@@ -57,9 +57,9 @@ class KnockCaptureTest {
     @Test
     fun `negative or sub-threshold KR is not an event`() {
         val gate = FreshnessGate(driveStart)
-        val s = vs(doubleArrayOf(-1.5, 0.05, 0.0, 0.1), longArrayOf(11_000, 11_000, 11_000, 11_000))
+        val s = vs(doubleArrayOf(-1.5, 0.05, 0.1, 0.0), longArrayOf(11_000, 11_000, 11_000, 11_000))
         val events = KnockCapture.eventsFrom(s, gate, 1, 11_100, null, null)
-        assertEquals(listOf(4), events.map { it.cylinder })   // only 0.1° meets KNOCK_MIN_DEG
+        assertEquals(listOf(3), events.map { it.cylinder })   // only 0.1° meets KNOCK_MIN_DEG
     }
 
     @Test

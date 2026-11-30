@@ -66,7 +66,10 @@ data class VehicleState(
     val ignCorrCyl1: Double = 0.0,         // 0x03EC: Knock correction cyl 1 (deg)
     val ignCorrCyl2: Double = 0.0,         // 0x03ED: Knock correction cyl 2 (deg)
     val ignCorrCyl3: Double = 0.0,         // 0x03EE: Knock correction cyl 3 (deg)
-    val ignCorrCyl4: Double = 0.0,         // 0x03EF: Knock correction cyl 4 (deg)
+
+    // PCM 0x03EF: not identified (#222) — NOT cylinder-4 knock (0x03ED / 0x03EE are rejected, so 0x03EC–EF is no
+    // per-cylinder series). Raw unsigned 16-bit, no scale; -1 = not yet polled
+    val pcm03EfRaw: Double = -1.0,
 
     // ── TPMS (Mode 22 via BCM 0x726) ──────────────────────
     val tirePressLF: Double = -1.0,        // 0x2813: LF pressure (PSI)
