@@ -129,7 +129,7 @@ void     frs_parse_can_frame(uint32_t can_id, const uint8_t *data, uint8_t dlc);
 bool     frs_set_drive_mode(uint8_t mode);   // on request only, never saved (#628); false = busy
 bool     frs_set_esc(uint8_t esc_mode);      // queues the presses, never saved (#628); false = busy / invalid
 void     frs_set_lc(bool enabled);
-void     frs_set_ass_kill(bool enabled);     // sends CAN + updates NVS
+void     frs_set_ass_kill(bool enabled);     // updates NVS only; no press until start-stop state is readable (#642)
 void     frs_set_sleep_threshold(float volts);
 void     frs_boot_apply(void);         // Start-up: sends nothing to the car (#628, #643)
 frs_state_t  frs_get_state_copy(void);  // Thread-safe snapshot

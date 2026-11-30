@@ -569,35 +569,16 @@ bool frs_set_esc(uint8_t esc_mode) {
 }
 
 // ── Auto Start/Stop kill ─────────────────────────────────────
-// Same 100 Hz injection on 0x260 as ESC.
-static void frs_send_ass_button(void) {
-    uint8_t tmpl[8];
-    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    if (!s_state.frame_260_valid) {
-        xSemaphoreGive(s_state_mutex);
-        ESP_LOGW(TAG, "No 0x260 template yet — cannot simulate ASS button");
-        return;
-    }
-    memcpy(tmpl, s_state.frame_260_template, 8);
-    xSemaphoreGive(s_state_mutex);
-
-    int count = FRS_ESC_SHORT_PRESS_MS / FRS_ESC_BTN_TX_INTERVAL_MS;
-    frs_send_button(FRS_CAN_ID_BODY_CTRL, tmpl,
-                    FRS_ASS_BTN_BYTE, FRS_ASS_BTN_BIT,
-                    FRS_ESC_BTN_TX_INTERVAL_MS, count);
-}
-
+// The setting only (#642, owner decision). The 0x260 start-stop button toggles and the firmware reads no start-stop
+// state, so a press on request could turn start-stop back on: nothing is pressed until a start-stop state signal is
+// found; then a press goes out only while that state reads on.
 void frs_set_ass_kill(bool enabled) {
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     s_state.ass_kill = enabled;
     xSemaphoreGive(s_state_mutex);
 
     frs_nvs_save_ass_kill(enabled);
-    ESP_LOGI(TAG, "Auto S/S kill: %s", enabled ? "ON" : "OFF");
-
-    if (enabled) {
-        frs_send_ass_button();
-    }
+    ESP_LOGI(TAG, "Auto S/S kill: %s (setting only; start-stop state unknown, no press)", enabled ? "ON" : "OFF");
 }
 
 // ── Launch control (NVS-only, no CAN write) ──────────────────
