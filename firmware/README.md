@@ -23,7 +23,7 @@ Forked from [`meatpiHQ/wican-fw`](https://github.com/meatpiHQ/wican-fw) — the 
 - **Drive mode write** — send N/S/T/D directly from the app
   - Simulates the physical drive mode button on CAN ID 0x305 (byte 4, bit 2)
   - Uses 0x420 to disambiguate Sport from Track (0x1B0 alone is ambiguous)
-  - Persists selected mode to NVS — car boots in that mode next ignition on
+  - Up to USB v1.61 / PRO v1.2: persists the selected mode to NVS, and the car boots in that mode next ignition on. From USB v1.62 / PRO v1.3 the mode is not saved ([#628](https://github.com/klexical/openRS_/issues/628))
 - **ESC control** — On / Sport / Off via CAN button simulation (0x260 byte 5, bit 4)
 - **Launch Control enable/disable**
 - **Auto Start/Stop kill** — up to USB v1.61 / PRO v1.2, each request presses the ASS button on CAN 0x260 (byte 1, bit 0) once. The button toggles, so with start-stop already off the press turns it back on ([#642](https://github.com/klexical/openRS_/issues/642)). From USB v1.62 / PRO v1.3 (not yet released; source on staging, see the [firmware changelog](CHANGELOG.md)), the request only saves the setting and presses nothing until a start-stop state signal is found.
@@ -163,9 +163,9 @@ Every adapter ships with the same published Wi-Fi password and Bluetooth PIN, so
 1. Open the adapter's settings page.
 2. Change the Wi-Fi (access point) password from the default.
 3. Change the Bluetooth PIN from the default to another number from 1 to 999999.
-4. Save, and let the adapter restart.
+4. Save.
 
-A factory reset restores the defaults and locks the commands again. Reading data, the launch-control flag, the sleep voltage and the state query work either way. While locked, REST replies `{"ok":false,"locked":true}` and AT+FRS replies `+FRS:LOCKED`; the app shows a message asking for the change.
+A factory reset restores the defaults and locks the commands again. Reading data, the launch-control flag, the sleep voltage and the state query work either way. While locked, REST replies `{"ok":false,"locked":true}` and AT+FRS replies `+FRS:LOCKED`; the app (from the next app release after v2.2.6) shows a message asking for the change.
 
 ---
 
@@ -293,8 +293,8 @@ ESC cycles On→Sport→Off→On (3 states). ASS is a toggle: the same press tur
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `rs_bootmode` | uint8 | Persisted drive mode — set on next boot (0=Normal, 1=Sport, 2=Drift, 3=Track) |
-| `rs_esc` | uint8 | ESC state |
+| `rs_bootmode` | uint8 | Up to USB v1.61 / PRO v1.2: persisted drive mode, set on next boot (0=Normal, 1=Sport, 2=Drift, 3=Track). From USB v1.62 / PRO v1.3: not written, and erased at start-up ([#628](https://github.com/klexical/openRS_/issues/628)) |
+| `rs_esc` | uint8 | Up to USB v1.61 / PRO v1.2: ESC state. From USB v1.62 / PRO v1.3: not written, and erased at start-up ([#628](https://github.com/klexical/openRS_/issues/628)) |
 | `rs_lc` | bool | Launch control enabled |
 | `rs_ass_kill` | bool | Auto S/S kill enabled |
 | `sleep_thresh_mv` | uint16 | Battery sleep threshold in millivolts |
