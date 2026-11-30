@@ -1081,11 +1081,11 @@ private fun LiveHud(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Box(Modifier.fillMaxWidth().height(1.dp).background(Brd.copy(alpha = borderAlpha(0.4f))))
-                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            InstrumentLabel(if (showSlipDelta) "SLIP Δ (${prefs.speedLabel})" else "WHEEL SPEEDS (${prefs.speedLabel})", color = Mid)
-                            Spacer(Modifier.weight(1f))
-                            InstrumentMeta(if (showSlipDelta) "SHOW SPEEDS ›" else "SHOW SLIP Δ ›")
-                        }
+                        SplitRow(
+                            Modifier.padding(top = 4.dp),
+                            start = { InstrumentLabel(if (showSlipDelta) "SLIP Δ (${prefs.speedLabel})" else "WHEEL SPEEDS (${prefs.speedLabel})", color = Mid) },
+                            end = { InstrumentMeta(if (showSlipDelta) "SHOW SPEEDS ›" else "SHOW SLIP Δ ›") },
+                        )
                         Row(Modifier.fillMaxWidth()) {
                             val vs = vehicleState
                             val cells = wheelSpeedCells(vs, prefs, live, showSlipDelta, ph)

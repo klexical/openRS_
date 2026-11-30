@@ -255,8 +255,8 @@ ui/
   Instrument.kt           — Design-pass building blocks: Level (NORMAL/COLD/WARN/CRIT/STALE/NONE), tempLevel(),
                             instrumentSurface() (white + hairline on DAY, no shadow), InstrumentLabel/InstrumentMeta
                             (10 sp), InstrumentHero (caption + unit one line, 4 dp apart, #508), FitLabel / shrinkToFit (one-line
-                            label drawn smaller just enough to fit, never wrapped or cut; DRIVE, the tab bar, #293),
-                            StatusCell, AlertChip, ThresholdBar (caution + redline zones) +
+                            label drawn smaller just enough to fit, never wrapped or cut; #293, #559),
+                            StatusCell, AlertChip, SplitRow, ThresholdBar (caution + redline zones) +
                             ThresholdLegend, MiniReadout, Telltale, ReadoutGrid/Readout (grouped readings panel, dense +
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
@@ -321,7 +321,7 @@ ui/
                             vals — NOT lerp-computed. setThemeMode(ThemeMode) snapshots the active palette.
                             DAY: #EFF3F8 bg / #080D16 ink (18.5:1). NIGHT: near-black. ULTRA: saturated high-contrast.
                             Typography: Rajdhani (primary, incl. HeroNum/AggressiveNum), JetBrains Mono (labels).
-                            Old Orbitron/ShareTech/Barlow TTFs removed.
+                            Old Orbitron/ShareTech/Barlow TTFs removed. pictureTextDensity: chart text ≤ font 1.3 (#559).
   BleDevicePickerDialog.kt — BLE device picker: scan filtered to FFF0 / FEE0 / FFE0 (BleAdapterProfile.SCAN_SERVICES), RSSI bars
                             Runtime BLE permission request (BLUETOOTH_SCAN + BLUETOOTH_CONNECT on API 31+)
                             Unknown device hint: orange "not a known adapter" for non-WiCAN/MeatPi names

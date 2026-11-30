@@ -297,7 +297,10 @@ internal fun ModeStage(
                                     !connected -> "CONNECT TO THE CAR TO CHANGE MODE OR ESC"
                                     else -> ModeStageRules.fordUse(pendingMode ?: vs.driveMode) ?: ""
                                 }
-                                if (caption.isNotEmpty()) MonoLabel(caption, 9.sp, StageMid, FontWeight.Bold, 0.6.sp)
+                                // Side margins: at large font sizes the caption wraps inside the screen, not edge to edge
+                                if (caption.isNotEmpty()) Text(caption, Modifier.padding(horizontal = 12.dp), fontSize = 9.sp,
+                                    fontFamily = JetBrainsMonoFamily, color = textColor(StageMid), fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.6.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             }
                         }
                     },
@@ -407,43 +410,43 @@ private fun LiveBadge(
         when {
             !connected -> {
                 Dot(StageWarn)
-                MonoLabel("NOT CONNECTED", 9.sp, StageInk, FontWeight.Bold, 0.9.sp)
+                MonoLabel("NOT CONNECTED", 9.sp, StageInk, FontWeight.Bold, 0.9.sp, Modifier.weight(1f, fill = false), fit = true)
                 Sep()
-                MonoLabel("MODE AND ESC UNKNOWN", 9.sp, StageMid, letterSpacing = 0.9.sp)
+                MonoLabel("MODE AND ESC UNKNOWN", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
             }
             pendingMode != null -> {
                 Ring(modeCountdown?.fraction ?: 0f, waitColor)
-                ItalicWord(pendingMode.label.uppercase(), waitColor, 16.sp)
+                ItalicWord(pendingMode.label.uppercase(), waitColor, 16.sp, fit = true)
                 Sep()
                 val left = modeCountdown?.secondsLeft
                 if (left != null) {
-                    MonoLabel("CAR CONFIRMS IN", 9.sp, StageMid, letterSpacing = 0.9.sp)
+                    MonoLabel("CAR CONFIRMS IN", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
                     Row(verticalAlignment = Alignment.Bottom) {
-                        Text("%.1f".format(left), style = TextStyle(fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold,
+                        Text("%.1f".format(left), maxLines = 1, softWrap = false, style = TextStyle(fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold,
                             fontSize = 19.sp, color = StageInk,
                             fontFeatureSettings = "tnum"))
                         MonoLabel("s", 9.sp, StageMid)
                     }
-                } else MonoLabel("WAITING FOR CAR", 9.sp, StageMid, letterSpacing = 0.9.sp)
+                } else MonoLabel("WAITING FOR CAR", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
             }
             pendingEsc != null -> {
                 Ring(escCountdown?.fraction ?: 0f, escInk(pendingEsc, accent))
                 TelemetryIcon(RsIcon.TRACTION, IconTone.MUTED, 16.dp)
-                MonoLabel("ESC " + escWord(pendingEsc), 10.sp, StageMid, FontWeight.Bold, 0.6.sp)
+                MonoLabel("ESC " + escWord(pendingEsc), 10.sp, StageMid, FontWeight.Bold, 0.6.sp, Modifier.weight(1f, fill = false), fit = true)
                 Sep()
-                MonoLabel("WAITING FOR CAR", 9.sp, StageMid, letterSpacing = 0.9.sp)
+                MonoLabel("WAITING FOR CAR", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
             }
             else -> {
                 Dot(StageOk)
-                MonoLabel("CAR REPORTS", 9.sp, StageMid, letterSpacing = 0.9.sp)
-                ItalicWord(modeName(vs.driveMode).uppercase(), ModeStageRules.modeColor(vs.driveMode) ?: StageInk, 16.sp)
+                MonoLabel("CAR REPORTS", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
+                ItalicWord(modeName(vs.driveMode).uppercase(), ModeStageRules.modeColor(vs.driveMode) ?: StageInk, 16.sp, fit = true)
                 Sep()
                 val e = vs.escStatus
                 TelemetryIcon(RsIcon.TRACTION, when (e) {
                     EscStatus.OFF -> IconTone.CRITICAL; EscStatus.PARTIAL -> IconTone.WARNING
                     EscStatus.ON -> IconTone.NORMAL; else -> IconTone.UNAVAILABLE
                 }, 16.dp)
-                MonoLabel("ESC " + escWord(e), 10.sp, escInk(e, accent), FontWeight.Bold, 0.6.sp)
+                MonoLabel("ESC " + escWord(e), 10.sp, escInk(e, accent), FontWeight.Bold, 0.6.sp, Modifier.weight(1f, fill = false), fit = true)
             }
         }
     }
@@ -466,8 +469,10 @@ private fun escInk(e: EscStatus, accent: Color) = when (e) {
     drawArc(c, -90f, 360f * f.coerceIn(0f, 1f), false, tl, sz, style = Stroke(sw, cap = StrokeCap.Round))
 }
 
-@Composable private fun ItalicWord(text: String, c: Color, size: androidx.compose.ui.unit.TextUnit) =
-    Text(text, maxLines = 1, softWrap = false, style = TextStyle(fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold,
+/** [fit]: drawn smaller, just enough, where the phone's font size makes it wider than its room ([shrinkToFit]). */
+@Composable private fun ItalicWord(text: String, c: Color, size: androidx.compose.ui.unit.TextUnit, fit: Boolean = false) =
+    Text(text, if (fit) Modifier.shrinkToFit() else Modifier, maxLines = 1, softWrap = false,
+        style = TextStyle(fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold,
         fontStyle = FontStyle.Italic, fontSize = size, letterSpacing = 0.8.sp, color = c,
         platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)))
 
@@ -532,7 +537,7 @@ private fun ModeButtons(current: DriveMode?, pending: DriveMode?, pendingFractio
                     on || isPending -> Frost
                     enabled -> Mid
                     else -> Dim.copy(alpha = .55f)
-                }, 16.sp)
+                }, 16.sp, fit = true)
             }
         }
     }
@@ -612,8 +617,8 @@ private fun EscButtons(
                         on -> textColor(if (chip == EscStatus.ON) actionInk(accent) else c)
                         enabled -> Mid
                         else -> Dim.copy(alpha = .7f)
-                    }, if (on) FontWeight.Bold else FontWeight.Normal, 1.2.sp)
-                    if (isOff) MonoLabel("HOLD", 8.sp, if (on) textColor(Orange) else Dim, letterSpacing = 1.4.sp)
+                    }, if (on) FontWeight.Bold else FontWeight.Normal, 1.2.sp, fit = true)
+                    if (isOff) MonoLabel("HOLD", 8.sp, if (on) textColor(Orange) else Dim, letterSpacing = 1.4.sp, fit = true)
                 }
             }
         }
@@ -662,17 +667,23 @@ private fun SetCell(sys: ModeStageRules.FordSystem, vs: VehicleState, current: D
                     if (live) ", live from the car" else ", Ford's default for the mode"
             },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MonoLabel(sys.label.uppercase(), 8.sp, Dim, letterSpacing = 0.6.sp, modifier = Modifier.clearAndSetSemantics { })
-            if (live) {
-                Spacer(Modifier.width(4.dp))
-                Box(Modifier.size(4.dp).clip(CircleShape).background(if (value != null) Ok else Dim))
-                Spacer(Modifier.width(2.dp))
-                MonoLabel("LIVE", 7.sp, if (value != null) textColor(Ok) else Dim, letterSpacing = 0.4.sp, modifier = Modifier.clearAndSetSemantics { })
+        // Name and setting on one line; where they don't fit side by side (large font sizes) the setting goes under the
+        // name, whole, instead of breaking ("NORMA / L" at 360 dp, font 1.3)
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MonoLabel(sys.label.uppercase(), 8.sp, Dim, letterSpacing = 0.6.sp, modifier = Modifier.clearAndSetSemantics { }, fit = true)
+                if (live) {
+                    Spacer(Modifier.width(4.dp))
+                    Box(Modifier.size(4.dp).clip(CircleShape).background(if (value != null) Ok else Dim))
+                    Spacer(Modifier.width(2.dp))
+                    MonoLabel("LIVE", 7.sp, if (value != null) textColor(Ok) else Dim, letterSpacing = 0.4.sp, modifier = Modifier.clearAndSetSemantics { }, fit = true)
+                }
             }
-            Spacer(Modifier.weight(1f))
             MonoLabel(value ?: "—", 10.sp, color, if (value != null && color != Dim) FontWeight.Bold else FontWeight.Normal, 0.4.sp,
-                modifier = Modifier.clearAndSetSemantics { })
+                modifier = Modifier.clearAndSetSemantics { }, fit = true)
         }
         Spacer(Modifier.height(5.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {

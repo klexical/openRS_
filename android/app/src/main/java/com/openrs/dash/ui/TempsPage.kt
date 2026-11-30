@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -531,7 +532,7 @@ private fun TempSpec.level(): Level =
             else {
                 DriveNum(spec.value, 44.sp, valueColor)
                 Spacer(Modifier.width(4.dp))
-                InstrumentMeta(spec.unit, Modifier.padding(bottom = 6.dp))
+                InstrumentMeta(spec.unit, Modifier.padding(bottom = 6.dp), fit = true)
             }
             Spacer(Modifier.weight(1f))
             // ≥ 10 samples (~10 s): a two-point trace drew as a stray dash beside the value.
@@ -574,13 +575,14 @@ private fun TempSpec.level(): Level =
                 }
                 ThresholdBar(spec.tempC, spec.warnC, spec.critC, level,
                     Modifier.weight(1f).padding(horizontal = 8.dp), peakC = spec.peakC)
-                Row(Modifier.width(76.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
+                // At least 76 dp, wider where the reading needs it at large font sizes ("234" over "°F" at font 2.0)
+                Row(Modifier.widthIn(min = 76.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
                     TrendArrow(spec.climbTrend, level)
                     if (level == Level.NONE) TempPlaceholder(spec.avail, 18.sp)
                     else {
                         DataNum(spec.value, 22.sp, levelColor(level))
                         Spacer(Modifier.width(2.dp))
-                        InstrumentMeta(spec.unit, Modifier.padding(bottom = 3.dp))
+                        InstrumentMeta(spec.unit, Modifier.padding(bottom = 3.dp), fit = true)
                     }
                 }
             }
@@ -601,14 +603,14 @@ private fun TempSpec.level(): Level =
                 row.forEach { spec ->
                     val level = spec.level()
                     Column(Modifier.weight(1f)) {
-                        InstrumentLabel(spec.label)
+                        InstrumentLabel(spec.label, Modifier.padding(end = 4.dp), fit = true)
                         Spacer(Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.Bottom) {
                             if (level == Level.NONE) TempPlaceholder(spec.avail, 18.sp)
                             else {
                                 DataNum(spec.value, 22.sp, levelColor(level))
                                 Spacer(Modifier.width(2.dp))
-                                InstrumentMeta(spec.unit, Modifier.padding(bottom = 3.dp))
+                                InstrumentMeta(spec.unit, Modifier.padding(bottom = 3.dp), fit = true)
                             }
                         }
                         if (spec.sub.isNotEmpty())
