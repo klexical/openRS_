@@ -210,8 +210,11 @@ import kotlin.math.roundToInt
                 .clickable(enabled = !exporting) {
                     exporting = true
                     scope.launch(Dispatchers.IO) {
-                        DiagnosticExporter.share(ctx)
-                        withContext(Dispatchers.Main) { exporting = false }
+                        val shared = DiagnosticExporter.share(ctx)
+                        withContext(Dispatchers.Main) {
+                            exporting = false
+                            if (!shared) snackbarHostState?.showSnackbar(DiagnosticExporter.SNAPSHOT_EXPORT_FAILED)
+                        }
                     }
                 }
                 .heightIn(min = 48.dp),
