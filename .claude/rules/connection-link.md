@@ -26,7 +26,7 @@ paths:
   - "**/com/openrs/dash/data/ObdMerge.kt"
   - "**/com/openrs/dash/demo/DemoSimulator.kt"
   - "**/com/openrs/dash/ui/BleDeviceDraft.kt"
-  - "**/com/openrs/dash/ui/DriveModeDock.kt"
+  - "**/com/openrs/dash/ui/ModeStage*.kt"
   - "**/com/openrs/dash/ui/MorePage.kt"
   - "**/com/openrs/dash/ui/SettingsSheet.kt"
   - "**/firmware/**"
@@ -39,6 +39,7 @@ paths:
   - "**/android/app/src/test/java/com/openrs/dash/*ModeAttribution*"
   - "**/android/app/src/test/java/com/openrs/dash/*ModeProvenance*"
   - "**/android/app/src/test/java/com/openrs/dash/*Esc*"
+  - "**/android/app/src/test/java/com/openrs/dash/*ModeStage*"
   - "**/android/app/src/test/java/com/openrs/dash/*Connection*"
   - "**/android/app/src/test/java/com/openrs/dash/*Firmware*"
   - "**/android/app/src/test/java/com/openrs/dash/*Transport*"
@@ -49,7 +50,7 @@ paths:
 - Firmware REST POST `/api/frs` returns `{"ok":false,"busy":true}` when a drive mode change is in progress — app must handle this
 - Android 10+ silently routes new sockets through cellular when WiFi has no internet — `WiFiFirmwareApi` uses `Network.socketFactory` via `ConnectivityManager` to force all traffic on WiFi, and the SLCAN transports (TCP and WebSocket) open their sockets and resolve the host through the adapter network's socket factory and lookup (#324). BLE transport avoids this entirely (not a "network" in Android's routing model)
 - **Firmware commands never throw** — every `FirmwareCommandSender` keeps failures inside its `Result` (cancellation
-  still propagates): the UI launches (DriveModeDock, MorePage ESC) have no catch, so an escaped exception ends the
+  still propagates): the UI launches (the Mode stage, MorePage ESC) have no catch, so an escaped exception ends the
   process (`BleCommandSendFailureTest`)
 - **SLCAN framing is exact, per connection (#251)** — a frame line's data is exactly DLC × 2 hex digits, or DLC × 2 + 4
   only once `SlcanFraming` has locked the connection to timestamped; never accept "+4" statelessly: a spliced line and a
@@ -88,7 +89,8 @@ paths:
   `DriveModeConfirmTest`, `ModeAttributionReplayTest`, `CommandReconnectTest`).
   - No automatic correction (owner): when the wait ends with the car in another mode, the app asks ("Car is in Track. You
     asked for Sport.") and only the driver's tap sends again. The question comes only at the window's end (Track via
-    Sport must not raise it); closing the dock during the wait ends it with no question and no verdict.
+    Sport must not raise it); closing the Mode stage (or changing tab) during the wait ends it with no question and no
+    verdict.
   - A confirmation states the car's mode after the request, not that the app caused it: a manual selection looks
     identical, and the mode button's 0x305 bit (byte 4, mask 0x04, seen set for one press only, parked, #304) does not
     show who caused a change, so `driveModeButtonPressed` proves nothing

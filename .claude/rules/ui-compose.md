@@ -44,13 +44,13 @@ paths:
   once per app task (`OpeningState.shouldShow`): cold launch, Force stop, or a new task after Recents dismissal — never
   Home / resume, rotation, tab changes or service rebinds. Keep heavy work out of `onCreate` paths. Debug timing:
   `adb logcat -s openRS_Startup`
-- **Header is a priority layout (#224)** — `HeaderRow` measures wordmark, MODE/ESC pills, link pill and cog first; REC gets
+- **Header is a priority layout (#224)** — `HeaderRow` measures wordmark, the mode + ESC control, link pill and cog first; REC gets
   the rest and shows the longest form that fits (never cut mid-value). Don't put header chips back in a plain Row
 - **Header line count is fixed per layout (#283)** — `HeaderRow` decides one or two lines from the width, density, font scale
-  and demo mode only: the worst-case MODE / ESC pills and link pill that can co-occur (compact, measured, never placed) plus
+  and demo mode only: the worst-case mode + ESC control and link pill that can co-occur (compact, measured, never placed) plus
   the wordmark, the 44 dp cog and the 7 dp REC dot. Never feed live mode, ESC, REC or link state into that decision: a header
   that changes height moves every page. The measured-only copies must stay out of the merged semantics tree, so TalkBack reads
-  each pill once (`EscHeaderPillTest` walks the merged tree; `HeaderFitMatrixTest` sweeps link and mode at the switch points).
+  the control once (`EscHeaderPillTest` walks the merged tree; `HeaderFitMatrixTest` sweeps link and mode at the switch points).
 - **Side system bars (#231)** — the root Box pads `WindowInsets.safeDrawing.only(Horizontal)`; never a fixed margin.
   Settings and the BLE picker are dialog windows that Android insets (emulator only). Rotating closes Settings (state not
   saved). Whether a head unit's sidebar is a reported system bar is unknown
@@ -64,3 +64,14 @@ paths:
   '*MainScreensScreenshotTest*'`; macOS renders other pixels — looks at every changed PNG and commits them with the
   change. A PNG in a pull request needs the privacy scan's reviewer OK (`privacy-ok-compressed`). Goldens hold demo or
   synthetic data only: never a real drive, VIN, location or device name
+- **Mode stage: the one mode + ESC control (owner's design)** — the header control (`HeaderModeControl`) opens `ModeStage`
+  over the page. Owner rules: a mode change is one tap, ESC Off is a 1 s hold (TalkBack: double-tap and hold), every step
+  back to safer is one tap, no speed limit (`ModeStageControlTest`). The four mode colours are fixed across paint themes
+  and amber / orange stay reserved for ESC (`ModeStageRules.modeColor`). "Mode sets" is Ford's table, labelled "per Ford,
+  not live"; only its ESC cell is live (0x1C0). Never derive ESC or any other system from the mode: whether a mode change
+  resets ESC, whether ESC can be Normal in Track / Drift and the ~4 s confirm wait are unconfirmed on the car, so the
+  countdown is an estimate that holds short of the top and only CAN confirms. Any new car fact on the stage names its Ford
+  source in `ModeStageRules` (owner: no guessed car facts)
+- **Header motion stays out of tests** — the closed control's breathing edge and arrow ripple run only while
+  `AppHeader(stageHint = true)`, which MainActivity passes until the stage has been opened twice (`ModeStageHints`). The
+  default is off so header goldens and fit tests never capture a moving frame (the LIVE pill's pulse already needs a mask)
