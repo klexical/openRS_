@@ -432,7 +432,8 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
             Box(Modifier.fillMaxWidth().fillMaxHeight(frac).background(color, RoundedCornerShape(5.dp)))
         }
         Spacer(Modifier.height(6.dp))
-        MonoLabel(label, 9.sp, Mid, letterSpacing = 0.2.sp)
+        // One line in the bar's 60 dp at any font size: "THROTTLE" shrinks rather than wrapping (#293)
+        FitLabel(label, 9.sp, Mid, letterSpacing = 0.2.sp)
     }
 }
 
