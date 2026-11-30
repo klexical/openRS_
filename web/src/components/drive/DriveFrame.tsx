@@ -2,17 +2,17 @@ import { useEffect } from 'react'
 import { useStore, useCurrentDrive } from '../../store'
 import { DRIVE_VIEWS, formatRange, go, hrefOf, parseRange, useAddress, type DriveView } from '../../lib/address'
 import { clampRange, commitRangeToAddress, driveSpanMs, sameRange, setRange, type TimeRange } from '../../lib/selection'
-import { notCheckedLine } from '../../lib/warningWords'
+import { alsoNotCheckedLine, notCheckedLine } from '../../lib/warningWords'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { lazyChunk } from '../ui/lazyChunk'
 
 const Views = lazyChunk(() => import('./DriveViews').then((m) => m.DriveViews), 'this drive')
 
-const LABELS: Record<DriveView, string> = { overview: 'Overview', charts: 'More charts', diagnostics: 'Diagnostics' }
+const LABELS: Record<DriveView, string> = { overview: 'Overview', engine: 'Engine', charts: 'More charts', diagnostics: 'Diagnostics' }
 
 /**
- * One drive at `#/drive/<id>` (#384 ticket 03): its name, the way back to the list, and its Overview, More charts and
- * Diagnostics views. More charts and Diagnostics keep their older layout and colours until slice 4 replaces them.
+ * One drive at `#/drive/<id>` (#384 ticket 03): its name, the way back to the list, and its Overview, Engine, More charts
+ * and Diagnostics views. More charts and Diagnostics keep their older layout and colours until slice 4 replaces them.
  * The drive is the Drive library's Current drive (#416 ticket 1): the page and its views read it through
  * `useCurrentDrive`, and show it only once it is the drive this address names.
  * The address names the view and the time range (#416 ticket 2): the range goes into the one selection
@@ -38,6 +38,7 @@ export function DriveFrame({ id }: { id: string }) {
   const range = open ? clampRange(stored, span) : stored
   const name = record?.name ?? open?.name
   const notChecked = record ? notCheckedLine(record) : null   // #384 ticket 04
+  const alsoNotChecked = record ? alsoNotCheckedLine(record) : null   // #416 ticket 8
 
   // the address as Sapphire writes it: an unknown view or a garbled range becomes the first view, the whole drive, in
   // place and without a message (the integrator's call, 2026-11-18)
@@ -61,6 +62,7 @@ export function DriveFrame({ id }: { id: string }) {
         <a className="a-crumb" href={hrefOf({ place: 'drives' })}>← Drives</a>
         <h1>{name ?? 'Opening the drive…'}</h1>
         {notChecked && <p className="a-notchecked">{notChecked}</p>}
+        {alsoNotChecked && <p className="a-notchecked">{alsoNotChecked}</p>}
       </header>
       {failed ? (
         <p role="alert" className="a-notice">Couldn't open this drive. Try again. <a href={hrefOf({ place: 'drives' })}>Back to the list</a></p>

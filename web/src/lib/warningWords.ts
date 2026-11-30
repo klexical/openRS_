@@ -1,8 +1,10 @@
 // What a drive's own page says when a warning cause could not be checked (#384 ticket 04). The words are the owner's to
-// pick (REPORT-04, owner question 2): every string shown is in this file. Only the two causes this delivery checks are
-// named (fault codes, recording gaps); knock events and critical temperatures wait for their parsing, and the list's
-// filter says so ("fault codes and gaps").
+// pick (REPORT-04, owner question 2): every string shown is in this file. Since #416 ticket 8 all four causes are worked
+// out (fault codes, recording gaps, critical temperatures, knock), and the list's filter names them.
 import type { DriveRecord } from './storage'
+
+/** The list's "With warnings" filter (#416 ticket 8): it names the four causes it counts. */
+export const WARNINGS_FILTER_LABEL = 'With warnings: fault codes, gaps, critical temperatures, knock'
 
 export const NOT_CHECKED_WORDS = {
   prefix: 'Warnings not checked: ',
@@ -35,4 +37,18 @@ export function notCheckedLine(d: Pick<DriveRecord, 'hasWarnings' | 'warnings' |
   if (why === 'incomplete') return w.prefix + (log ? w.scanIncompleteNoLog : w.scanIncomplete)
   if (why === 'unrecorded') return w.prefix + (log ? w.scanUnrecordedNoLog : w.scanUnrecorded)
   return w.prefix + (log ? w.noScanNoLog : w.noScan)
+}
+
+/**
+ * The page's line for the causes #416 ticket 8 added, when no warning was found: which of them could not be checked.
+ * Knock is never "none" (owner, 2026-11-29): the app writes a knock table only when it caught an event, and its knock
+ * reading is not yet confirmed on a car (#337).
+ */
+export function alsoNotCheckedLine(d: Pick<DriveRecord, 'hasWarnings' | 'warnings'>): string | null {
+  if (d.hasWarnings || !d.warnings) return null
+  const parts = [
+    d.warnings.criticalTemperatures === 'not-checked' ? "critical temperatures (this import has no thermal record with each sensor's peak)" : null,
+    d.warnings.knockEvents === 'not-checked' ? "knock (the app's knock reading is not yet confirmed on a car)" : null,
+  ].filter(Boolean)
+  return parts.length ? `Also not checked: ${parts.join(' and ')}.` : null
 }

@@ -29,6 +29,8 @@ export const ROLE_COLOR: Record<SeriesRole, string> = {
   boostTip: '#FF4D00',
   boostCan: '#FFCC00',
   boostLegacy: '#E040FB',
+  boostTarget: '#AA00FF',
+  wgdc: '#00E5FF',
 }
 
 /** A palette colour from the page's CSS custom properties (the canvas needs a value, not a var()). */

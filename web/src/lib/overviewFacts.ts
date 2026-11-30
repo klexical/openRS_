@@ -7,7 +7,7 @@ import { KPA_TO_PSI } from './format'
 /** One line for the drive's barometric pressure: the median of its readings (kPa absolute), in [unit], absolute. */
 export function baroLine(points: readonly { baroKpa?: number | null }[], unit: BoostUnit): string {
   if (!points.some((p) => 'baroKpa' in p)) {
-    return 'Barometric pressure: not read for this drive (imported before Sapphire read it; import it again to see it).'
+    return 'Barometric pressure: not read for this drive (imported before Sapphire read it; to see it, delete the drive and import its export again).'
   }
   const readings = points.map((p) => p.baroKpa).filter((v): v is number => v != null && Number.isFinite(v)).sort((a, b) => a - b)
   if (readings.length === 0) return 'Barometric pressure: no reading in this drive.'

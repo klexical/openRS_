@@ -91,7 +91,7 @@ function memoryStorage(): Storage {
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
   // a browser that has seen "What's new" (ticket 09): this file's tests seed earlier drives, which would open it
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
 })
 afterEach(() => {
@@ -146,10 +146,10 @@ describe('#384 ticket 04: markers, each with a word', () => {
 })
 
 describe('#384 ticket 04: quick filters', () => {
-  it('"With warnings" is labelled "fault codes and gaps" until all four causes are checked, and shows only drives with warnings', async () => {
+  it('"With warnings" names the four causes it counts (#416 ticket 8), and shows only drives with warnings', async () => {
     const { root } = await openList()
     const button = within(root).getByRole('button', { name: /With warnings/ })
-    expect(button.textContent).toMatch(/fault codes and gaps/)
+    expect(button.textContent).toBe('With warnings: fault codes, gaps, critical temperatures, knock')
     expect(button).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(button)
     expect(button).toHaveAttribute('aria-pressed', 'true')
@@ -256,9 +256,11 @@ describe("#384 ticket 04: a drive's own page names a warning cause it could not 
     main = await page({ id: 'x', name: 'Older record, no diagnostics', start: new Date(2096, 1, 1), unrecorded: true })
     expect(main.textContent).toContain('Warnings not checked: this import has no fault-code scan or session log.')   // nothing at all: no scan either way
   })
-  it('both causes checked, none found: no line; a warning found: no "not checked" line', async () => {
+  it('both causes checked, none found: no line for them; a warning found: no "not checked" line', async () => {
     let main = await page({ id: 'c', name: 'All clear', start: new Date(2096, 1, 1), scan: 'COMPLETE', codes: [], events: LOG })
-    expect(main.textContent).not.toMatch(/not checked/i)
+    expect(main.textContent).not.toMatch(/Warnings not checked/i)
+    // #416 ticket 8: this invented drive has no thermal record or knock table, so the page names those two
+    expect(main.textContent).toContain('Also not checked: critical temperatures')
     cleanup()
     main = await page({ id: 'w', name: 'Code found, no log', start: new Date(2096, 1, 1), scan: 'PARTIAL', codes: [{ code: 'P0123', status: 'PENDING' }] })
     expect(main.textContent).not.toMatch(/not checked/i)

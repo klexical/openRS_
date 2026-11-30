@@ -40,11 +40,12 @@ function manifestWith(types: (name: string, type: string) => string): string {
 const corrected = (name: string, type: string) =>
   name.endsWith('_profile.json') ? 'drive_profile' : name.endsWith('_summary.txt') ? 'drive_summary' : type
 
-/** The same drive exported on its own: drive_<ts>.csv + drive_profile_<ts>.json (+ summary). */
+/** The same drive exported on its own: drive_<ts>.csv + drive_profile_<ts>.json (+ summary, + its knock table). */
 async function singleImport(prefix: string, profile = entries[`${prefix}_profile.json`]): Promise<Session> {
   const ts = prefix.replace(/^drive_\d+_/, '')
   const files: [string, string][] = [[`drive_${ts}.csv`, entries[`${prefix}.csv`]], [`drive_summary_${ts}.txt`, entries[`${prefix}_summary.txt`]]]
   if (profile) files.push([`drive_profile_${ts}.json`, profile])
+  if (entries[`${prefix}_knock.csv`]) files.push([`drive_knock_${ts}.csv`, entries[`${prefix}_knock.csv`]])   // #416 ticket 8
   return importZip(await zipOf(files, `openrs_export_${ts}.zip`))
 }
 

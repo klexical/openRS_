@@ -332,6 +332,13 @@
 .look-a .a-baro { color: var(--a-mid); margin: 10px 0 0; font-size: 0.9em; }
 .look-a .a-runs { margin: 0; padding-left: 1.2em; }
 .look-a .a-runs li { margin: 2px 0; }
+/* Engine's boost sweep (#416 ticket 7): a plain table that scrolls sideways on a phone rather than the page */
+.look-a .a-sweep-wrap { overflow-x: auto; }
+.look-a .a-sweep { border-collapse: collapse; width: 100%; min-width: 480px; font-size: 0.9em; }
+.look-a .a-sweep caption { text-align: left; color: var(--a-mid); padding-bottom: 6px; }
+.look-a .a-sweep th, .look-a .a-sweep td { border-bottom: 1px solid var(--a-brd2); padding: 6px 8px; text-align: left; vertical-align: top; }
+.look-a .a-sweep thead th { color: var(--a-mid); font-weight: 600; }
+.look-a .a-sweep small { display: block; color: var(--a-mid); }
 .look-a .a-about { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: space-between; margin-top: 10px; font-size: 0.85em; color: var(--a-mid); }
 .look-a .a-about p { margin: 0; display: flex; gap: 12px; flex-wrap: wrap; }
 .look-a .a-about .a-warn { color: var(--a-warn-text); flex-basis: 100%; }

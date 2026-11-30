@@ -2,7 +2,7 @@
 // (lib/selection.ts) and writes them: a wheel or a pinch zooms about the moment under it, a drag pans, hovering or
 // touching moves the cursor. Every chart carries a short text summary, and a missing value is a gap (lib/chartSpec.ts).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { chartSummary, clock, nearestIndex, type ChartSpec } from '../../lib/chartSpec'
+import { chartSummary, clock, nearestIndex, readingAt, type ChartSpec } from '../../lib/chartSpec'
 import { commitRangeToAddress, setCursor, setRange } from '../../lib/selection'
 import { panBy, zoomAt } from '../../lib/rangeGestures'
 import { cssColor, loadEngine, ROLE_COLOR, type AlignedData, type UPlot } from './engine'
@@ -10,7 +10,8 @@ import { useSelection } from './useSelection'
 
 const HEIGHT = 150
 
-export function DriveChart({ spec, spanMs }: { spec: ChartSpec; spanMs: number | null }) {
+/** [none]: why the chart has no line, when it is not simply that the drive has no reading (#416 ticket 7). */
+export function DriveChart({ spec, spanMs, none }: { spec: ChartSpec; spanMs: number | null; none?: string }) {
   const { range, cursor } = useSelection()
   const holder = useRef<HTMLDivElement>(null)
   const plot = useRef<UPlot | null>(null)
@@ -38,7 +39,8 @@ export function DriveChart({ spec, spanMs }: { spec: ChartSpec; spanMs: number |
           { stroke: axis, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid }, values: (_u, vals) => vals.map((v) => clock(v)) },
           { stroke: axis, grid: { stroke: grid, width: 1 }, ticks: { stroke: grid }, size: 48 },
         ],
-        series: [{}, ...spec.series.map((s) => ({ label: s.label, stroke: ROLE_COLOR[s.role], width: 1.5, spanGaps: false }))],
+        series: [{}, ...spec.series.map((s) => ({ label: s.label, stroke: ROLE_COLOR[s.role], width: 1.5, spanGaps: false,
+          ...(s.spanGapsMs !== undefined ? { gaps: spanShortGaps(UPlot.pxRatio, s.spanGapsMs) } : {}) }))],
       }, [spec.xs, ...spec.series.map((s) => s.values)] as AlignedData, el)
       plot.current = u
       setDrawn(true)
@@ -65,7 +67,7 @@ export function DriveChart({ spec, spanMs }: { spec: ChartSpec; spanMs: number |
       <figcaption id={titleId} className="a-chart-title">{spec.title} ({spec.unit})</figcaption>
       {empty ? (
         // the card stays in place and says why (#389 story 27)
-        <p className="a-chart-none">No reading in this drive.</p>
+        <p className="a-chart-none">{none ?? 'No reading in this drive.'}</p>
       ) : (
         <>
           <div ref={holder} className="a-chart-plot" style={{ height: HEIGHT }} aria-hidden="true" />
@@ -77,6 +79,17 @@ export function DriveChart({ spec, spanMs }: { spec: ChartSpec; spanMs: number |
   )
 }
 
+/**
+ * A polled series' gap refiner (lib/chartSpec.ts, spanGapsMs): uPlot hands each run of no reading as canvas pixels from
+ * the reading before it to the reading after it; a run that spans no more than [ms] of drive time is drawn across.
+ */
+function spanShortGaps(pxRatio: number, ms: number) {
+  return (u: UPlot, _s: number, _i0: number, _i1: number, gaps: [number, number][]) => gaps.filter(([from, to]) => {
+    const at = (px: number) => u.posToVal((px - u.bbox.left) / pxRatio, 'x')
+    return at(to) - at(from) > ms
+  })
+}
+
 /** The values at the cursor, by name and unit: a meaning is never carried by colour alone. */
 function Readout({ spec, cursor }: { spec: ChartSpec; cursor: number | null }) {
   if (cursor === null) return <p className="a-chart-readout" aria-hidden="true">&nbsp;</p>
@@ -85,7 +98,7 @@ function Readout({ spec, cursor }: { spec: ChartSpec; cursor: number | null }) {
     <p className="a-chart-readout" aria-hidden="true">
       <span>{clock(spec.xs[i])}</span>
       {spec.series.map((s) => {
-        const v = s.values[i]
+        const v = readingAt(s, spec.xs, i)
         return <span key={s.key}><i style={{ background: ROLE_COLOR[s.role] }} /> {s.label} {v === null ? '—' : v.toFixed(spec.decimals)}</span>
       })}
     </p>

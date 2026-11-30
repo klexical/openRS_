@@ -67,7 +67,7 @@ async function shows(name: string) {
 
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')     // no dialog over the page
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')     // no dialog over the page
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/') })
@@ -117,7 +117,7 @@ describe('#416 ticket 1: the page shows the drive its address names, read from t
     await boot('#/drive/a')
     await shows('Invented loop')
     const views = screen.getByRole('navigation', { name: 'Views of this drive' })
-    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'More charts', 'Diagnostics'])
+    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'More charts', 'Diagnostics'])
     fireEvent.click(within(views).getByRole('button', { name: 'More charts' }))
     // the view is in the address (ticket 2): the switch lands with the hash change
     await waitFor(() => expect(within(views).getByRole('button', { name: 'More charts' })).toHaveAttribute('aria-pressed', 'true'))
@@ -177,7 +177,7 @@ describe('#416 ticket 2: one selection, held in the address', () => {
 
   it('an unknown view or a garbled range: the first view on the whole drive, no message, the address put right in place', async () => {
     await seed([drive('a', 'Invented loop')])
-    await boot('#/drive/a/engine?range=soon')
+    await boot('#/drive/a/heat?range=soon')
     const steps = window.history.length
     await shows('Invented loop')                                                           // Overview: the first view
     await waitFor(() => expect(window.location.hash).toBe('#/drive/a'))

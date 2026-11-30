@@ -2,7 +2,8 @@
 // for what jsdom cannot show: it has no canvas, so the charts are drawn and timed here. A production build in a
 // disposable Chromium profile; an invented one-hour drive (invented-drive.mjs) imported through the list's Import button;
 // every .png and web-font request aborted (no tiles or fonts needed).
-// Checks: the first visit stays under 300 kB and does not load the engine; Overview draws the strip and its charts; a drag
+// Checks: the first visit stays under 300 kB and does not load the engine; Overview draws the strip and its charts; Engine
+// draws its two charts and sweep table (screenshot <profile>-engine.png); a drag
 // across the strip sets the range in the address and every chart; the keyboard zooms and Escape returns to the whole
 // drive; dragging the range keeps 30 animation frames a second in mobile emulation with the CPU slowed 4× (labelled
 // emulation). The figure counts the browser's animation frames while one pointer move is sent each frame and the page
@@ -80,6 +81,15 @@ check(Math.abs((zoomed[1] - zoomed[0]) - (to - from) / 2) < 2000, 'plus halves t
 await page.keyboard.press('Escape')
 await page.waitForFunction(() => !/range=/.test(location.hash))
 check(true, 'Escape returns to the whole drive')
+
+// Engine (#416 ticket 7): actual against target and wastegate duty, the sweep table; the polled lines are drawn across
+// their one-point gaps (a screenshot is kept beside the profile for a look)
+await page.evaluate(() => { location.hash = `${location.hash.split('?')[0]}/engine` })
+await page.waitForFunction(() => document.querySelectorAll('.a-engine .a-chart-plot canvas').length >= 2, null, { timeout: 30000 })
+check(await page.locator('.a-engine .a-chart').count() === 2, 'Engine draws boost against target and wastegate duty')
+check(await page.locator('.a-sweep tbody tr').count() >= 3, 'Engine shows the boost sweep, a row per gear')
+await page.waitForTimeout(500)
+await page.locator('.a-engine').screenshot({ path: profile + '-engine.png' })
 await context.close()
 
 // ── the decisive figure: a drag of the range on a phone, CPU slowed 4× (emulation) ──

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { TripPoint } from '../types/session'
-import { chartSummary, overviewCharts, type ChartUnits } from './chartSpec'
+import { chartSummary, overviewCharts, readingAt, type ChartSpec, type ChartUnits } from './chartSpec'
 
 // #416 ticket 5: a view describes a chart as data, and one adapter draws it. These tests hold the description at the
 // module's public functions: units converted once, an empty value a gap (never 0), a genuine 0 kept, and the short text
@@ -83,5 +83,25 @@ describe('#416 ticket 5: each chart has a short text summary', () => {
     ], metric)
     expect(chartSummary(boost, null))
       .toBe('Boost (PSI), whole drive: TIP lowest 6, highest 6, 1 sample with no reading; BOOST 0x0F8 lowest 4, highest 4, 1 sample with no reading.')
+  })
+})
+
+// #667 review: a polled line is drawn across a run of no reading up to spanGapsMs, so the readout and the summary
+// follow what is drawn: inside such a run the readout shows the nearer reading, and the summary does not count it.
+describe('#416 ticket 7: readout and summary follow a spanned polled line', () => {
+  const spec: ChartSpec = {
+    id: 'p', title: 'Polled', unit: '%', xs: [0, 1000, 2000, 3000, 10000, 11000], decimals: 0,
+    series: [{ key: 'w', label: 'WGDC', role: 'wgdc', spanGapsMs: 5000, values: [10, null, null, 40, null, 60] }],
+  }
+  it('inside a short run the readout shows the nearer reading; the earlier one on a tie', () => {
+    expect(readingAt(spec.series[0], spec.xs, 1)).toBe(10)
+    expect(readingAt(spec.series[0], spec.xs, 2)).toBe(40)
+  })
+  it('a run longer than spanGapsMs stays a gap; a series without spanGapsMs is unchanged', () => {
+    expect(readingAt(spec.series[0], spec.xs, 4)).toBeNull()
+    expect(readingAt({ ...spec.series[0], spanGapsMs: undefined }, spec.xs, 1)).toBeNull()
+  })
+  it('the summary counts only the samples in runs the line breaks at', () => {
+    expect(chartSummary(spec, null)).toBe('Polled (%), whole drive: lowest 10, highest 60. 1 sample with no reading.')
   })
 })

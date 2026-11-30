@@ -26,10 +26,10 @@ describe('#416 ticket 2: the address holds the view and the range', () => {
   })
 
   it('an unknown view or a garbled range: the first view, the whole drive (the page rewrites the address)', () => {
-    expect(parseAddress('#/drive/a/engine')).toEqual({ place: 'drive', id: 'a', view: 'overview', range: null })
+    expect(parseAddress('#/drive/a/heat')).toEqual({ place: 'drive', id: 'a', view: 'overview', range: null })
     expect(parseAddress('#/drive/a/charts?range=soon')).toEqual({ place: 'drive', id: 'a', view: 'charts', range: null })
     expect(parseAddress('#/drive/a/charts?zoom=1')).toEqual({ place: 'drive', id: 'a', view: 'charts', range: null })
-    expect(hrefOf(parseAddress('#/drive/a/engine?range=x'))).toBe('#/drive/a')
+    expect(hrefOf(parseAddress('#/drive/a/heat?range=x'))).toBe('#/drive/a')
   })
 
   it('the list and Settings are as before', () => {
@@ -41,9 +41,10 @@ describe('#416 ticket 2: the address holds the view and the range', () => {
 })
 
 describe('#416 ticket 6: the views after Overview arrives (owner, 2026-11-29: the rest stays in "More charts")', () => {
-  it('a drive offers Overview, More charts and Diagnostics; Overview is the first', async () => {
+  it('a drive offers Overview, Engine (#416 ticket 7), More charts and Diagnostics; Overview is the first', async () => {
     const { DRIVE_VIEWS } = await import('./address')
-    expect([...DRIVE_VIEWS]).toEqual(['overview', 'charts', 'diagnostics'])
+    expect([...DRIVE_VIEWS]).toEqual(['overview', 'engine', 'charts', 'diagnostics'])
+    expect(parseAddress('#/drive/a/engine?range=0-1000')).toEqual({ place: 'drive', id: 'a', view: 'engine', range: { from: 0, to: 1000 } })
   })
 
   it("an address saved with an old view still opens what took its place: Dashboard is Overview, Trip is More charts", () => {

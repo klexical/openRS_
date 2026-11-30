@@ -1,5 +1,7 @@
 // An invented drive for scripts/chart-check (#416 ticket 5): [minutes] of 1 Hz points in the app's drive CSV layout,
 // made from the committed rc6 fixture's header and first row, written as a ZIP holding that one CSV. No real data.
+// TIP actual, its target and WGDC are polled on their own cadence, as in a real export (#416 ticket 7): about half the
+// points carry each, written 0.00 (kPa) or -1 (WGDC) where the app had no fresh decode.
 import { readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 const JSZip = createRequire(import.meta.url)('jszip')
@@ -21,6 +23,11 @@ export async function inventedDriveZip(out, minutes = 60) {
     r[at('speed_kph')] = v.toFixed(2)
     r[at('rpm')] = String(Math.round(900 + v * 28 + rnd() * 300))
     r[at('boost_psi')] = (v > 60 ? rnd() * 22 : rnd() * 3).toFixed(3)
+    const target = v > 60 ? 140 + v * 0.6 : 98, actual = target - 6 + rnd() * 10
+    r[at('gear')] = String(Math.min(6, 1 + Math.floor(v / 32)))
+    r[at('boost_target_kpa')] = rnd() < 0.5 ? target.toFixed(2) : '0.00'
+    r[at('tip_actual_kpa')] = rnd() < 0.5 ? actual.toFixed(2) : '0.00'
+    r[at('wgdc_pct')] = rnd() < 0.55 ? (v > 60 ? 30 + v * 0.3 : 5).toFixed(1) : '-1.0'
     rows.push(r.join(','))
   }
   const zip = new JSZip()
