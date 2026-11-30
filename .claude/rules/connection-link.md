@@ -140,8 +140,9 @@ paths:
     `Upgrade failed: HTTP <code>` only; `AdapterProbe` reads that prefix (`FirmwareErrorTextTest`, #604)
 - **The adapter sends nothing to the car at start-up (#628, #643, owner decisions)** — `frs_boot_apply_task` restores
   no drive mode or ESC, presses no start-stop button and sends no ABS UDS probe (`absReachable` is gone); the
-  firmware saves neither mode (it erases the `rs_bootmode` / `rs_esc` keys older firmware left) and a press happens only
-  on a request from the app. The start-stop kill setting stays, but
-  its start-up press waits for a readable start-stop state: a blind press toggles, so it could turn start-stop back on.
+  firmware saves neither mode (it erases the `rs_bootmode` / `rs_esc` keys older firmware left) and a drive-mode or ESC
+  press happens only on a request from the app. The start-stop kill setting stays, but nothing presses start-stop, at
+  start-up or on a `killASS` request, until a start-stop state signal is found (#642, owner decision): a blind press
+  toggles, so it could turn start-stop back on (`test_ass_kill.c`).
   Any new start-up action that sends a frame to the car is the owner's decision first. Host test: `test_boot_apply.c`
   in `firmware/tests/run.sh`; the car check is #628's
