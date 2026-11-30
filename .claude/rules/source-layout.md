@@ -254,7 +254,9 @@ ui/
                             & AWD, collapsible DETAIL (compact). Offline → "AWAITING CAN"
   Instrument.kt           — Design-pass building blocks: Level (NORMAL/COLD/WARN/CRIT/STALE/NONE), tempLevel(),
                             instrumentSurface() (white + hairline on DAY, no shadow), InstrumentLabel/InstrumentMeta
-                            (10 sp), InstrumentHero, StatusCell, AlertChip, ThresholdBar (caution + redline zones) +
+                            (10 sp), InstrumentHero (caption + unit one line, 4 dp apart, #508), FitLabel / shrinkToFit (one-line
+                            label drawn smaller just enough to fit, never wrapped or cut; DRIVE, the tab bar, #293),
+                            StatusCell, AlertChip, ThresholdBar (caution + redline zones) +
                             ThresholdLegend, MiniReadout, Telltale, ReadoutGrid/Readout (grouped readings panel, dense +
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
