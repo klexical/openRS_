@@ -9,6 +9,8 @@
 
 static int failures = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } else printf("ok   %s\n", msg); } while (0)
+/** The adapter's link passwords were changed from the factory defaults (#640): car commands are accepted. */
+static bool links_changed(void) { return false; }
 
 // ── Fake clock + scheduled 0x1C0 frames ─────────────────────────────────────
 static uint32_t now_ms;
@@ -40,7 +42,7 @@ static int tx(uint32_t id, const uint8_t *d, uint8_t n, uint32_t t) { (void)id; 
 /** Fresh session in ESC On with a 0x260 template; runs one ESC request to [target] with [frames] scheduled. */
 static void run_request(uint8_t target, const sched_t *frames, int n) {
     static int inited = 0;
-    if (!inited) { frs_init(); frs_set_can_tx_fn(tx); inited = 1; }
+    if (!inited) { frs_init(); frs_set_can_tx_fn(tx); frs_set_link_defaults_fn(links_changed); inited = 1; }
     now_ms = 0; n_sched = next_sched = 0; tx_frames = 0; pending_fn = NULL;
     uint8_t body[8] = {0}; frs_parse_can_frame(FRS_CAN_ID_BODY_CTRL, body, 8);   // 0x260 template (no button bits)
     deliver_1c0(0);                                                          // car reports ESC On before the request
