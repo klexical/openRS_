@@ -100,7 +100,7 @@ class ServiceDestroyForegroundTest {
         db = Room.inMemoryDatabaseBuilder(app, DriveDatabase::class.java).allowMainThreadQueries().build()
         db.openHelper.writableDatabase      // open before any recorder (see ObserverNoteEvidenceTest)
         gated = GatedDao(db.driveDao())
-        rec = DriveRecorder(app, appVs, WeatherRepository(""), db, gated.dao, { _, _ -> null }, gps, { })
+        rec = DriveRecorder(app, appVs, WeatherRepository(""), db, gated.dao, { _, _ -> null }, gps, { }, pointsPerFlush = 30)  // batch path: 12 points stay buffered until the link-end flush (#512)
         CanDataService.recorderProvider = { rec }                      // #316 seam 5
     }
 
@@ -131,7 +131,7 @@ class ServiceDestroyForegroundTest {
     }
 
     private fun recordPoints(n: Int) {
-        appVs.value = VehicleState(isConnected = true, speedKph = 50.0)
+        OpenRSDashApp.instance.liveTelemetry.showForTest(VehicleState(isConnected = true, speedKph = 50.0))
         rec.startDrive()
         check(waitUntil { rec.driveState.value.let { it.isRecording && it.driveId > 0 } && gps.opened.get() > 0 })
         for (i in 0 until n) {
