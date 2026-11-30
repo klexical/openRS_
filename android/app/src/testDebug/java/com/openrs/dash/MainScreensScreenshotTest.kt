@@ -81,7 +81,9 @@ import java.util.TimeZone
  * Screenshot tests of the main screens at 360 dp (the smallest phone width the layout is checked at), at the phone's font
  * size 1.0, 1.3 and 2.0: DRIVE, PERF, THERMAL, TRIP (and its delete confirmation), GARAGE, Settings (its first page and
  * UNITS) and What's New, each under
- * the app's header and bottom tab bar as MainActivity lays them out. Each image is the screen as it opens (no scrolling).
+ * the app's header and bottom tab bar as MainActivity lays them out. The first image is the screen as it opens, then one
+ * per further screenful down to the end of what scrolls (`_p2`, `_p3` …). Every screenful's text is also checked by
+ * [TextFitAudit] (no word broken, no letter cut, nothing off the screen or run together); its faults fail the test.
  *
  * Every image is built from demo data only: [DemoSimulator] frames (a pure function of scenario and time) with the demo
  * VIN removed; no recorded drive, VIN, position or device name, and the drive database is empty. The goldens live in
@@ -194,9 +196,9 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
             settle()
             before()
             settle()
-            // The screen as it opens, then (font 1.0 and 1.3) one image per further screenful down to the end of what scrolls.
-            // Font 2.0 keeps the first screenful only: the repository holds every image, and each layout change rewrites them
+            // The screen as it opens, then one image per further screenful down to the end of what scrolls, at every font
             var page = 1
+            val faults = mutableListOf<String>()
             while (true) {
                 val file = if (page == 1) "${name}_$font" else "${name}_p${page}_$font"
                 val shot = screen(file)
@@ -206,9 +208,12 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
                     masks().forEach { region -> RegionIterator(region).let { while (it.next(r)) drawRect(r, paint) } }
                 }
                 shot.captureRoboImage("src/testDebug/screenshots/$file.png", options)
-                if (!paged || fontScale > 1.3f || !scrollOnePage()) break
+                faults += TextFitAudit.audit(windows()).map { "$file: $it" }
+                if (!paged || !scrollOnePage()) break
                 check(++page <= MAX_PAGES) { "$name at font $fontScale scrolls past $MAX_PAGES screenfuls" }
             }
+            // After every image is written, so a recording run still saves them all
+            TextFitAudit.assertNone(name, fontScale, faults.distinct())
         } finally {
             controller.pause().stop().destroy()
             idle(8)
