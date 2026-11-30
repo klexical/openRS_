@@ -1,0 +1,170 @@
+package com.openrs.dash
+
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import com.openrs.dash.can.FirmwareCommandSender
+import com.openrs.dash.data.DriveMode
+import com.openrs.dash.data.EscStatus
+import com.openrs.dash.data.VehicleState
+import com.openrs.dash.ui.ModeStage
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
+import java.time.Duration
+
+/**
+ * The Mode stage's controls on the production composable ([ModeStage]) with a recording command sender (no adapter):
+ * - one tap on a mode sends exactly one drive-mode command; the other modes stay inert while it waits (#252);
+ * - ESC Off is a 1 s hold (owner rule): a tap or a shorter press sends nothing, a 1 s press sends Off; TalkBack's
+ *   double-tap-and-hold sends Off, its double-tap only explains;
+ * - back to safer is one tap: ESC Normal from Off;
+ * - not connected: nothing is tappable, nothing is sent, and the badge says mode and ESC are unknown.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w360dp-h720dp-xxhdpi", application = OpenRSDashApp::class)
+class ModeStageControlTest {
+
+    private class Recorder : FirmwareCommandSender {
+        val drive = mutableListOf<Int>()
+        val esc = mutableListOf<Int>()
+        override suspend fun setDriveMode(mode: Int): Result<Unit> { drive += mode; return Result.success(Unit) }
+        override suspend fun setEscMode(mode: Int): Result<Unit> { esc += mode; return Result.success(Unit) }
+    }
+
+    private val activities = mutableListOf<org.robolectric.android.controller.ActivityController<ComponentActivity>>()
+
+    @After fun tearDown() {
+        activities.forEach { it.pause().stop().destroy() }
+        activities.clear()
+        OpenRSDashApp.instance.liveTelemetry.showForTest(VehicleState())
+        repeat(8) { idle(16) }
+    }
+
+    private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    private fun idleFrames(totalMs: Long) = repeat((totalMs / 16).toInt()) { idle(16) }
+
+    private fun open(vs: VehicleState, sender: FirmwareCommandSender): ComponentActivity {
+        OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val c = Robolectric.buildActivity(ComponentActivity::class.java).setup().also { activities += it }
+        c.get().setContent {
+            val snack = remember { SnackbarHostState() }
+            Box(Modifier.fillMaxSize()) {
+                ModeStage(vs = vs, canControl = vs.isConnected, firmwareApi = sender, snackbarHostState = snack)
+            }
+        }
+        idleFrames(400)
+        return c.get()
+    }
+
+    private fun root(a: ComponentActivity): SemanticsNode {
+        val compose = a.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        return (compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode
+    }
+
+    private fun node(a: ComponentActivity, tag: String): SemanticsNode {
+        fun find(n: SemanticsNode): SemanticsNode? =
+            if (n.config.getOrNull(SemanticsProperties.TestTag) == tag) n else n.children.firstNotNullOfOrNull { find(it) }
+        return assertNotNull("no node $tag", find(root(a))).let { find(root(a))!! }
+    }
+
+    private fun disabled(a: ComponentActivity, tag: String) = node(a, tag).config.contains(SemanticsProperties.Disabled)
+
+    /** A real finger: down at the node's centre, held [holdMs], then up. */
+    private fun press(a: ComponentActivity, tag: String, holdMs: Long) {
+        val b = node(a, tag).boundsInWindow
+        val x = b.center.x; val y = b.center.y
+        val root = a.window.decorView
+        val t = SystemClock.uptimeMillis()
+        root.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0))
+        idleFrames(holdMs)
+        val t2 = SystemClock.uptimeMillis()
+        root.dispatchTouchEvent(MotionEvent.obtain(t, t2, MotionEvent.ACTION_UP, x, y, 0))
+        idleFrames(200)
+    }
+
+    private fun car(mode: DriveMode, esc: EscStatus) = VehicleState(isConnected = true, driveMode = mode, escStatus = esc)
+
+    @Test fun `one tap on a mode sends one command, and the other modes wait`() {
+        val r = Recorder()
+        val a = open(car(DriveMode.SPORT, EscStatus.ON), r)
+        assertTrue("the current mode is not a button to press", disabled(a, "modeButton_SPORT"))
+        press(a, "modeButton_TRACK", 60)
+        assertEquals(listOf(DriveMode.TRACK.toFirmwareInt()), r.drive)
+        assertTrue("while the car confirms, another mode can't be sent", disabled(a, "modeButton_DRIFT"))
+        press(a, "modeButton_DRIFT", 60)
+        assertEquals(1, r.drive.size)
+    }
+
+    @Test fun `ESC Off - a tap or a short press sends nothing, a 1 s hold sends Off`() {
+        val r = Recorder()
+        val a = open(car(DriveMode.TRACK, EscStatus.PARTIAL), r)
+        press(a, "escButton_OFF", 60)
+        press(a, "escButton_OFF", 600)
+        assertEquals("nothing before 1 s", emptyList<Int>(), r.esc)
+        press(a, "escButton_OFF", 1_200)
+        assertEquals(listOf(EscStatus.OFF.firmwareMode), r.esc)
+    }
+
+    @Test fun `ESC Off with TalkBack - double-tap explains, double-tap and hold sends Off`() {
+        val r = Recorder()
+        val a = open(car(DriveMode.SPORT, EscStatus.ON), r)
+        node(a, "escButton_OFF").config[SemanticsActions.OnClick].action!!.invoke()
+        idleFrames(100)
+        assertEquals(emptyList<Int>(), r.esc)
+        node(a, "escButton_OFF").config[SemanticsActions.OnLongClick].action!!.invoke()
+        idleFrames(100)
+        assertEquals(listOf(EscStatus.OFF.firmwareMode), r.esc)
+    }
+
+    @Test fun `back to safer is one tap - ESC Normal from Off`() {
+        val r = Recorder()
+        val a = open(car(DriveMode.TRACK, EscStatus.OFF), r)
+        press(a, "escButton_ON", 60)
+        assertEquals(listOf(EscStatus.ON.firmwareMode), r.esc)
+    }
+
+    @Test fun `ESC unknown - no ESC button sends`() {
+        val r = Recorder()
+        val a = open(car(DriveMode.NORMAL, EscStatus.UNKNOWN), r)
+        for (tag in listOf("escButton_ON", "escButton_PARTIAL", "escButton_OFF")) assertTrue(tag, disabled(a, tag))
+        press(a, "escButton_OFF", 1_200)
+        press(a, "escButton_PARTIAL", 60)
+        assertEquals(emptyList<Int>(), r.esc)
+    }
+
+    @Test fun `not connected - nothing sends and the badge claims nothing`() {
+        val r = Recorder()
+        val a = open(VehicleState(isConnected = false, driveMode = DriveMode.TRACK, escStatus = EscStatus.OFF), r)
+        for (m in listOf("NORMAL", "SPORT", "TRACK", "DRIFT")) assertTrue(m, disabled(a, "modeButton_$m"))
+        press(a, "modeButton_NORMAL", 60)
+        press(a, "escButton_ON", 60)
+        assertEquals(emptyList<Int>(), r.drive)
+        assertEquals(emptyList<Int>(), r.esc)
+        assertEquals(listOf("Not connected. Mode and ESC unknown"),
+            node(a, "modeStageBadge").config.getOrNull(SemanticsProperties.ContentDescription))
+    }
+}
