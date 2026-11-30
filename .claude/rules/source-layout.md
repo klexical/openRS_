@@ -89,11 +89,11 @@ can/
   DriveCommand.kt         — Shared drive mode command flow: executeDriveModeChange() suspend function
                             Accepts FirmwareCommandSender → 2s settle → 15s CAN poll → offer (no further
                             command without the driver's tap, #252 S5)
-                            Returns DriveCommandResult sealed class; used by MorePage + ModeStage
+                            Returns DriveCommandResult sealed class; used by ModeStage
   DriveModeRequests.kt    — When the app last sent a drive-mode request; a reported change outside its 20 s window is
                             logged "not requested by the app" (DM_CHANGE, from LinkSession; #628)
   FirmwareStartupRestore.kt — Firmware older than USB v1.62 / PRO v1.3 restores drive mode + ESC at start-up (#628):
-                            mayRestoreModes(label) + the owner's warning text shown on MORE
+                            mayRestoreModes(label) + the owner's warning text shown on GARAGE (ADAPTER)
 demo/                     — DEBUG BUILDS ONLY (DemoMode.AVAILABLE = BuildConfig.DEBUG)
   DemoSimulator.kt        — Pure, deterministic VehicleState generator per DemoScenario (IDLE / DRIVING / WARNING /
                             CONNECTION_LOSS) — same (scenario, t) → same frame; stamps CAN + OBD freshness tags
@@ -259,10 +259,9 @@ ui/
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
   TripPage.kt (trip/)      — TRIP tab: live Google Map + drive history list; see trip/DriveMap.kt
-  GaragePage.kt            — GARAGE tab: CONTROL/DIAG segmented picker → MorePage + DiagPage
-  DiagPage.kt              — DTC scan/clear, PID browser, DID prober, Request capture (#209), diagnostic export (inside GARAGE)
-  MorePage.kt              — Drive mode selector, ESC band, fw features, module status, custom dash entry
-                            (inside GARAGE); offline branches added for ESC descriptor + MODULE STATUS
+  GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668)
+  DiagPage.kt              — CAR HEALTH + snapshot, DTC scan/clear, slot, DIAGNOSTICS detail, DEVELOPER tools
+  MorePage.kt              — GarageModulesAndAdapter (modules, LC, firmware, adapter); ThemePicker; escChipEnabled
   CustomDashPage.kt        — Custom dashboard overlay: user-configurable gauge rows from DashLayout (instrument cells,
                             limit-only colours, temps on ThresholdBar); hides the bottom nav, takes every touch, Back
                             closes it; title carries the header pill's link state (DEMO · RCN / RCN / OFF)
@@ -349,10 +348,10 @@ ui/
     ShiftLightBar.kt        — Horizontal LED-style shift indicator: green→yellow→red fill, redline flash
     CarDiagram.kt           — TopDownCar: approved top-down RS art (body in ink, tyres tinted per state, TOPDOWN_ASPECT,
                             WHEEL_ANCHORS measured from the tyre layer)
-  PidBrowserSection.kt    — DIAG tab: expandable FORScan catalog per module with coverage bar
+  PidBrowserSection.kt    — GARAGE: expandable FORScan catalog per module with coverage bar
                             Long press copies the DID; the app's own "Copied" message only below API 33 (copyPidDid, #368)
-  RequestCaptureRow.kt    — DIAG's Request capture switch beside the DID prober (#209): the owner's label and text as constants
-  DidProberSection.kt     — DIAG tab: interactive Mode 22 scanner for any ECU+DID (UI only; the scan runs in
+  RequestCaptureRow.kt    — GARAGE's Request capture switch beside the DID prober (#209): the owner's label and text as constants
+  DidProberSection.kt     — GARAGE: interactive Mode 22 scanner for any ECU+DID (UI only; the scan runs in
                             diagnostics/DidProbeScan.kt)
   WhatsNewDialog.kt       — Version changelog dialog; shown on first launch after update
                             Title row: the title (FlowRow, version drops to a second line) takes only the width the

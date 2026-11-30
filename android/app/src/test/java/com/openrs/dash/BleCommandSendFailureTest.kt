@@ -37,7 +37,7 @@ import java.util.UUID
 /**
  * #238 review finding 1 — a failed `AT+FRS` send over BLE. [BleGattCore.writeLine] throws IOException when a write is
  * refused, fails its callback or is never acknowledged (#218: the link is then closed). [BleFirmwareApi] must turn that
- * into a `Result.failure` for both commands — the UI launches (DriveModeDock, MorePage ESC) have no catch, so an
+ * into a `Result.failure` for both commands — the UI launches (the Mode stage) have no catch, so an
  * escaped exception reaches the thread's uncaught handler. Production path: SlcanConnection over the same core
  * BleSlcanTransport uses (fake GATT, JVM, virtual time) → BleFirmwareApi → executeDriveModeChange / EscCommand.execute.
  * Cancellation of the caller must still propagate. No adapter or phone.

@@ -436,7 +436,6 @@ class MainActivity : ComponentActivity() {
                                                     vs = vs,
                                                     p = prefs,
                                                     snackbarHostState = snackbarHostState,
-                                                    firmwareApi = service?.firmwareApi,
                                                     onScanDtcs = service?.let { svc ->
                                                         val fn: suspend (com.openrs.dash.data.DtcProgressCallback?) -> com.openrs.dash.data.DtcScanResult =
                                                             { progress -> svc.scanDtcs(progress) }
@@ -464,7 +463,6 @@ class MainActivity : ComponentActivity() {
                                                     requestCaptureOn = requestCaptureOn,
                                                     onRequestCapture = service?.let { svc -> { on: Boolean -> svc.setRequestCapture(on) } },
                                                     onResetSession = { service?.resetSession() },
-                                                    onOpenStage = { stageOpen = true },
                                                 )
                                             }
                                         }

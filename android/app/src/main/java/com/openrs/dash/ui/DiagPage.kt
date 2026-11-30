@@ -80,6 +80,8 @@ import kotlin.math.roundToInt
     onRequestCapture: ((Boolean) -> Boolean)? = null,
     onResetSession: () -> Unit = {},
     snackbarHostState: androidx.compose.material3.SnackbarHostState? = null,
+    /** GARAGE's car modules and adapter sections, drawn between the DTC scanner and the tools. */
+    afterDtcScanner: @Composable () -> Unit = {},
 ) {
     val ctx    = LocalContext.current
     val scope  = rememberCoroutineScope()
@@ -132,7 +134,7 @@ import kotlin.math.roundToInt
     val inv = remember(vs.framesPerSecond) { DiagnosticLogger.frameInventorySnapshot }
 
     // Collapsible section states (persisted in SharedPreferences)
-    var diagExpanded        by rememberSectionExpanded("DIAG_DIAGNOSTICS")
+    var diagExpanded        by rememberSectionExpanded("GARAGE_DIAG_DETAIL", default = false)
     var dtcExpanded         by rememberSectionExpanded("DIAG_DTC_SCANNER")
     var developerExpanded   by rememberSectionExpanded("DIAG_DEVELOPER", default = false)
     var crashExpanded       by rememberSectionExpanded("DIAG_CRASH_HISTORY", default = false)
@@ -174,205 +176,55 @@ import kotlin.math.roundToInt
         val sessionMs  = remember(vs.framesPerSecond) { DiagnosticLogger.sessionDurationMs }
         val issueCount = inv.values.sumOf { it.validationIssues.size }
 
-        // ── Diagnostics (collapsible, expanded by default) ────────────────
-        SectionLabel("DIAGNOSTICS", collapsible = true, expanded = diagExpanded,
-            onToggle = { diagExpanded = !diagExpanded },
-            modifier = pageEntrance(1, pageEntered))
-        AnimatedVisibility(
-            visible = diagExpanded,
-            enter = expandVertically(spring(stiffness = Spring.StiffnessLow)) + fadeIn(),
-            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()
-        ) {
-            Column {
-                // rc.2 hierarchy: split the former 4×4 equal-weight grid into
-                // three labeled sub-groups. The reader can now skim:
-                //   HEALTH       — is telemetry alive and how much?
-                //   VEHICLE      — what's the car doing right now?
-                //   BATTERY      — the long-tail owner concern
-                // Design pass: each group is one readings panel (was 15 cards). Values read in ink; colour only
-                // marks an existing limit — DTCs found, SoC < 70 / < 50 %, e-brake on, ESC-off button held.
-                // (LIVE, +charge current and SoC ≥ 70 % were green.)
-                Spacer(Modifier.height(4.dp))
-                ReadoutGrid(
-                    rows = listOf(
-                        listOf(
-                            Readout("STATUS", if (vs.isConnected) "LIVE" else "— —"),
-                            Readout("FPS", if (vs.isConnected) "${vs.framesPerSecond.roundToInt()}" else "— —"),  // held rate isn't a live one
-                            Readout("DTCs", if (dtcResults != null) "$dtcCount" else "— —",
-                                color = if (dtcCount > 0) Orange else Color.Unspecified),
-                        ),
-                        listOf(
-                            Readout("SESSION", DiagnosticLogger.formatDuration(sessionMs)),
-                            Readout("FRAMES", "$frameCount"),
-                            Readout("IDs", "${inv.size}"),
-                        ),
-                    ),
-                    level = if (dtcCount > 0) Level.CRIT else Level.NORMAL,
-                    captions = mapOf(0 to "HEALTH")
-                )
-                Spacer(Modifier.height(Tokens.CardGap))
-                if (!vs.isConnected) {
-                    // When disconnected the VEHICLE / BATTERY / BUTTONS rows would be all dashes — one line instead.
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .instrumentSurface()
-                            .padding(vertical = 20.dp, horizontal = 16.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            InstrumentLabel("VEHICLE \u00B7 BATTERY \u00B7 BUTTONS")
-                            Spacer(Modifier.height(6.dp))
-                            MonoLabel("Connect to view live data", 12.sp, Mid, letterSpacing = 0.1.sp)
-                        }
-                    }
-                } else {
-                // Availability-aware placeholders so startup/stale states read cleanly
-                // rather than leaking the raw -1 sentinel as "-1.00V".
-                fun availSub(a: TempAvail) = when (a) {
-                    TempAvail.WARMING     -> "WARMING"
-                    TempAvail.STALE       -> "STALE"
-                    TempAvail.UNAVAILABLE -> "N/A"
-                    TempAvail.AVAILABLE   -> null
-                }
-                fun shown(a: TempAvail) = a == TempAvail.AVAILABLE || a == TempAvail.STALE
-                val battVAvail    = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
-                val battAAvail    = scalarAvailFor(vs.batteryCurrentA > -900, vs.fieldLastUpdateMs["batteryCurrentA"]).whenDisconnected(vs.isConnected)
-                val battSocAvail  = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
-                val prefs by UserPrefsStore.prefs.collectAsState()
-                val battTempAvail = scalarAvailFor(vs.batteryTempC > -90, vs.fieldLastUpdateMs["batteryTempC"]).whenDisconnected(vs.isConnected)
-                val chgTgtAvail   = scalarAvailFor(vs.batteryChargingVoltageDesired >= 0, vs.fieldLastUpdateMs["batteryChargingVoltageDesired"]).whenDisconnected(vs.isConnected)
-                val socColor = when {
-                    battSocAvail != TempAvail.AVAILABLE -> Color.Unspecified
-                    vs.batterySoc < 50 -> Orange
-                    vs.batterySoc < 70 -> Warn
-                    else -> Color.Unspecified
-                }
-                DiagVehiclePanel(vs)
-                Spacer(Modifier.height(Tokens.CardGap))
-                ReadoutGrid(
-                    rows = listOf(
-                        listOf(
-                            // PCM 0x0304 as reported, the charging target (#365)
-                            Readout(ChargeTarget.DIAG_LABEL, if (shown(battVAvail)) "${"%.2f".format(vs.batteryVoltage)} V" else "— —", sub = availSub(battVAvail)),
-                            // Sign = direction (+ charging, − discharging); no colour
-                            Readout("CURRENT", if (shown(battAAvail)) "${"%+.1f".format(vs.batteryCurrentA)} A" else "— —", sub = availSub(battAAvail)),
-                            Readout("SoC", if (shown(battSocAvail)) "${vs.batterySoc.roundToInt()}%" else "— —", color = socColor, sub = availSub(battSocAvail)),
-                        ),
-                        listOf(
-                            Readout("TEMP", if (shown(battTempAvail)) prefs.temp(vs.batteryTempC) else "— —", sub = availSub(battTempAvail)),
-                            Readout("CHARGE TARGET", if (shown(chgTgtAvail)) "${"%.1f".format(vs.batteryChargingVoltageDesired)} V" else "— —", sub = availSub(chgTgtAvail)),
-                            null,
-                        ),
-                    ),
-                    level = if (socColor == Orange) Level.CRIT else if (socColor == Warn) Level.WARN else Level.NORMAL,
-                    captions = mapOf(0 to "BATTERY")
-                )
-                Spacer(Modifier.height(Tokens.CardGap))
-                // ── Live button inputs (0x070, 0x260, 0x305) ─────────────────
-                fun held(b: Boolean?) = when (b) {
-                    true -> "HELD"
-                    false -> "— —"
-                    null -> "UNKNOWN"
-                }
-                ReadoutGrid(
-                    rows = listOf(listOf(
-                        Readout("MODE", held(vs.driveModeButtonPressed), color = if (vs.driveModeButtonPressed) accent else Color.Unspecified),
-                        Readout("SUSP", held(vs.suspensionButtonPressed), color = if (vs.suspensionButtonPressed) accent else Color.Unspecified),
-                        Readout("ASS", held(vs.autoStartStopButtonPressed), color = if (vs.autoStartStopButtonPressed) accent else Color.Unspecified),
-                        Readout("ESC OFF", held(vs.escOffButtonPressed), color = if (vs.escOffButtonPressed == true) Orange else Color.Unspecified),
-                    )),
-                    captions = mapOf(0 to "BUTTONS")
-                )
-                }  // end else (connected)
-
-                if (issueCount > 0) {
-                    Spacer(Modifier.height(6.dp))
-                    MonoLabel("⚠ $issueCount validation issue(s) — capture snapshot to review", 11.sp, Warn)
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    Modifier.fillMaxWidth()
-                        .background(
-                            if (!exporting) Brush.horizontalGradient(listOf(accent.copy(0.1f), accent.copy(0.05f)))
-                            else Brush.horizontalGradient(listOf(Dim.copy(0.1f), Dim.copy(0.05f))),
-                            RoundedCornerShape(10.dp)
-                        )
-                        .border(CardBorder, if (!exporting) accent.copy(0.3f) else Dim.copy(0.3f), RoundedCornerShape(10.dp))
-                        .clickable(enabled = !exporting) {
-                            exporting = true
-                            scope.launch(Dispatchers.IO) {
-                                DiagnosticExporter.share(ctx)
-                                withContext(Dispatchers.Main) { exporting = false }
-                            }
-                        }
-                        .heightIn(min = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    MonoLabel(
-                        if (exporting) "BUILDING..." else "↑  CAPTURE & SHARE SNAPSHOT",
-                        12.sp, if (!exporting) actionInk(accent) else Dim, FontWeight.Bold, letterSpacing = 0.3.sp
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                InstrumentMeta("Exports ZIP (summary + raw log + JSON) via share sheet.",
-                    modifier = Modifier.padding(bottom = 12.dp))
-
-                // ── Reset Session ────────────────────────────────────────────────
-                if (vs.isConnected) {
-                    var confirmReset by remember { mutableStateOf(false) }
-                    Row(
-                        Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        InstrumentLabel("SESSION")
-                        Spacer(Modifier.weight(1f))
-                        if (confirmReset) {
-                            MonoLabel("Reset all data?", 10.sp, Orange)
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                Modifier
-                                    .background(Orange.copy(0.15f), RoundedCornerShape(6.dp))
-                                    .border(CardBorder, Orange.copy(0.4f), RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        onResetSession()
-                                        confirmReset = false
-                                    }
-                                    .heightIn(min = 48.dp)
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                MonoLabel("CONFIRM", 11.sp, Orange, FontWeight.Bold, 0.3.sp)
-                            }
-                            Box(
-                                Modifier
-                                    .background(Surf2, RoundedCornerShape(6.dp))
-                                    .border(CardBorder, Brd, RoundedCornerShape(6.dp))
-                                    .clickable { confirmReset = false }
-                                    .heightIn(min = 48.dp)
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                MonoLabel("CANCEL", 11.sp, Mid, FontWeight.Bold, 0.3.sp)
-                            }
-                        } else {
-                            Box(
-                                Modifier
-                                    .background(Surf2, RoundedCornerShape(6.dp))
-                                    .border(CardBorder, Brd, RoundedCornerShape(6.dp))
-                                    .clickable { confirmReset = true }
-                                    .heightIn(min = 48.dp)
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                MonoLabel("RESET SESSION", 11.sp, Mid, FontWeight.Bold, 0.3.sp)
-                            }
-                        }
-                    }
-                }
-            }
+        // ── Car health (GARAGE opens here): link, fault codes and the PCM's charging figure, then the snapshot ──
+        SectionLabel("CAR HEALTH", modifier = pageEntrance(1, pageEntered))
+        Spacer(Modifier.height(4.dp))
+        run {
+            val chgAvail = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
+            val chgShown = chgAvail == TempAvail.AVAILABLE || chgAvail == TempAvail.STALE
+            ReadoutGrid(
+                rows = listOf(listOf(
+                    Readout("STATUS", if (vs.isConnected) "LIVE" else "— —"),
+                    Readout("DTCs", if (dtcResults != null) "$dtcCount" else "— —",
+                        color = if (dtcCount > 0) Orange else Color.Unspecified),
+                    // PCM 0x0304 as reported, the charging target (#365): the same label as the detail's BATTERY panel
+                    Readout(ChargeTarget.DIAG_LABEL, if (chgShown) "${"%.2f".format(vs.batteryVoltage)} V" else "— —",
+                        sub = if (chgAvail == TempAvail.STALE) "STALE" else null),
+                )),
+                level = if (dtcCount > 0) Level.CRIT else Level.NORMAL,
+            )
         }
+        if (issueCount > 0) {
+            Spacer(Modifier.height(6.dp))
+            MonoLabel("⚠ $issueCount validation issue(s) — capture snapshot to review", 11.sp, Warn)
+        }
+        Spacer(Modifier.height(Tokens.CardGap))
+        Box(
+            Modifier.fillMaxWidth()
+                .background(
+                    if (!exporting) Brush.horizontalGradient(listOf(accent.copy(0.1f), accent.copy(0.05f)))
+                    else Brush.horizontalGradient(listOf(Dim.copy(0.1f), Dim.copy(0.05f))),
+                    RoundedCornerShape(10.dp)
+                )
+                .border(CardBorder, if (!exporting) accent.copy(0.3f) else Dim.copy(0.3f), RoundedCornerShape(10.dp))
+                .clickable(enabled = !exporting) {
+                    exporting = true
+                    scope.launch(Dispatchers.IO) {
+                        DiagnosticExporter.share(ctx)
+                        withContext(Dispatchers.Main) { exporting = false }
+                    }
+                }
+                .heightIn(min = 48.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            MonoLabel(
+                if (exporting) "BUILDING..." else "↑  CAPTURE & SHARE SNAPSHOT",
+                12.sp, if (!exporting) actionInk(accent) else Dim, FontWeight.Bold, letterSpacing = 0.3.sp
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        InstrumentMeta("Exports ZIP (summary + raw log + JSON) via share sheet.",
+            modifier = Modifier.padding(bottom = 4.dp))
 
         Spacer(Modifier.height(Tokens.SectionGap))
 
@@ -902,10 +754,184 @@ import kotlin.math.roundToInt
 
         Spacer(Modifier.height(Tokens.SectionGap))
 
+        afterDtcScanner()
+
+        Spacer(Modifier.height(Tokens.SectionGap))
+
+        // ── Diagnostics detail (tools, collapsed by default) ────────────────
+        SectionLabel("DIAGNOSTICS", collapsible = true, expanded = diagExpanded,
+            onToggle = { diagExpanded = !diagExpanded },
+            modifier = pageEntrance(3, pageEntered))
+        AnimatedVisibility(
+            visible = diagExpanded,
+            enter = expandVertically(spring(stiffness = Spring.StiffnessLow)) + fadeIn(),
+            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()
+        ) {
+            Column {
+                // rc.2 hierarchy: split the former 4×4 equal-weight grid into
+                // three labeled sub-groups. The reader can now skim:
+                //   HEALTH       — is telemetry alive and how much?
+                //   VEHICLE      — what's the car doing right now?
+                //   BATTERY      — the long-tail owner concern
+                // Design pass: each group is one readings panel (was 15 cards). Values read in ink; colour only
+                // marks an existing limit — DTCs found, SoC < 70 / < 50 %, e-brake on, ESC-off button held.
+                // (LIVE, +charge current and SoC ≥ 70 % were green.)
+                Spacer(Modifier.height(4.dp))
+                ReadoutGrid(
+                    rows = listOf(
+                        listOf(
+                            Readout("STATUS", if (vs.isConnected) "LIVE" else "— —"),
+                            Readout("FPS", if (vs.isConnected) "${vs.framesPerSecond.roundToInt()}" else "— —"),  // held rate isn't a live one
+                            Readout("DTCs", if (dtcResults != null) "$dtcCount" else "— —",
+                                color = if (dtcCount > 0) Orange else Color.Unspecified),
+                        ),
+                        listOf(
+                            Readout("SESSION", DiagnosticLogger.formatDuration(sessionMs)),
+                            Readout("FRAMES", "$frameCount"),
+                            Readout("IDs", "${inv.size}"),
+                        ),
+                    ),
+                    level = if (dtcCount > 0) Level.CRIT else Level.NORMAL,
+                    captions = mapOf(0 to "HEALTH")
+                )
+                Spacer(Modifier.height(Tokens.CardGap))
+                if (!vs.isConnected) {
+                    // When disconnected the VEHICLE / BATTERY / BUTTONS rows would be all dashes — one line instead.
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .instrumentSurface()
+                            .padding(vertical = 20.dp, horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            InstrumentLabel("VEHICLE \u00B7 BATTERY \u00B7 BUTTONS")
+                            Spacer(Modifier.height(6.dp))
+                            MonoLabel("Connect to view live data", 12.sp, Mid, letterSpacing = 0.1.sp)
+                        }
+                    }
+                } else {
+                // Availability-aware placeholders so startup/stale states read cleanly
+                // rather than leaking the raw -1 sentinel as "-1.00V".
+                fun availSub(a: TempAvail) = when (a) {
+                    TempAvail.WARMING     -> "WARMING"
+                    TempAvail.STALE       -> "STALE"
+                    TempAvail.UNAVAILABLE -> "N/A"
+                    TempAvail.AVAILABLE   -> null
+                }
+                fun shown(a: TempAvail) = a == TempAvail.AVAILABLE || a == TempAvail.STALE
+                val battVAvail    = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
+                val battAAvail    = scalarAvailFor(vs.batteryCurrentA > -900, vs.fieldLastUpdateMs["batteryCurrentA"]).whenDisconnected(vs.isConnected)
+                val battSocAvail  = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
+                val prefs by UserPrefsStore.prefs.collectAsState()
+                val battTempAvail = scalarAvailFor(vs.batteryTempC > -90, vs.fieldLastUpdateMs["batteryTempC"]).whenDisconnected(vs.isConnected)
+                val chgTgtAvail   = scalarAvailFor(vs.batteryChargingVoltageDesired >= 0, vs.fieldLastUpdateMs["batteryChargingVoltageDesired"]).whenDisconnected(vs.isConnected)
+                val socColor = when {
+                    battSocAvail != TempAvail.AVAILABLE -> Color.Unspecified
+                    vs.batterySoc < 50 -> Orange
+                    vs.batterySoc < 70 -> Warn
+                    else -> Color.Unspecified
+                }
+                DiagVehiclePanel(vs)
+                Spacer(Modifier.height(Tokens.CardGap))
+                ReadoutGrid(
+                    rows = listOf(
+                        listOf(
+                            // PCM 0x0304 as reported, the charging target (#365)
+                            Readout(ChargeTarget.DIAG_LABEL, if (shown(battVAvail)) "${"%.2f".format(vs.batteryVoltage)} V" else "— —", sub = availSub(battVAvail)),
+                            // Sign = direction (+ charging, − discharging); no colour
+                            Readout("CURRENT", if (shown(battAAvail)) "${"%+.1f".format(vs.batteryCurrentA)} A" else "— —", sub = availSub(battAAvail)),
+                            Readout("SoC", if (shown(battSocAvail)) "${vs.batterySoc.roundToInt()}%" else "— —", color = socColor, sub = availSub(battSocAvail)),
+                        ),
+                        listOf(
+                            Readout("TEMP", if (shown(battTempAvail)) prefs.temp(vs.batteryTempC) else "— —", sub = availSub(battTempAvail)),
+                            Readout("CHARGE TARGET", if (shown(chgTgtAvail)) "${"%.1f".format(vs.batteryChargingVoltageDesired)} V" else "— —", sub = availSub(chgTgtAvail)),
+                            null,
+                        ),
+                    ),
+                    level = if (socColor == Orange) Level.CRIT else if (socColor == Warn) Level.WARN else Level.NORMAL,
+                    captions = mapOf(0 to "BATTERY")
+                )
+                Spacer(Modifier.height(Tokens.CardGap))
+                // ── Live button inputs (0x070, 0x260, 0x305) ─────────────────
+                fun held(b: Boolean?) = when (b) {
+                    true -> "HELD"
+                    false -> "— —"
+                    null -> "UNKNOWN"
+                }
+                ReadoutGrid(
+                    rows = listOf(listOf(
+                        Readout("MODE", held(vs.driveModeButtonPressed), color = if (vs.driveModeButtonPressed) accent else Color.Unspecified),
+                        Readout("SUSP", held(vs.suspensionButtonPressed), color = if (vs.suspensionButtonPressed) accent else Color.Unspecified),
+                        Readout("ASS", held(vs.autoStartStopButtonPressed), color = if (vs.autoStartStopButtonPressed) accent else Color.Unspecified),
+                        Readout("ESC OFF", held(vs.escOffButtonPressed), color = if (vs.escOffButtonPressed == true) Orange else Color.Unspecified),
+                    )),
+                    captions = mapOf(0 to "BUTTONS")
+                )
+                }  // end else (connected)
+
+                Spacer(Modifier.height(12.dp))
+                // ── Reset Session ────────────────────────────────────────────────
+                if (vs.isConnected) {
+                    var confirmReset by remember { mutableStateOf(false) }
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        InstrumentLabel("SESSION")
+                        Spacer(Modifier.weight(1f))
+                        if (confirmReset) {
+                            MonoLabel("Reset all data?", 10.sp, Orange)
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                Modifier
+                                    .background(Orange.copy(0.15f), RoundedCornerShape(6.dp))
+                                    .border(CardBorder, Orange.copy(0.4f), RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onResetSession()
+                                        confirmReset = false
+                                    }
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                MonoLabel("CONFIRM", 11.sp, Orange, FontWeight.Bold, 0.3.sp)
+                            }
+                            Box(
+                                Modifier
+                                    .background(Surf2, RoundedCornerShape(6.dp))
+                                    .border(CardBorder, Brd, RoundedCornerShape(6.dp))
+                                    .clickable { confirmReset = false }
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                MonoLabel("CANCEL", 11.sp, Mid, FontWeight.Bold, 0.3.sp)
+                            }
+                        } else {
+                            Box(
+                                Modifier
+                                    .background(Surf2, RoundedCornerShape(6.dp))
+                                    .border(CardBorder, Brd, RoundedCornerShape(6.dp))
+                                    .clickable { confirmReset = true }
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                MonoLabel("RESET SESSION", 11.sp, Mid, FontWeight.Bold, 0.3.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(Tokens.SectionGap))
+
         // ── Developer (collapsed by default; wraps expert-tier tools) ─────────
         SectionLabel("DEVELOPER", collapsible = true, expanded = developerExpanded,
             onToggle = { developerExpanded = !developerExpanded },
-            modifier = pageEntrance(3, pageEntered))
+            modifier = pageEntrance(4, pageEntered))
         AnimatedVisibility(
             visible = developerExpanded,
             enter = expandVertically(spring(stiffness = Spring.StiffnessLow)) + fadeIn(),
