@@ -118,6 +118,9 @@ class NewConnectionServiceTest {
         holdPreviousLink()
         val service = TestServices.create()                 // onCreate: the transport is up, so the automatic start runs
         assertTrue("an automatic start began", until { DiagnosticLogger.sessionTransport == "TCP SLCAN (MeatPi Pro)" })
+        // The start runs on the service's own thread, and its session is published before the readings are reset, so a
+        // session seen here does not mean the reset ran yet: wait for the checks to hold, then run them for the message
+        until { runCatching { assertNewConnection("automatic start") }.isSuccess }
         assertNewConnection("automatic start")
         assertKnockRecord("automatic start", kept = true)
         service.stopConnection(LinkStopReason.USER_DISCONNECT)
