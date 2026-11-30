@@ -15,7 +15,7 @@ can/
                             has420Arrived gate: Sport/Track resolution blocked until first 0x420 frame received
                             modeDetail420Hex: public accessor for diagnostics logging
   ObdConstants.kt         — All SLCAN query strings, ECU request/response IDs, poll intervals
-                            PCM_FAST_QUERIES (TIP act/des, WGDC, KR1–4) + PCM_SLOW_QUERIES (rc.5; 20 DIDs rc.6 —
+                            PCM_FAST_QUERIES (TIP act/des, WGDC, KR1–3, unidentified 0x03EF) + PCM_SLOW_QUERIES (rc.5; 20 DIDs rc.6 —
                             incl. F404 load, F40E timing, F415 O2 V, F423 HP fuel, 0548 LP fuel)
   PcmPollSchedule.kt      — Pure PCM poll schedule: engine running (>400 RPM) = fast group + 1 slow DID
                             per cycle at 150 ms (~0.8 Hz fast); engine off = full sweep + 30 s idle
@@ -137,7 +137,7 @@ data/
   BoostSessionLog.kt      — Live 90 s window of fresh TIP decodes (+ target/WGDC if ≤ 2.5 s old) for the POWER
                             BOOST SWEEP chart; fed and reset only by LiveTelemetry
   FreshnessGate.kt        — Per-drive gate: polled values recorded once per decode, never pre-drive
-  KnockCapture.kt         — Per-cylinder knock events from fresh KR (retard POSITIVE, ≥ 0.1°)
+  KnockCapture.kt         — Per-cylinder knock events from fresh KR cyl 1–3 (retard POSITIVE, ≥ 0.1°; 0x03EF is not one, #222)
   KnockStats.kt           — Shared knock aggregation: half-open buckets, per-cylinder split
   KnockSessionLog.kt      — In-memory session knock capture (no recording needed), cap 2,000, own FreshnessGate +
                             PullTracker; fed and reset only by LiveTelemetry

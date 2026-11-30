@@ -275,9 +275,10 @@ object ObdResponseParser {
                 0x03EE -> onObdUpdate(currentState.copy(
                     ignCorrCyl3 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
                 ).markFresh("ignCorrCyl3"))
+                // Not identified (#222): kept raw, never decoded as knock retard (Pcm03EfUnidentifiedTest)
                 0x03EF -> onObdUpdate(currentState.copy(
-                    ignCorrCyl4 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
-                ).markFresh("ignCorrCyl4"))
+                    pcm03EfRaw = ((b4 shl 8) or b5).toDouble()
+                ).markFresh("pcm03EfRaw"))
                 0x03E8 -> onObdUpdate(currentState.copy(
                     octaneAdjustRatio = ((b4s.toByte().toInt() shl 8) or b5) / 16384.0
                 ).markFresh("octaneAdjustRatio"))

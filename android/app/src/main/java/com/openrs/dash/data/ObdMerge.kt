@@ -56,7 +56,7 @@ object ObdMerge {
             ignCorrCyl1 = obd.ignCorrCyl1,
             ignCorrCyl2 = obd.ignCorrCyl2,
             ignCorrCyl3 = obd.ignCorrCyl3,
-            ignCorrCyl4 = obd.ignCorrCyl4,
+            pcm03EfRaw = if (obd.pcm03EfRaw >= 0) obd.pcm03EfRaw else current.pcm03EfRaw,
             tirePressLF = if (obd.tirePressLF >= 0) obd.tirePressLF else current.tirePressLF,
             tirePressRF = if (obd.tirePressRF >= 0) obd.tirePressRF else current.tirePressRF,
             tirePressLR = if (obd.tirePressLR >= 0) obd.tirePressLR else current.tirePressLR,

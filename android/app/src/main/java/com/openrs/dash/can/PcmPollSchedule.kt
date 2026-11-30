@@ -3,7 +3,7 @@ package com.openrs.dash.can
 /**
  * PCM Mode 22 poll schedule (rc.5, #184).
  *
- * Engine running: every cycle sends the whole fast group (TIP actual/desired, WGDC, KR1–4)
+ * Engine running: every cycle sends the whole fast group (TIP actual/desired, WGDC, KR1–3, 0x03EF)
  * followed by ONE slow DID, rotating through the slow list. At 150 ms gaps that is
  * ~1.2 s per cycle — fast DIDs refresh at ~0.8 Hz, each slow DID every ~24 s (before reply time).
  * MAP 0xF40B (#271) joins the fast group only while a drive is recording, not paused (~1.35 s per cycle, slow DIDs every

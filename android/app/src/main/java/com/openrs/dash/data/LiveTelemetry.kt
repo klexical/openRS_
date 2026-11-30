@@ -141,7 +141,7 @@ class LiveTelemetry(
     private fun countKnock(vs: VehicleState, countedMs: Long): Long {
         val krStamp = KnockCapture.KR_TAGS.maxOf { vs.fieldLastUpdateMs[it] ?: 0L }
         if (krStamp <= countedMs) return countedMs
-        val kr = maxOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4)
+        val kr = maxOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3)
         if (kr > 1.0) knocks.update { it + 1 }
         return krStamp
     }

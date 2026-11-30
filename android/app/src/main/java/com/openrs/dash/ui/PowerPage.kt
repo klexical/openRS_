@@ -206,7 +206,7 @@ import kotlin.math.roundToInt
             // In range reads in ink; only a knocking cylinder turns amber.
             fun kr(cyl: Int, tag: String, v: Double) =
                 cell("CYL $cyl", tag, v, color = { if (it > 1.0) Warn else Frost }) { formatKr(it) }
-            val krLevel = if (listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
+            val krLevel = if (listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
             ReadoutGrid(listOf(
                 listOf(
                     cell("TIMING", "timingAdvance", vs.timingAdvance) { "${"%.1f".format(it)}°" },
@@ -217,10 +217,13 @@ import kotlin.math.roundToInt
                 listOf(
                     cell("VCT INTAKE", "vctIntakeAngle", vs.vctIntakeAngle) { "${"%.1f".format(it)}°" },
                     cell("VCT EXHAUST", "vctExhaustAngle", vs.vctExhaustAngle) { "${"%.1f".format(it)}°" },
-                    null, null,
+                    // #222: not identified — raw, never a knock cylinder
+                    cell("PCM 03EF", "pcm03EfRaw", vs.pcm03EfRaw, valid = { it >= 0 }) { "0x%04X".format(it.toInt()) }
+                        .let { if (it.value != ph && it.sub == null) it.copy(sub = "UNIDENTIFIED") else it },
+                    null,
                 ),
                 listOf(kr(1, "ignCorrCyl1", vs.ignCorrCyl1), kr(2, "ignCorrCyl2", vs.ignCorrCyl2),
-                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), kr(4, "ignCorrCyl4", vs.ignCorrCyl4)),
+                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), null),
             ), level = krLevel, captions = mapOf(2 to "KNOCK RETARD"))
         }
 

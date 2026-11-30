@@ -19,13 +19,13 @@ class StalePolledValueTest {
 
     private fun running(stampAgeMs: Long, tag: String) = VehicleState(
         isConnected = true, rpm = 2_500.0,
-        ignCorrCyl4 = 1.5, wgdcDesired = 42.0, tipActualKpa = 140.0,
+        ignCorrCyl1 = 1.5, wgdcDesired = 42.0, tipActualKpa = 140.0,
         fieldLastUpdateMs = mapOf(tag to System.currentTimeMillis() - stampAgeMs),
     )
 
     @Test fun `knock retard polled 451 s ago is not shown as a current value`() {
-        val vs = running(451_000L, "ignCorrCyl4")
-        assertEquals(placeholder, resolveValue(vs, prefs, defaultCellFor("ignCorrCyl4")!!).first)
+        val vs = running(451_000L, "ignCorrCyl1")
+        assertEquals(placeholder, resolveValue(vs, prefs, defaultCellFor("ignCorrCyl1")!!).first)
     }
 
     @Test fun `WGDC and TIP held past their fast-poll refresh read as unavailable`() {
@@ -34,7 +34,7 @@ class StalePolledValueTest {
     }
 
     @Test fun `a fresh reading still shows`() {
-        assertNotEquals(placeholder, resolveValue(running(500L, "ignCorrCyl4"), prefs, defaultCellFor("ignCorrCyl4")!!).first)
+        assertNotEquals(placeholder, resolveValue(running(500L, "ignCorrCyl1"), prefs, defaultCellFor("ignCorrCyl1")!!).first)
         assertNotEquals(placeholder, resolveValue(running(500L, "wgdcDesired"), prefs, defaultCellFor("wgdcDesired")!!).first)
     }
 

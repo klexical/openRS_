@@ -38,7 +38,8 @@ paths:
     it only by `ChargeTarget.showable` (engine running, from a reply decoded while it ran), "— —" for a reported 0; GARAGE
     (CAR HEALTH, DIAGNOSTICS) keeps the raw value (owner decision: unavailable on DRIVE, raw on the diagnostics screen, now GARAGE); never a warning level
     (`BatteryChargingTargetTest`)
-- **KR sign convention** — `ignCorrCyl1..4 = raw / −512` → retard is **POSITIVE**. Knock capture uses `≥ 0.1°`, the header counter and POWER KR cells `> 1°`. Cyl 2–4 DIDs (0x03ED–EF) are unverified — 0x03ED/0x03EE NRC 0x31 on two RS PCMs (#182 and the owner's car), so not tune-specific; 0x03EF answers but read 0 for a whole drive. NrcTracker suppresses 2/3; polling left as is (owner decision)
+- **KR sign convention** — `ignCorrCyl1..3 = raw / −512` → retard is **POSITIVE**. Knock capture uses `≥ 0.1°`, the header counter and POWER KR cells `> 1°`. Cyl 2–3 DIDs (0x03ED–EE) are unverified — 0x03ED/0x03EE NRC 0x31 on two RS PCMs (#182 and the owner's car), so not tune-specific. NrcTracker suppresses 2/3; polling left as is (owner decision)
+- **PCM 0x03EF is not identified (#222, owner decision)** — it answers but read 0 in every capture, and with 0x03ED/0x03EE rejected 0x03EC–EF is no per-cylinder series; one FORScan PID list names it a misfire-learning count (unconfirmed on this car). It is `pcm03EfRaw` (raw unsigned 16-bit, no scale, −1 = not polled), shown raw as UNIDENTIFIED and never as knock, until a non-zero reading identifies it. Still polled in the fast group (`Pcm03EfUnidentifiedTest`)
 - **Mode 01 equivalents live in Mode 22 `22F4xx`** — load (F404), timing (F40E), O2 V (F415), STFT/LTFT (F406/07), λ
   (F434/F444). If a VehicleState field has no writer in ObdResponseParser / CanDecoder, it is dead (deleting the Mode 01
   path once took load, timing and AFR with it). HP fuel is **0xF423** (DI gauge, ×10 kPa); 0xF422 is the port-injection

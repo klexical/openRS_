@@ -17,7 +17,7 @@ object PolledFreshness {
     /** Fields refreshed by the fast group while the engine runs. */
     val FAST_TAGS = setOf(
         "tipActualKpa", "tipDesiredKpa", "wgdcDesired",
-        "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "ignCorrCyl4",
+        "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "pcm03EfRaw",
     )
 
     /**

@@ -95,7 +95,7 @@ class DemoSimulatorTest {
     fun `warning scenario crosses the app's warning thresholds`() {
         var maxKr = 0.0
         val vs = run(DemoScenario.WARNING, 60_000) { _, s ->
-            maxKr = maxOf(maxKr, s.ignCorrCyl1, s.ignCorrCyl2, s.ignCorrCyl3, s.ignCorrCyl4)
+            maxKr = maxOf(maxKr, s.ignCorrCyl1, s.ignCorrCyl2, s.ignCorrCyl3)
         }
         assertTrue("coolant ${vs.coolantTempC}", vs.coolantTempC > 108)      // well past STREET's coolant warning (105 °C)
         assertTrue("oil ${vs.oilTempC}", vs.oilTempC > 125)                   // well past STREET's oil warning (120 °C)
