@@ -20,7 +20,8 @@
 #      recording (`--es trippreview recording:3600`), the window's frames are reset (`dumpsys gfxinfo <pkg> reset`), left
 #      to run for SMOKE_FRAMES_S (20 s) and read back: frames, janky, 50th / 90th / 99th percentile and the frames over
 #      32 ms (the histogram's buckets above 32 ms, #520's edge). The emulator draws in software (swangle), so the figures
-#      compare tabs within one run; they are not a phone's.
+#      compare tabs within one run; they are not a phone's. The run states a verdict: when DRIVE's own median frame is
+#      over 32 ms the emulator is too slow to judge #520 at all, and the table says so instead of a comparison.
 # Screenshots (owner decision 2026-11-30: demo mode only, a run artifact kept 7 days): with SMOKE_SHOTS_DIR set, one PNG
 # per tab (paused), demo scenario, trip preview and the frame check's TRIP, written there as NN-<what>.png; the workflow
 # uploads that folder. Without it no screenshot is taken. A screenshot is never printed or read back here.
@@ -216,9 +217,10 @@ frames() {
     | awk -F'ms=' '$1 > 32 { n += $2 } END { print n + 0 }' || true)
   if [ -z "$total" ]; then
     echo "::warning::frame timing $1: no 'Total frames rendered' in dumpsys gfxinfo (the format changed?)"
-    summary "| $1 | — | — | — | — | — |"; return 0
+    summary "| $1 | — | — | — | — | — |"; LAST_P50=""; return 0
   fi
   local pct="—"; [ "$total" -gt 0 ] && pct="$(( over * 100 / total ))%"
+  LAST_P50="${p50-}"
   echo "Frames $1: $total in ${FRAMES_S} s; janky ${janky:-?}; over 32 ms ${over:-?} ($pct); 50th ${p50:-?} ms, 90th ${p90:-?} ms, 99th ${p99:-?} ms"
   summary "| $1 | $total | ${janky:-?} | ${over:-?} ($pct) | ${p50:-?} / ${p90:-?} / ${p99:-?} ms |"
 }
@@ -300,12 +302,20 @@ summary "| Frames ($FRAMES_S s each, emulator, software rendering) | frames | ja
 summary "|---|---|---|---|---|"
 cp "$WORK/tab-facts" "$WORK/facts"; tap "on the DRIVE tab" "$(fact tab.DRIVE)"
 intent demo driving; pause "on DRIVE before the frames" "$STEP_S"
-frames "on DRIVE (demo driving)"
+frames "on DRIVE (demo driving)"; DRIVE_P50="$LAST_P50"
 alive "after the DRIVE frames"; log_check "after the DRIVE frames"
 tap "on the TRIP tab" "$(fact tab.TRIP)"
 intent trippreview "recording:$FRAME_POINTS"; pause "on TRIP before the frames" "$((STEP_S * 2))"
 frames "on TRIP (a $FRAME_POINTS-point recording)"
 alive "after the TRIP frames"; log_check "after the TRIP frames"; shot "trip-recording-$FRAME_POINTS"
+# The verdict: #520 can be judged only where DRIVE itself draws in time. On GitHub's runner the software renderer took
+# 400 ms and more per frame on every tab (PR #683's first run), so both tabs read "all over 32 ms" and say nothing.
+if [ -z "$DRIVE_P50" ]; then frame_verdict="no verdict: DRIVE's frame figures could not be read"
+elif [ "$DRIVE_P50" -gt 32 ]; then
+  frame_verdict="no verdict on #520: this emulator is too slow to judge (DRIVE's own median frame is $DRIVE_P50 ms, over 32 ms), so TRIP against DRIVE here is the renderer, not the app"
+else frame_verdict="comparable: DRIVE's median frame is $DRIVE_P50 ms (32 ms or under), so TRIP's figures against DRIVE's mean something"; fi
+echo "::notice::Frame timing: $frame_verdict"
+summary ""; summary "**Frame timing:** $frame_verdict"
 intent trippreview off
 
 # 6. The end: paused again, read once more

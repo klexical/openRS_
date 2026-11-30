@@ -111,7 +111,9 @@ paths:
   `emulator-screens` kept 7 days (the owner's decision, 2026-11-30); anything more leaving the runner, or a longer
   retention, is the owner's call again. Its checks read the UI text tree, not pixels, so a covered node still reads as
   shown: the screenshots are for a person to look at. Its TRIP frame figures (#520) come from an emulator drawing in
-  software: compare TRIP with DRIVE within one run, never with a phone's export.
+  software: compare TRIP with DRIVE within one run, never with a phone's export, and only when the run's verdict says
+  "comparable". On GitHub's runner DRIVE itself drew at 400 ms and more per frame (#683), and the verdict then says the
+  emulator is too slow to judge #520.
   CI's build job does not run its test
 - **Unit-test heap is Gradle's default 512 MB (#505)** — `android/app/build.gradle.kts` sets no `maxHeapSize` for the
   unit-test JVM, and the suite ends well under it. A run that slows to tens of minutes is the heap, not a hung test: read

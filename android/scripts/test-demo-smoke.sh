@@ -129,7 +129,7 @@ case "$*" in
                               if [ -n "${FAKE_GFX_OLD-}" ]; then echo "Graphics info for pid 4242 [com.openrs.dash.debug]"; exit 0; fi
                               printf 'Applications Graphics Acceleration Info:\r\nUptime: 1 Realtime: 1\r\n\r\n** Graphics info for pid 4242 [com.openrs.dash.debug] **\r\n\r\n'
                               printf 'Stats since: 1ns\r\nTotal frames rendered: 200\r\nJanky frames: 60 (30.00%%)\r\n'
-                              printf '50th percentile: 14ms\r\n90th percentile: 40ms\r\n95th percentile: 48ms\r\n99th percentile: 81ms\r\n'
+                              printf '50th percentile: %sms\r\n90th percentile: 40ms\r\n95th percentile: 48ms\r\n99th percentile: 81ms\r\n' "${FAKE_P50:-14}"
                               printf 'HISTOGRAM: 5ms=10 14ms=100 32ms=40 34ms=20 40ms=20 81ms=10\r\n'
                               printf 'HISTOGRAM: 1ms=999 50ms=999\r\n' ;;
   "exec-out screencap -p")    n=$(count shot)
@@ -201,6 +201,7 @@ if run_case "a clean run passes: every tab, scenario and trip preview, one proce
   has "Frames on DRIVE (demo driving): 200 in 0 s; janky 60; over 32 ms 50 (25%); 50th 14 ms, 90th 40 ms, 99th 81 ms" || why+="no DRIVE frames line; "
   has "Frames on TRIP (a 3600-point recording): 200 in 0 s" || why+="no TRIP frames line; "
   grep -q -F "| on TRIP (a 3600-point recording) | 200 | 60 | 50 (25%) | 14 / 40 / 81 ms |" "$WORK/summary" || why+="no TRIP summary row; "
+  has "::notice::Frame timing: comparable: DRIVE's median frame is 14 ms" || why+="no comparable verdict; "
   r=$(first_of "gfxinfo com.openrs.dash.debug reset"); t=$(grep -n -F -- "recording:3600" "$WORK/calls" | head -n 1 | cut -d: -f1)
   [ -n "$t" ] && [ "$(grep -n -F "gfxinfo com.openrs.dash.debug reset" "$WORK/calls" | sed -n 2p | cut -d: -f1)" -gt "$t" ] || why+="TRIP's frames are not reset after the 3600-point recording is sent; "
   [ ! -f "$WORK/state/shot" ] || why+="screenshots taken without SMOKE_SHOTS_DIR; "
@@ -228,7 +229,16 @@ mkdir -p "$WORK/full"; : > "$WORK/full/old.png"
 run_case "SMOKE_SHOTS_DIR must be an empty folder" 1 "$APK" SMOKE_SHOTS_DIR="$WORK/full" \
   && expect "is not an empty folder"
 run_case "frame timing never fails the smoke: an unreadable gfxinfo is a warning" 0 "$APK" FAKE_GFX_OLD=1 \
-  && expect "::warning::frame timing on DRIVE (demo driving): no 'Total frames rendered'" "Emulator smoke OK"
+  && expect "::warning::frame timing on DRIVE (demo driving): no 'Total frames rendered'" "Emulator smoke OK" \
+     "::notice::Frame timing: no verdict: DRIVE's frame figures could not be read"
+# PR #683's first run: every frame on both tabs took 400 ms and more on GitHub's runner
+if run_case "a runner too slow to draw DRIVE in 32 ms gives no #520 verdict, and passes" 0 "$APK" FAKE_P50=420; then
+  why=""
+  has "::notice::Frame timing: no verdict on #520: this emulator is too slow to judge (DRIVE's own median frame is 420 ms, over 32 ms)" || why+="no too-slow verdict; "
+  grep -q -F "**Frame timing:** no verdict on #520: this emulator is too slow to judge" "$WORK/summary" || why+="no too-slow line in the summary; "
+  ! has "comparable" || why+="says comparable; "
+  [ -z "$why" ] && pass || bad "$why"
+fi
 
 if run_case "the first UI read is taken after the pause request" 0 "$APK"; then
   p=$(first_of "--es demo at:2.5"); d=$(first_of "uiautomator dump")
