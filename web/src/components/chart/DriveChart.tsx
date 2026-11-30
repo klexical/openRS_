@@ -6,6 +6,7 @@ import { chartSummary, clock, nearestIndex, readingAt, type ChartSpec } from '..
 import { commitRangeToAddress, setCursor, setRange } from '../../lib/selection'
 import { panBy, zoomAt } from '../../lib/rangeGestures'
 import { cssColor, loadEngine, ROLE_COLOR, type AlignedData, type UPlot } from './engine'
+import { spanShortGaps } from './spanShortGaps'
 import { useSelection } from './useSelection'
 
 const HEIGHT = 150
@@ -77,17 +78,6 @@ export function DriveChart({ spec, spanMs, none }: { spec: ChartSpec; spanMs: nu
       <p className="sr-only">{summary}</p>
     </figure>
   )
-}
-
-/**
- * A polled series' gap refiner (lib/chartSpec.ts, spanGapsMs): uPlot hands each run of no reading as canvas pixels from
- * the reading before it to the reading after it; a run that spans no more than [ms] of drive time is drawn across.
- */
-function spanShortGaps(pxRatio: number, ms: number) {
-  return (u: UPlot, _s: number, _i0: number, _i1: number, gaps: [number, number][]) => gaps.filter(([from, to]) => {
-    const at = (px: number) => u.posToVal((px - u.bbox.left) / pxRatio, 'x')
-    return at(to) - at(from) > ms
-  })
 }
 
 /** The values at the cursor, by name and unit: a meaning is never carried by colour alone. */

@@ -71,9 +71,10 @@ export function chartSummary(spec: ChartSpec, range: TimeRange | null): string {
   const inside = spec.xs.map((x) => !range || (x >= range.from && x <= range.to))
   const parts = spec.series.map((s) => {
     let lo = Infinity, hi = -Infinity, gaps = 0
+    const drawn = drawnReadings(s, spec.xs)
     s.values.forEach((v, i) => {
       if (!inside[i]) return
-      if (v === null) { if (readingAt(s, spec.xs, i) === null) gaps++; return }
+      if (v === null) { if (drawn[i] === null) gaps++; return }
       if (v < lo) lo = v
       if (v > hi) hi = v
     })
@@ -103,6 +104,24 @@ export function readingAt(s: ChartSeries, xs: readonly number[], i: number): num
   while (a < s.values.length && s.values[a] === null) a++
   if (b < 0 || a >= s.values.length || xs[a] - xs[b] > s.spanGapsMs) return null
   return xs[i] - xs[b] <= xs[a] - xs[i] ? s.values[b] : s.values[a]
+}
+
+/**
+ * [readingAt] for every sample in one pass (the summary's): each run of no reading is walked once, not once per sample,
+ * so an hour of 1 Hz points with no reading costs an hour's reads, not its square (#667 review).
+ */
+export function drawnReadings(s: ChartSeries, xs: readonly number[]): (number | null)[] {
+  const out: (number | null)[] = s.values.slice()
+  if (s.spanGapsMs === undefined) return out
+  let before = -1
+  for (let i = 0; i < out.length; i++) {
+    if (out[i] === null) continue
+    if (before >= 0 && i - before > 1 && xs[i] - xs[before] <= s.spanGapsMs) {
+      for (let j = before + 1; j < i; j++) out[j] = xs[j] - xs[before] <= xs[i] - xs[j] ? out[before] : out[i]
+    }
+    before = i
+  }
+  return out
 }
 
 /** The index of the sample nearest [at] in [xs] (ascending); the earlier one on a tie. */
