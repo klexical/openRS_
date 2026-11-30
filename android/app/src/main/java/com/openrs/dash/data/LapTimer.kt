@@ -147,6 +147,16 @@ class LapTimer {
         return if (done.isEmpty() || sf.bearing == null) null else sf to done
     }
 
+    /**
+     * The laps [driveId] has completed so far, without closing it (the recorder's lap checkpoint, #512): what [takeLaps]
+     * would hand over now. Null when there are none, the line has no direction yet, or the timer is another drive's.
+     */
+    @Synchronized fun lapsSoFar(driveId: Long): Pair<StartFinishLine, List<LapResult>>? {
+        if (driveId != ownerDriveId || driveId <= closedThrough) return null
+        val sf = startFinish ?: return null
+        return if (laps.isEmpty() || sf.bearing == null) null else sf to laps
+    }
+
     /** Recording skipped fixes (pause, adapter gap): no crossing is formed across them. */
     @Synchronized fun breakTrack(driveId: Long) {
         if (driveId == ownerDriveId) prevTimeMs = null

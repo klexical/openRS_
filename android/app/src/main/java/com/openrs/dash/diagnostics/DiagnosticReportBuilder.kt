@@ -76,6 +76,17 @@ internal object DiagnosticReportBuilder {
         }
     }
 
+    const val SETTINGS_SOURCE_SESSION = "session"
+    const val SETTINGS_SOURCE_CURRENT = "current"
+    const val SETTINGS_CURRENT_TEXT = "current settings (no adapter session)"
+
+    /**
+     * The settings an export writes (#506), and whether they are the session's: the ones taken when the adapter session
+     * started, or, with no session's (no connection yet, demo mode included, which never starts one), the current ones.
+     */
+    internal fun exportSettings(): Pair<com.openrs.dash.ui.UserPrefs, Boolean> =
+        DiagnosticLogger.sessionPrefs?.let { it to true } ?: (com.openrs.dash.ui.UserPrefsStore.prefs.value to false)
+
     /**
      * Text + JSON of one export from ONE adapter-status snapshot (#233): a reply landing while the export is written
      * can't make the two files (or two lines of one file) disagree. The exporter uses this at every call site.
@@ -139,6 +150,33 @@ internal object DiagnosticReportBuilder {
             " · native now ${mb(last.nativeKb)} MiB · ${heaps.size} of ${fps.size} samples"
     }
 
+    /** Most rows the UI roll-up prints; a longer session widens each row past one minute (#630). */
+    internal const val UI_ROLLUP_MAX_ROWS = 60
+
+    /**
+     * The FPS timeline's UI timing rolled up per minute of the session (#630): late main-thread wakes over wakes, frames
+     * over 32 / 100 ms over frames, the tabs settled at the minute's samples (pager order) and whether the TRIP map
+     * existed at its last sample. Offsets only. Empty when no sample carries UI timing.
+     */
+    internal fun uiRollUpLines(fps: List<DiagnosticLogger.FpsPoint>): List<String> {
+        val samples = fps.filter { it.ui != null }
+        if (samples.isEmpty()) return emptyList()
+        val minutes = samples.last().relMs / 60_000 + 1
+        val width = ((minutes + UI_ROLLUP_MAX_ROWS - 1) / UI_ROLLUP_MAX_ROWS).coerceAtLeast(1)
+        val head = if (width == 1L) "per minute" else "per $width minutes"
+        val out = mutableListOf("  UI $head (late wakes > 50 ms / wakes · frames > 32 / > 100 ms / frames · tabs · TRIP map):")
+        samples.groupBy { it.relMs / (width * 60_000) }.toSortedMap().forEach { (row, pts) ->
+            val u = pts.map { it.ui!! }
+            val tabs = FrameTimes.TABS.filter { t -> u.any { it.tab == t } }.ifEmpty { listOf("—") }.joinToString(", ")
+            val start = row * width
+            out += "    +%d:%02d  %d/%d · %d/%d/%d · %s · %s".format(java.util.Locale.ROOT, start / 60, start % 60,
+                u.sumOf { it.mainLateOver50 }, u.sumOf { it.mainWakes },
+                u.sumOf { it.framesOver32 }, u.sumOf { it.framesOver100 }, u.sumOf { it.frames },
+                tabs, if (u.last().tripMapCreated) "yes" else "no")
+        }
+        return out
+    }
+
     fun buildSummaryText(
         ts: String,
         snap: AdapterStatusSnapshot = DiagnosticLogger.snapshotAdapterStatus(),
@@ -147,7 +185,7 @@ internal object DiagnosticReportBuilder {
     ): String = buildString {
         val log = DiagnosticLogger
         val vs  = log.lastVehicleState
-        val p   = log.sessionPrefs
+        val (p, fromSession) = exportSettings()
 
         appendLine("═══════════════════════════════════════════════════════════")
         appendLine("  openRS_ Diagnostic Report")
@@ -192,26 +230,25 @@ internal object DiagnosticReportBuilder {
         }
         appendLine()
 
-        // ── Settings
-        if (p != null) {
-            appendLine("─── SETTINGS ───────────────────────────────────────────────")
-            appendLine("  Speed     : ${p.speedUnit}")
-            appendLine("  Temp      : ${p.tempUnit}")
-            appendLine("  Boost     : ${p.boostUnit}")
-            appendLine("  Tires     : ${p.tireUnit}")
-            // #464, additive: Region (derived from the eleven units) and the seven units added with it
-            appendLine("  Region    : ${p.region.name}")
-            appendLine("  Engine    : ${p.engineUnit}")
-            appendLine("  Air       : ${p.airUnit}")
-            appendLine("  Altitude  : ${p.altitudeUnit}")
-            appendLine("  Fuel      : ${p.fuelUnit}")
-            appendLine("  Economy   : ${p.economyUnit}")
-            appendLine("  Torque    : ${p.torqueUnit}")
-            appendLine("  Mixture   : ${p.mixtureUnit}")
-            appendLine("  TireLow   : ${p.tireLowPsi} PSI")
-            appendLine("  AutoRecon : ${p.autoReconnect} / ${p.reconnectIntervalSec}s")
-            appendLine()
-        }
+        // ── Settings (#506: always written; with no adapter session, the current ones, and the block says so)
+        appendLine("─── SETTINGS ───────────────────────────────────────────────")
+        appendLine("  Speed     : ${p.speedUnit}")
+        appendLine("  Temp      : ${p.tempUnit}")
+        appendLine("  Boost     : ${p.boostUnit}")
+        appendLine("  Tires     : ${p.tireUnit}")
+        // #464, additive: Region (derived from the eleven units) and the seven units added with it
+        appendLine("  Region    : ${p.region.name}")
+        appendLine("  Engine    : ${p.engineUnit}")
+        appendLine("  Air       : ${p.airUnit}")
+        appendLine("  Altitude  : ${p.altitudeUnit}")
+        appendLine("  Fuel      : ${p.fuelUnit}")
+        appendLine("  Economy   : ${p.economyUnit}")
+        appendLine("  Torque    : ${p.torqueUnit}")
+        appendLine("  Mixture   : ${p.mixtureUnit}")
+        appendLine("  TireLow   : ${p.tireLowPsi} PSI")
+        appendLine("  AutoRecon : ${p.autoReconnect} / ${p.reconnectIntervalSec}s")
+        if (!fromSession) appendLine("  Source    : $SETTINGS_CURRENT_TEXT")
+        appendLine()
 
         // ── Vehicle state snapshot
         if (vs != null) {
@@ -372,6 +409,8 @@ internal object DiagnosticReportBuilder {
         appendLine()
         didInventoryText(counters.dids).forEach { appendLine(it) }   // rc.8 #253, additive
         appendLine()
+        repliesText(counters.replies).forEach { appendLine(it) }   // #514, additive
+        appendLine()
         logLimitsText(counters.limits, knockSessionDropped(), counters.integrity).forEach { appendLine(it) }
         appendLine()
         uiTimingText(counters.uiTiming).forEach { appendLine(it) }   // #421, additive
@@ -396,6 +435,7 @@ internal object DiagnosticReportBuilder {
             val avgFps = fps.map { it.fps }.average()
             appendLine("  Min: ${"%.0f".format(minFps)}  Max: ${"%.0f".format(maxFps)}  Avg: ${"%.0f".format(avgFps)}")
             heapLine(fps)?.let { appendLine(it) }
+            uiRollUpLines(fps).forEach { appendLine(it) }
             appendLine("  Last 10 samples:")
             fps.takeLast(10).forEach { pt ->
                 appendLine("    +${log.formatDuration(pt.relMs)} → ${"%.0f".format(pt.fps)} fps")
@@ -461,7 +501,7 @@ internal object DiagnosticReportBuilder {
     ): String {
         val log = DiagnosticLogger
         val vs  = log.lastVehicleState
-        val p   = log.sessionPrefs
+        val (p, fromSession) = exportSettings()
 
         val root = JSONObject()
 
@@ -485,28 +525,27 @@ internal object DiagnosticReportBuilder {
 
         root.put("dtcScan", dtcScanJson(dtcScan))
 
-        // settings
-        if (p != null) {
-            root.put("settings", JSONObject().apply {
-                put("speedUnit", "${p.speedUnit}")
-                put("tempUnit", "${p.tempUnit}")
-                put("boostUnit", "${p.boostUnit}")
-                put("tireUnit", "${p.tireUnit}")
-                // #464, additive (no schema bump): Region and the seven units added with it
-                put("unitRegion", p.region.name)
-                put("engineUnit", p.engineUnit)
-                put("airUnit", p.airUnit)
-                put("altitudeUnit", p.altitudeUnit)
-                put("fuelUnit", p.fuelUnit)
-                put("economyUnit", p.economyUnit)
-                put("torqueUnit", p.torqueUnit)
-                put("mixtureUnit", p.mixtureUnit)
-                put("tireLowPsi", p.tireLowPsi)
-                put("screenOn", p.screenOn)
-                put("autoReconnect", p.autoReconnect)
-                put("reconnectIntervalSec", p.reconnectIntervalSec)
-            })
-        }
+        // settings (#506: always written; settingsSource says whose, additive beside the object so its keys stay as they were)
+        root.put("settingsSource", if (fromSession) SETTINGS_SOURCE_SESSION else SETTINGS_SOURCE_CURRENT)
+        root.put("settings", JSONObject().apply {
+            put("speedUnit", "${p.speedUnit}")
+            put("tempUnit", "${p.tempUnit}")
+            put("boostUnit", "${p.boostUnit}")
+            put("tireUnit", "${p.tireUnit}")
+            // #464, additive (no schema bump): Region and the seven units added with it
+            put("unitRegion", p.region.name)
+            put("engineUnit", p.engineUnit)
+            put("airUnit", p.airUnit)
+            put("altitudeUnit", p.altitudeUnit)
+            put("fuelUnit", p.fuelUnit)
+            put("economyUnit", p.economyUnit)
+            put("torqueUnit", p.torqueUnit)
+            put("mixtureUnit", p.mixtureUnit)
+            put("tireLowPsi", p.tireLowPsi)
+            put("screenOn", p.screenOn)
+            put("autoReconnect", p.autoReconnect)
+            put("reconnectIntervalSec", p.reconnectIntervalSec)
+        })
 
         // adapter device status — this session's /check_status only; how it was obtained (or why not) always (#233)
         root.put("adapterStatusSource", adapterStatusSourceJson(snap.record, snap.sessionStartMs))
@@ -564,6 +603,15 @@ internal object DiagnosticReportBuilder {
                         put("heapMaxKb", h.maxKb)
                         put("nativeHeapKb", h.nativeKb)
                     }
+                    pt.ui?.let { u ->   // #630: counts since the previous sample, the settled tab, the TRIP map
+                        put("uiMainWakes", u.mainWakes)
+                        put("uiMainLateOver50", u.mainLateOver50)
+                        put("uiFrames", u.frames)
+                        put("uiFramesOver32", u.framesOver32)
+                        put("uiFramesOver100", u.framesOver100)
+                        put("uiTab", u.tab ?: JSONObject.NULL)
+                        put("uiTripMapCreated", u.tripMapCreated)
+                    }
                 })
             }
         })
@@ -597,6 +645,7 @@ internal object DiagnosticReportBuilder {
         root.put("requestCapture", requestCaptureJson(counters.capture))   // #209 Step B, additive
         counters.bleMtu?.let { root.put("bleMtu", bleMtuJson(it)) }   // #253, additive; absent unless the attempt is Bluetooth
         root.put("didInventory", didInventoryJson(counters.dids))   // rc.8 #253, additive
+        root.put("mode22Replies", repliesJson(counters.replies))   // #514, additive
         root.put("logLimits", logLimitsJson(counters.limits, knockSessionDropped()))  // additive
         counters.uiTiming?.let { root.put("uiTiming", uiTimingJson(it)) }   // #421, additive; absent before the first connection
         root.put("exportSchemaVersion", EXPORT_SCHEMA_VERSION)   // rc.8 #253, additive; when it changes: see the constant
@@ -672,7 +721,8 @@ internal fun linkIntegrityText(li: DiagnosticLogger.LinkIntegrity, nrcUnattribut
         li.writes[DiagnosticLogger.WRITE_NOT_SENT], li.writes[DiagnosticLogger.WRITE_UNCERTAIN],
         li.writes[DiagnosticLogger.WRITE_OTHER_FAILURE]) + "  (Mode 22 polls + DID probes)",
     "  Framing  : ${when (li.framingTimestamped) { null -> "not decided"; true -> "timestamped (Z1 set on the adapter)"; false -> "plain" }}" +
-        " · ${li.refusedFrameLines} frame line(s) refused (${li.refusedOtherShape} of the other shape)",
+        " · ${li.refusedFrameLines} frame line(s) refused (${li.refusedOtherShape} of the other shape, " +
+        "${li.refusedShortFrames} shorter than its ID's decoder needs)",
     "  Replies  : ${li.refusedReplies} Mode 22 reply(ies) refused for their length / PCI",
     "  NRC      : ${li.nrcAttributed} attributed · $nrcUnattributed unattributed (PCM)",
     "  Buffers  : ${li.overlongLines} overlong line(s) refused · ${li.linesDropped} line(s) dropped (BLE queue full) · " +
@@ -755,6 +805,52 @@ internal fun didInventoryJson(inv: DiagnosticLogger.DidInventory): JSONObject = 
     put("overflow", inv.overflow)
 }
 
+/**
+ * MODE 22 REPLIES summary lines (#514): per module, of the Mode 22 requests the app wrote this session, how many got a reply
+ * of any kind within [ReplyCount.NO_REPLY_MS] and how quickly. A rejection names no DID, so it counts as the reply to the
+ * module's newest request that began before it (the [ReplyCount] rules); attribution of NRCs to DIDs is DID INVENTORY's and
+ * LINK INTEGRITY's, unchanged.
+ */
+internal fun repliesText(modules: List<ReplyCount.Module>): List<String> = buildList {
+    add("─── MODE 22 REPLIES (per module, this session) ────────────")
+    add("  no reply = nothing from the module within ${ReplyCount.NO_REPLY_MS} ms of the request's write; a rejection is a reply")
+    if (modules.isEmpty()) { add("  no Mode 22 request written"); return@buildList }
+    for (m in modules) {
+        val share = if (m.resolved > 0) " (%.1f %%)".format(java.util.Locale.ROOT, 100.0 * m.noReply / m.resolved) else ""
+        add("  %-6s : %d requests · %d answered · %d rejected · %d no reply%s · %d late · %d pending only · %d waiting".format(
+            moduleName(m.responseId), m.requests, m.positive, m.negative, m.noReply, share, m.late, m.pendingOnly, m.waiting))
+        val edges = ReplyCount.LATENCY_EDGES_MS.mapIndexed { i, e -> "≤ $e ms ${m.latency[i]}" } +
+            "> ${ReplyCount.LATENCY_EDGES_MS.last()} ms ${m.latency.last()}"
+        val tail = buildList {
+            if (m.longestMs >= 0) add("slowest ${m.longestMs} ms")
+            if (m.longestMissRun > 0) add("longest miss run ${m.longestMissRun} (DID 0x%04X)".format(m.longestMissRunDid))
+            if (m.unmatched > 0) add("${m.unmatched} unmatched replies")
+            if (m.dropped > 0) add("${m.dropped} requests past the queue limit: not counted")
+        }
+        add("           replies ${edges.joinToString(" · ")}${tail.joinToString("") { " · $it" }}")
+    }
+}
+
+internal fun repliesJson(modules: List<ReplyCount.Module>): JSONObject = JSONObject().apply {
+    put("noReplyMs", ReplyCount.NO_REPLY_MS)
+    put("lateKeepMs", ReplyCount.LATE_KEEP_MS)
+    put("latencyEdgesMs", JSONArray().apply { ReplyCount.LATENCY_EDGES_MS.forEach { put(it) } })
+    put("modules", JSONArray().apply {
+        modules.forEach { m ->
+            put(JSONObject().apply {
+                put("module", moduleName(m.responseId)); put("responseId", "%03X".format(m.responseId))
+                put("requests", m.requests); put("positive", m.positive); put("negative", m.negative)
+                put("noReply", m.noReply); put("late", m.late); put("pendingOnly", m.pendingOnly); put("waiting", m.waiting)
+                put("dropped", m.dropped); put("unmatched", m.unmatched)
+                put("latency", JSONArray().apply { m.latency.forEach { put(it) } })
+                if (m.longestMs >= 0) put("longestMs", m.longestMs)
+                put("longestMissRun", m.longestMissRun)
+                if (m.longestMissRun > 0) put("longestMissRunDid", "%04X".format(m.longestMissRunDid))
+            })
+        }
+    })
+}
+
 /** Demo knock events are simulated: like the session-knock CSV, they never reach an export. */
 private fun knockSessionDropped() =
     if (com.openrs.dash.demo.DemoMode.isActive) 0 else com.openrs.dash.data.KnockSessionLog.droppedEvents
@@ -819,6 +915,9 @@ internal fun logLimitsText(l: DiagnosticLogger.LogLimits, knockDropped: Int, li:
     }
     if (l.vinFramesMaskedPage > 0) add("  ${l.vinFramesMaskedPage} VIN-bearing frame(s) masked: data bytes read 00 in the raw log, ** in the inventory and trace")
     if (l.vinFramesMaskedContent > 0) add("  ${l.vinFramesMaskedContent} further frame(s) masked for holding ${DiagnosticLogger.VIN_RUN_MIN} or more consecutive VIN bytes: can be an unrelated frame")
+    if (l.tpmsFramesMaskedPage > 0) add("  ${l.tpmsFramesMaskedPage} TPMS sensor-ID frame(s) masked: the ID bytes read 00 in the raw log, ** in the inventory and trace")
+    if (l.tpmsFramesMaskedContent > 0) add("  ${l.tpmsFramesMaskedContent} further frame(s) masked for holding a known TPMS sensor ID: can be an unrelated frame")
+    if (l.frames398Masked > 0) add("  ${l.frames398Masked} frame(s) of 0x398 masked: its last ${DiagnosticLogger.TEXT_398_BYTES} data bytes read 00 in the raw log, ** in the inventory (#527)")
 }
 
 internal fun logLimitsJson(l: DiagnosticLogger.LogLimits, knockDropped: Int): JSONObject = JSONObject().apply {
@@ -832,6 +931,9 @@ internal fun logLimitsJson(l: DiagnosticLogger.LogLimits, knockDropped: Int): JS
     put("slcanWriteFailed", l.slcanWriteFailed)
     put("vinFramesMaskedPage", l.vinFramesMaskedPage)
     put("vinFramesMaskedContent", l.vinFramesMaskedContent)
+    put("tpmsFramesMaskedPage", l.tpmsFramesMaskedPage)        // #562, additive
+    put("tpmsFramesMaskedContent", l.tpmsFramesMaskedContent)
+    put("frames398Masked", l.frames398Masked)                  // #527, additive
     put("knockSessionDropped", knockDropped)
 }
 
@@ -840,6 +942,7 @@ internal fun linkIntegrityJson(li: DiagnosticLogger.LinkIntegrity, nrcUnattribut
     put("framing", when (li.framingTimestamped) { null -> "undecided"; true -> "timestamped"; false -> "plain" })
     put("refusedFrameLines", li.refusedFrameLines)
     put("refusedOtherShape", li.refusedOtherShape)
+    put("refusedShortFrames", li.refusedShortFrames)               // #551, additive
     put("refusedReplies", li.refusedReplies)
     put("nrcAttributed", li.nrcAttributed)
     put("nrcUnattributed", nrcUnattributed)

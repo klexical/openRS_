@@ -67,7 +67,6 @@ case "$TARGET" in
         IDF_TARGET="esp32c3"
         SDKCONFIG_FILE="sdkconfig.defaults.usb"
         PARTITIONS_FILE="partitions_openrs_usb.csv"
-        BASE_BIN="openrs-fw-usb_v1.61"
         TARGET_DESC="WiCAN USB-C3 (ESP32-C3)"
         ;;
     pro)
@@ -75,12 +74,17 @@ case "$TARGET" in
         IDF_TARGET="esp32s3"
         SDKCONFIG_FILE="sdkconfig.defaults.pro"
         PARTITIONS_FILE="partitions_openrs_pro.csv"
-        BASE_BIN="openrs-fw-pro_v1.2"
         TARGET_DESC="WiCAN Pro (ESP32-S3)"
         ;;
 esac
 
-# ── Apply RC suffix to output filename ──────────────────────────────────────
+# ── Output filename from the version the firmware reports (patches/apply_patches.py, OPENRS_FW_VERSIONS) ──
+_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BASE_BIN="$(python3 "$_HERE/patches/fw_version.py" "$TARGET" --bin)" || { echo "ERROR: could not read the firmware version"; exit 1; }
+if [ -n "$RC_SUFFIX" ] && [[ "$BASE_BIN" == *-rc.* ]]; then
+    echo "ERROR: the version ($BASE_BIN) already carries an RC suffix; drop --rc or change OPENRS_FW_VERSIONS"
+    exit 1
+fi
 if [ -n "$RC_SUFFIX" ]; then
     OUTPUT_BIN="${BASE_BIN}-${RC_SUFFIX}.bin"
 else

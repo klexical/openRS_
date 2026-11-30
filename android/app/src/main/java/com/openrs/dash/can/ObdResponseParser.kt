@@ -19,6 +19,12 @@ import com.openrs.dash.data.VehicleState
  */
 object ObdResponseParser {
 
+    /**
+     * PCM DID 0x0462, wastegate duty cycle: data byte 4 × 100 / 128 %. The PCM answers two data bytes (#528); only the
+     * first is read. The one decode for the live poll and the DTC freeze frame (FreezeFrameParser), WgdcDecodeTest.
+     */
+    fun wgdcPercent(b4: Int): Double = b4 * 100.0 / 128.0
+
     private const val TAG = "OBD"
 
     private fun logMalformed(module: String, reason: String) {
@@ -91,7 +97,7 @@ object ObdResponseParser {
                     else   -> currentState.copy(tirePressRR = psi, tpmsLastUpdate = now).markFresh("tirePressRR")
                 })
             }
-            // TPMS sensor IDs — 4-byte ID per tire position, polled once on connect
+            // TPMS sensor IDs — 4-byte ID per tire position; re-read while a position is unmapped (#518, TpmsIdReads)
             0x280F, 0x2810, 0x2811, 0x2812 -> {
                 if (avail < 4) return
                 val sensorId = ((b4.toLong() shl 24) or
@@ -165,7 +171,8 @@ object ObdResponseParser {
                     s.tpmsSensorIdLR -> s.copy(tireTempLR = tempC, tirePressLR = psi, tpmsLastUpdate = now)
                         .markFresh("tireTempLR", "tirePressLR")
                     else -> {
-                        Log.d(TAG, "0x280B unknown sensor ID %08X".format(sensorId))
+                        // The ID is a vehicle identifier: never printed to logcat (#518, TpmsSensorIdLogRedactionTest)
+                        Log.d(TAG, "0x280B report from an unmapped sensor, dropped")
                         null
                     }
                 }
@@ -257,7 +264,7 @@ object ObdResponseParser {
                     etcAngleDesired = ((b4 shl 8) or b5) / 512.0
                 ).markFresh("etcAngleDesired"))
                 0x0462 -> onObdUpdate(currentState.copy(
-                    wgdcDesired = b4 * 100.0 / 128.0
+                    wgdcDesired = wgdcPercent(b4)
                 ).markFresh("wgdcDesired"))
                 0x03EC -> onObdUpdate(currentState.copy(
                     ignCorrCyl1 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0

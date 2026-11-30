@@ -9,6 +9,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+    id("io.github.takahirom.roborazzi")
 }
 
 // ── Release signing ───────────────────────────────────────────────────────────
@@ -173,9 +174,6 @@ android {
         unitTests.isReturnDefaultValues = true
         // #283: Robolectric tests that compose production UI (HeaderRecMarkerTest) need the app's drawables and fonts
         unitTests.isIncludeAndroidResources = true
-        // #505: the Robolectric suite keeps about 490 MB live by its end (themes and compositions it never frees), at the
-        // edge of Gradle's default 512 MB test heap; one more Compose test ran the release run out of memory on CI
-        unitTests.all { it.maxHeapSize = "1g" }
     }
 
     lint {
@@ -224,6 +222,8 @@ dependencies {
     // Runs on SDK 35, the app's target (app/src/test/resources/robolectric.properties); Java 17 (CI) suffices for it.
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.test:core:1.6.1")
+    // Screenshot tests of the main screens (src/testDebug/, goldens in src/testDebug/screenshots/); test-only, pinned
+    testDebugImplementation("io.github.takahirom.roborazzi:roborazzi:1.60.0")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation(composeBom)

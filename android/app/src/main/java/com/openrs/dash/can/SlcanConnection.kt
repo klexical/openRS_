@@ -85,6 +85,9 @@ class SlcanConnection(
     data class FirmwareStatus(val openRs: Boolean, val probing: Boolean, val label: String)
     private fun addDebugLine(line: String) = debugSink(line)
 
+    /** Set by [abort]: the connection is being stopped, so a read it ends writes no LINK_END line (#374). */
+    @Volatile private var aborted = false
+
     /** The transport of the attempt in progress (opening, handshaking or connected) — closed by [abort]. */
     @Volatile private var attemptTransport: SlcanTransport? = null
 
@@ -93,6 +96,7 @@ class SlcanConnection(
      * after its timeout. The caller cancels the collecting coroutine; this only makes that prompt.
      */
     fun abort() {
+        aborted = true                  // the read this close ends is a stop, not a drop: no LINK_END (#374)
         try { attemptTransport?.close() } catch (_: Exception) { }
     }
 
@@ -472,12 +476,8 @@ class SlcanConnection(
                     else moduleLedgers.getOrPut(responseId) { PcmRequestLedger() }
                 _ledgerFor = ::ledgerFor
                 possiblyDeliveredNoted.set(false)
-                /**
-                 * A non-PCM poll write: a Mode 22 read is registered in its module's ledger (response ID = request ID + 8
-                 * for every polled module) and withdrawn only when certainly not sent (#248); other lines pass through.
-                 */
-                suspend fun pollWrite(q: String) {
-                    val target = Mode22.request(q)
+                /** Writes [q]; a Mode 22 read ([target]) is registered first and returned, null if withdrawn or not a read. */
+                suspend fun rawPollWrite(q: String, target: Pair<Int, Int>?): PcmRequestLedger.Request? {
                     val ledger = target?.let { ledgerFor(it.first + 8) }
                     val req = target?.let { ledger!!.sent(it.second, clock()) }
                     val at = DiagnosticLogger.txStamp()
@@ -488,6 +488,34 @@ class SlcanConnection(
                         throw e
                     }
                     target?.let { DiagnosticLogger.countDidSent(it.first + 8, it.second) }                     // inventory (#253)
+                    return req
+                }
+                /**
+                 * One turn per module between the two pollers (#633): the BCM poller and the extended-session poller both
+                 * read the AWD module (0x703). A read waits, at most [PcmRequestLedger.REPLY_WINDOW_MS], for the other
+                 * poller's previous read to that module to get its final reply, so normally one is outstanding and its
+                 * NRC attributable. Two outstanding reads for different DIDs made every NRC ambiguous: neither was
+                 * resolved, both lapsed, and the module's ledger attributed nothing for the rest of the connection. A
+                 * poller never waits on its own read: its query gap already paces it, and its cycle stays as it was.
+                 */
+                class ModuleTurn { val lock = Mutex(); var last: PcmRequestLedger.Request? = null; var lastBy = "" }
+                val moduleTurns = java.util.concurrent.ConcurrentHashMap<Int, ModuleTurn>()
+                val BY_BCM = "bcm"; val BY_EXT = "ext"
+                /**
+                 * A non-PCM poll write: a Mode 22 read is registered in its module's ledger (response ID = request ID + 8
+                 * for every polled module) and withdrawn only when certainly not sent (#248); other lines pass through.
+                 */
+                suspend fun pollWrite(q: String, by: String) {
+                    val target = Mode22.request(q)
+                    if (target == null) { rawPollWrite(q, null); return }
+                    val turn = moduleTurns.getOrPut(target.first + 8) { ModuleTurn() }
+                    turn.lock.withLock {
+                        val prev = turn.last?.takeIf { turn.lastBy != by }
+                        if (prev != null) withTimeoutOrNull(PcmRequestLedger.REPLY_WINDOW_MS) { prev.reply.await() }
+                        turn.last = null
+                        turn.last = rawPollWrite(q, target)
+                        turn.lastBy = by
+                    }
                 }
                 /** Keeps a non-PCM module's ledger in step with its replies; true = the frame is the prober's NRC (taken). */
                 fun moduleReply(ledger: PcmRequestLedger, id: Int, d: ByteArray): Boolean {
@@ -504,19 +532,23 @@ class SlcanConnection(
                 }
 
                 // ── BCM OBD poller ────────────────────────────────────────
+                // TPMS sensor-ID reads (#518): all four on the first cycle, then only a position still unmapped in the
+                // state and only after the BCM answered since its last read, each at most TPMS_ID_MAX_SENDS times on this
+                // connection (read-only Mode 22 to 0x726)
+                val tpmsIdReads = TpmsIdReads()
                 val obdJob = launch {
                     delay(ObdConstants.BCM_INITIAL_DELAY_MS)
-                    ObdConstants.BCM_TPMS_ID_QUERIES.forEach { q ->
-                        try { pollWrite(q) } catch (_: Exception) { }
-                        delay(ObdConstants.BCM_QUERY_GAP_MS)
-                    }
                     while (isActive) {
+                        tpmsIdReads.due(getCurrentState()).forEach { q ->
+                            try { pollWrite(q, BY_BCM) } catch (_: Exception) { }
+                            delay(ObdConstants.BCM_QUERY_GAP_MS)
+                        }
                         ObdConstants.BCM_QUERIES.forEach { q ->
-                            try { pollWrite(q) } catch (_: Exception) { }
+                            try { pollWrite(q, BY_BCM) } catch (_: Exception) { }
                             delay(ObdConstants.BCM_QUERY_GAP_MS)
                         }
                         ObdConstants.AWD_QUERIES.forEach { q ->
-                            try { pollWrite(q) } catch (_: Exception) { }
+                            try { pollWrite(q, BY_BCM) } catch (_: Exception) { }
                             delay(ObdConstants.BCM_QUERY_GAP_MS)
                         }
                         delay(ObdConstants.BCM_POLL_INTERVAL_MS)
@@ -604,25 +636,25 @@ class SlcanConnection(
                     var odometerPolled = false
                     while (isActive) {
                         if (!odometerPolled) {
-                            try { pollWrite(ObdConstants.EXT_SESSION_BCM);   delay(ObdConstants.EXT_SESSION_GAP_MS)
-                                  pollWrite(ObdConstants.BCM_QUERY_ODOMETER); delay(ObdConstants.EXT_QUERY_GAP_MS)
+                            try { pollWrite(ObdConstants.EXT_SESSION_BCM, BY_EXT);   delay(ObdConstants.EXT_SESSION_GAP_MS)
+                                  pollWrite(ObdConstants.BCM_QUERY_ODOMETER, BY_EXT); delay(ObdConstants.EXT_QUERY_GAP_MS)
                                   odometerPolled = true } catch (_: Exception) { }
                         }
-                        try { pollWrite(ObdConstants.EXT_SESSION_AWD);   delay(ObdConstants.EXT_SESSION_GAP_MS)
-                              pollWrite(ObdConstants.AWD_QUERY_RDU_STATUS); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
-                        try { pollWrite(ObdConstants.EXT_SESSION_PSCM);  delay(ObdConstants.EXT_SESSION_GAP_MS)
-                              pollWrite(ObdConstants.PSCM_QUERY_PDC);    delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                        try { pollWrite(ObdConstants.EXT_SESSION_AWD, BY_EXT);   delay(ObdConstants.EXT_SESSION_GAP_MS)
+                              pollWrite(ObdConstants.AWD_QUERY_RDU_STATUS, BY_EXT); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                        try { pollWrite(ObdConstants.EXT_SESSION_PSCM, BY_EXT);  delay(ObdConstants.EXT_SESSION_GAP_MS)
+                              pollWrite(ObdConstants.PSCM_QUERY_PDC, BY_EXT);    delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
                         if (fengMisses.get() < PROBE_TIMEOUT_CYCLES) {
-                            try { pollWrite(ObdConstants.EXT_SESSION_FENG);  delay(ObdConstants.EXT_SESSION_GAP_MS)
-                                  pollWrite(ObdConstants.FENG_QUERY_STATUS); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                            try { pollWrite(ObdConstants.EXT_SESSION_FENG, BY_EXT);  delay(ObdConstants.EXT_SESSION_GAP_MS)
+                                  pollWrite(ObdConstants.FENG_QUERY_STATUS, BY_EXT); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
                             if (fengMisses.incrementAndGet() >= PROBE_TIMEOUT_CYCLES) {
                                 onObdUpdate(getCurrentState().copy(fengTimedOut = true))
                             }
                         }
                         if (rsprotMisses.get() < PROBE_TIMEOUT_CYCLES) {
                             ObdConstants.RSPROT_PROBE_QUERIES.forEach { q ->
-                                try { pollWrite(ObdConstants.EXT_SESSION_RSPROT); delay(ObdConstants.EXT_SESSION_GAP_MS)
-                                      pollWrite(q);                               delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                                try { pollWrite(ObdConstants.EXT_SESSION_RSPROT, BY_EXT); delay(ObdConstants.EXT_SESSION_GAP_MS)
+                                      pollWrite(q, BY_EXT);                               delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
                             }
                             if (rsprotMisses.incrementAndGet() >= PROBE_TIMEOUT_CYCLES) {
                                 onObdUpdate(getCurrentState().copy(rsprotTimedOut = true))
@@ -668,6 +700,10 @@ class SlcanConnection(
                     DiagnosticLogger.event("FIRMWARE", "Reply recognized: openRS_ $version after probe " +
                         "${probesSent.get()} of $probeTotal ($kind, +${fromAttempt()} ms" +
                         "${if (verdictDone.get()) ", late reply after the verdict" else ""})")
+                    if (FirmwareStartupRestore.mayRestoreModes("openRS_ $version")) {
+                        DiagnosticLogger.event("FIRMWARE", "Older than USB v1.62 / PRO v1.3: may change the drive mode " +
+                            "and ESC by itself at start-up (#628)")
+                    }
                 }
                 publish(FirmwareStatus(openRs = false, probing = true, label = transport.stockFirmwareLabel))
                 if (firstLine != null && firstLine.startsWith("OPENRS:")) detected(firstLine)
@@ -705,11 +741,17 @@ class SlcanConnection(
                 }
 
                 // ── Main frame loop ───────────────────────────────────────
+                var lastLineAt = monotonicClock()           // #374: the silence before a read ends is measured from here
+                var readFailure: Exception? = null
+                var readEnded = false
                 try {
                     while (currentCoroutineContext().isActive) {
-                        val line = try { transport.readLine() } catch (e: Exception) {
-                            android.util.Log.d("SLCAN", "readLine failed", e); null
-                        }?.removePrefix("\n") ?: break     // the firmware ends OPENRS: with CR LF: the LF leads the next line
+                        val raw = try { transport.readLine() } catch (e: Exception) {
+                            android.util.Log.d("SLCAN", "readLine failed", e); readFailure = e; null
+                        }
+                        if (raw == null) { readEnded = true; break }
+                        lastLineAt = monotonicClock()
+                        val line = raw.removePrefix("\n")     // the firmware ends OPENRS: with CR LF: the LF leads the next line
 
                         if (line.startsWith("OPENRS:")) {
                             detected(line)
@@ -734,6 +776,12 @@ class SlcanConnection(
                         }
 
                         framing.accepted()
+                        // Well-formed but shorter than its ID's decoder reads: a spliced line whose leftover length
+                        // matched its DLC digit (#551). Refused and counted with the refused frame lines
+                        if (CanDecoder.shorterThanDecoderNeeds(frame.first, frame.second.size)) {
+                            DiagnosticLogger.countRefusedShortFrame()
+                            continue
+                        }
                         gaps.onFrame(monotonicClock()).let { if (it.isNotEmpty()) logGaps(it) }
 
                         // The prober's own positive reply: response ID + 62 + DID (#250); anything else takes the normal path
@@ -769,6 +817,7 @@ class SlcanConnection(
                         }
 
                         if (frame.first == ObdConstants.BCM_RESPONSE_ID) {
+                            tpmsIdReads.bcmAnswered()               // the BCM is answering: re-reads may be spent (#518)
                             val (reassembled, isFF, isSF) = bcmIsoTp.feed(frame.second)
                             if (isFF) {
                                 try { writeLogged(transport, ObdConstants.BCM_FLOW_CONTROL) } catch (_: Exception) {}
@@ -889,6 +938,12 @@ class SlcanConnection(
                             debugCount = 0
                             debugTimer = now
                         }
+                    }
+                    // #374: the read ended by itself — one line with why and the silence before it. Not for a stop (abort
+                    // closes the transport first, then the job is cancelled) and not for a cancellation
+                    if (readEnded && !aborted && currentCoroutineContext().isActive) {
+                        DiagnosticLogger.event(LinkEnd.TYPE,
+                            LinkEnd.line(readFailure, transport.readEnd, monotonicClock() - lastLineAt, transport.kind))
                     }
                 } finally {
                     logGaps(gaps.onEnd(monotonicClock()))
