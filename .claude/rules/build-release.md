@@ -107,8 +107,11 @@ paths:
   (what it checks and the device quirks it works around: its header; `scripts/test-demo-smoke.sh` pins it) only for the
   label `emulator-smoke`. Read its result from the Actions runs of `emulator-smoke.yml` for the PR's head SHA, the newest
   run whose job did not skip: adding any other label starts a run whose job is skipped, under the same check name, and
-  the PR's check list can show that "skipped" over a red smoke. It uploads nothing; screenshots as run artifacts are the
-  owner's call (what leaves the runner). It reads the UI text tree, not pixels, so a covered node still reads as shown.
+  the PR's check list can show that "skipped" over a red smoke. It uploads only demo-mode screenshots, the artifact
+  `emulator-screens` kept 7 days (the owner's decision, 2026-11-30); anything more leaving the runner, or a longer
+  retention, is the owner's call again. Its checks read the UI text tree, not pixels, so a covered node still reads as
+  shown: the screenshots are for a person to look at. Its TRIP frame figures (#520) come from an emulator drawing in
+  software: compare TRIP with DRIVE within one run, never with a phone's export.
   CI's build job does not run its test
 - **Unit-test heap is Gradle's default 512 MB (#505)** — `android/app/build.gradle.kts` sets no `maxHeapSize` for the
   unit-test JVM, and the suite ends well under it. A run that slows to tens of minutes is the heap, not a hung test: read

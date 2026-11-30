@@ -16,8 +16,16 @@
 #   6. After every step: the app's process is the one started (not gone, not restarted), and the log since the cold start
 #      has no verifier rejection, fatal exception, ANR or native fatal signal of the app. The app's activity must be the
 #      resumed one after the start and at the end.
-# What it prints: step names, tab and scenario names, counts, coordinates, package names. Never a dump, a screenshot or
-# the whole device log: a failure prints only the log's crash lines and the app's own process lines (the last 40), with
+#   7. Frame timing (#520), a report that fails nothing: on DRIVE in demo driving, then on TRIP with a 3,600-point
+#      recording (`--es trippreview recording:3600`), the window's frames are reset (`dumpsys gfxinfo <pkg> reset`), left
+#      to run for SMOKE_FRAMES_S (20 s) and read back: frames, janky, 50th / 90th / 99th percentile and the frames over
+#      32 ms (the histogram's buckets above 32 ms, #520's edge). The emulator draws in software (swangle), so the figures
+#      compare tabs within one run; they are not a phone's.
+# Screenshots (owner decision 2026-11-30: demo mode only, a run artifact kept 7 days): with SMOKE_SHOTS_DIR set, one PNG
+# per tab (paused), demo scenario, trip preview and the frame check's TRIP, written there as NN-<what>.png; the workflow
+# uploads that folder. Without it no screenshot is taken. A screenshot is never printed or read back here.
+# What it prints: step names, tab and scenario names, counts, coordinates, package names, frame figures. Never a dump, a
+# screenshot or the whole device log: a failure prints only the log's crash lines and the app's own process lines (the last 40), with
 # any line naming a key
 # left out and key-shaped values redacted, as launch-check.sh does. Nothing is written outside a temporary folder, which
 # is removed. Every adb call runs under `timeout` with a step name. One line goes to $GITHUB_STEP_SUMMARY when set.
@@ -30,6 +38,9 @@ PKG=com.openrs.dash.debug; ACTIVITY=com.openrs.dash.ui.MainActivity; COMPONENT="
 ADB_LIMIT_S="${SMOKE_ADB_LIMIT_S:-60}"; SETTLE_S="${SMOKE_SETTLE_S:-10}"; STEP_S="${SMOKE_STEP_S:-3}"
 FRAME_S="${SMOKE_FRAME_S:-6}"   # after `at:2.5`: the replay runs from 0 in real time before it pauses
 RETRY_S="${SMOKE_RETRY_S:-10}"
+FRAMES_S="${SMOKE_FRAMES_S:-20}"   # each frame-timing window (#520)
+SHOTS_DIR="${SMOKE_SHOTS_DIR-}"; SHOTS=0
+FRAME_POINTS=3600                  # #520's hour-long recording at 1 Hz
 # Six tries, 10 s apart: on the runner's API 36 image a read can find no tree for the app's window for a while after
 # the cold start, although the app is resumed and focused; a read that works takes up to about 40 s there
 DUMP_TRIES=6
@@ -77,6 +88,9 @@ if [ -d "$APK" ]; then
   APK=$(find "$APK" -maxdepth 1 -name '*.apk')
 fi
 [ -f "$APK" ] || { echo "::error::no APK at $APK"; exit 1; }
+if [ -n "$SHOTS_DIR" ]; then
+  mkdir -p "$SHOTS_DIR" && [ -z "$(ls -A "$SHOTS_DIR")" ] || { echo "::error::SMOKE_SHOTS_DIR $SHOTS_DIR is not an empty folder"; exit 1; }
+fi
 command -v adb >/dev/null 2>&1 || { echo "::error::adb is not on PATH"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "::error::python3 is not on PATH (the UI dump reader)"; exit 1; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/demo-smoke.XXXXXX")
@@ -174,6 +188,40 @@ tap() {   # tap <where> "<x> <y>"
   [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || fail "$1: no position to tap ('$2')"
   call "the tap $1 ($x, $y)" shell input tap "$x" "$y"
 }
+# shot <what>: with SHOTS_DIR set, the screen as SHOTS_DIR/NN-<what>.png (a PNG, or the run fails); nothing is printed of it
+shot() {
+  [ -n "$SHOTS_DIR" ] || return 0
+  local name f st=0
+  name=$(tr -c 'A-Za-z0-9_.-' '-' <<<"$1" | tr -s '-' | sed 's/-*$//' | cut -c1-60)
+  SHOTS=$((SHOTS + 1)); f="$SHOTS_DIR/$(printf '%02d' "$SHOTS")-$name.png"; STEP="the screenshot $1"
+  timeout "$ADB_LIMIT_S" adb exec-out screencap -p > "$f" 2> "$WORK/err" || st=$?
+  [ "$st" -eq 0 ] || fail "the screenshot $1: adb exec-out screencap failed (exit $st)"
+  [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] || fail "the screenshot $1 is not a PNG"
+}
+# gfx_figure <label>: the first number after "<label>:" in the last gfxinfo read (sed -n 1p reads to the end: no SIGPIPE)
+gfx_figure() { sed -n "s/^ *$1: *\([0-9]*\).*/\1/p" <<<"$OUT" | sed -n 1p; }
+# frames <where>: the app's frames over the next FRAMES_S, from `dumpsys gfxinfo` (reset first); one line of figures
+frames() {
+  local total janky p50 p90 p99 over
+  call "resetting the frame counters $1" shell dumpsys gfxinfo "$PKG" reset
+  pause "measuring frames $1" "$FRAMES_S"
+  call --private "reading the frame counters $1" shell dumpsys gfxinfo "$PKG"
+  total=$(gfx_figure "Total frames rendered")
+  janky=$(gfx_figure "Janky frames")
+  p50=$(gfx_figure "50th percentile")
+  p90=$(gfx_figure "90th percentile")
+  p99=$(gfx_figure "99th percentile")
+  # the first HISTOGRAM line is the app's (later ones, per window or GPU, are left alone): buckets "<ms>ms=<count>"
+  over=$(grep -m 1 '^ *HISTOGRAM:' <<<"$OUT" | grep -o -E '[0-9]+ms=[0-9]+' \
+    | awk -F'ms=' '$1 > 32 { n += $2 } END { print n + 0 }' || true)
+  if [ -z "$total" ]; then
+    echo "::warning::frame timing $1: no 'Total frames rendered' in dumpsys gfxinfo (the format changed?)"
+    summary "| $1 | — | — | — | — | — |"; return 0
+  fi
+  local pct="—"; [ "$total" -gt 0 ] && pct="$(( over * 100 / total ))%"
+  echo "Frames $1: $total in ${FRAMES_S} s; janky ${janky:-?}; over 32 ms ${over:-?} ($pct); 50th ${p50:-?} ms, 90th ${p90:-?} ms, 99th ${p99:-?} ms"
+  summary "| $1 | $total | ${janky:-?} | ${over:-?} ($pct) | ${p50:-?} / ${p90:-?} / ${p99:-?} ms |"
+}
 need_demo() { [ "$(fact demo)" = 1 ] || fail "$1: no DEMO label in the UI dump (the header must say DEMO in demo mode)"; }
 
 # 1. Set up, install, prove the installed file
@@ -228,6 +276,7 @@ for t in $TABS; do
   alive "on $t"; log_check "on $t"
   case "$(fact selectedby)" in clickable) by="the only tab not clickable" ;; *) by="its selected flag" ;; esac
   echo "Tab $t: selected ($by), DEMO shown, process $PID1, log clean"
+  shot "tab-$t"
 done
 cp "$WORK/facts" "$WORK/tab-facts"
 
@@ -235,15 +284,28 @@ cp "$WORK/facts" "$WORK/tab-facts"
 cp "$WORK/tab-facts" "$WORK/facts"; tap "on the DRIVE tab" "$(fact tab.DRIVE)"
 for s in $SCENARIOS; do
   intent demo "$s"; pause "in demo $s" "$((STEP_S * 2))"
-  alive "in demo $s"; log_check "in demo $s"
+  alive "in demo $s"; log_check "in demo $s"; shot "demo-$s"
   echo "Demo $s: process $PID1, log clean"
 done
 cp "$WORK/tab-facts" "$WORK/facts"; tap "on the TRIP tab" "$(fact tab.TRIP)"
 for p in $PREVIEWS; do
   intent trippreview "$p"; pause "in trippreview $p" "$((STEP_S * 2))"
-  alive "in trippreview $p"; log_check "in trippreview $p"
+  alive "in trippreview $p"; log_check "in trippreview $p"; shot "trip-$p"
   echo "Trip preview $p: process $PID1, log clean"
 done
+intent trippreview off
+
+# 5b. Frame timing (#520, header item 7): a report, never a failure. DRIVE live, then TRIP with an hour-long recording
+summary "| Frames ($FRAMES_S s each, emulator, software rendering) | frames | janky | over 32 ms | 50th / 90th / 99th |"
+summary "|---|---|---|---|---|"
+cp "$WORK/tab-facts" "$WORK/facts"; tap "on the DRIVE tab" "$(fact tab.DRIVE)"
+intent demo driving; pause "on DRIVE before the frames" "$STEP_S"
+frames "on DRIVE (demo driving)"
+alive "after the DRIVE frames"; log_check "after the DRIVE frames"
+tap "on the TRIP tab" "$(fact tab.TRIP)"
+intent trippreview "recording:$FRAME_POINTS"; pause "on TRIP before the frames" "$((STEP_S * 2))"
+frames "on TRIP (a $FRAME_POINTS-point recording)"
+alive "after the TRIP frames"; log_check "after the TRIP frames"; shot "trip-recording-$FRAME_POINTS"
 intent trippreview off
 
 # 6. The end: paused again, read once more
@@ -255,4 +317,5 @@ resumed "at the end"
 alive "at the end"; log_check "at the end"
 n_tabs=$(wc -w <<<"$TABS" | tr -d ' '); n_s=$(wc -w <<<"$SCENARIOS" | tr -d ' '); n_p=$(wc -w <<<"$PREVIEWS" | tr -d ' ')
 echo "Emulator smoke OK: $n_tabs tabs, $n_s demo scenarios, $n_p trip previews; process $PID1 throughout; $CHECKS log checks clean"
+[ -z "$SHOTS_DIR" ] || echo "Screenshots: $SHOTS PNG files for the run's artifact"
 summary "Emulator smoke passed: $n_tabs tabs, $n_s demo scenarios, $n_p trip previews, one process throughout, $CHECKS log checks with no verifier rejection, fatal exception, ANR or fatal signal (demo mode, emulator, no adapter)"
