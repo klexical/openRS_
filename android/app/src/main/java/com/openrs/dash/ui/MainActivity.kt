@@ -250,7 +250,17 @@ class MainActivity : ComponentActivity() {
             var settingsOpen    by remember { mutableStateOf(false) }
             var settingsAtConnection by remember { mutableStateOf(false) }
             var showCustomDash  by remember { mutableStateOf(false) }
-            var dockOpen        by remember { mutableStateOf(false) }
+            var stageOpen       by remember { mutableStateOf(false) }
+            // The Mode stage's first-use hint: the closed header control breathes until the stage has been opened twice
+            val appCtx = androidx.compose.ui.platform.LocalContext.current
+            var stageOpens      by remember { mutableIntStateOf(ModeStageHints.opens(appCtx)) }
+            var stageTip        by remember { mutableStateOf(false) }
+            // The tip follows a close only: the first composition (closed) is not one, so a cold start shows no tip
+            var stageWasOpen    by remember { mutableStateOf(false) }
+            LaunchedEffect(stageOpen) {
+                if (stageOpen) { ModeStageHints.noteOpened(appCtx); stageOpens++; stageWasOpen = true }
+                else if (stageWasOpen && stageOpens in 1..ModeStageHints.LEARNED) { stageTip = true; kotlinx.coroutines.delay(3_000); stageTip = false }
+            }
             val isFw            by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
             val demo            by DemoMode.status.collectAsState()
             val demoCollapsed   by DemoMode.controlsCollapsed.collectAsState()
@@ -348,9 +358,11 @@ class MainActivity : ComponentActivity() {
                                         link         = link,
                                         cancelable   = cancelable,
                                         driveState   = headerDriveState,
-                                        onModeClick  = { dockOpen = !dockOpen },
-                                        onPullDown   = { dockOpen = true },
-                                        demoActive   = demo.active
+                                        onModeClick  = { stageOpen = !stageOpen },
+                                        onPullDown   = { stageOpen = true },
+                                        demoActive   = demo.active,
+                                        stageOpen    = stageOpen,
+                                        stageHint    = stageOpens < ModeStageHints.LEARNED,
                                     )
 
                                     if (demo.active && demoCollapsed) {
@@ -369,36 +381,19 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     // rc.2: anomaly surface sits below the header so it can't steal the
-                                    // MODE/ESC pills. Priority: e-brake > LC > update.
+                                    // mode + ESC control. Priority: e-brake > LC > update.
                                     AnomalyStrip(vs)
 
-                                    // ── Quick Mode Dock ──────────────────
-                                    AnimatedVisibility(
-                                        visible = dockOpen,
-                                        enter = expandVertically(
-                                            animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
-                                        ) + fadeIn(),
-                                        exit = shrinkVertically(tween(200)) + fadeOut(tween(200))
-                                    ) {
-                                        DriveModeDock(
-                                            vs = vs,
-                                            canControl = isFw && vs.isConnected,
-                                            firmwareApi = service?.firmwareApi,
-                                            snackbarHostState = snackbarHostState,
-                                            onDismiss = { dockOpen = false }
-                                        )
-                                    }
+                                    // Back closes the Mode stage and stays on this screen; the mode is untouched.
+                                    // Disabled while closed, so Back works as usual again.
+                                    BackHandler(enabled = stageOpen) { stageOpen = false }
 
-                                    // Back closes an open dock (like the scrim) and stays on this screen; the
-                                    // mode is untouched. Disabled while closed, so Back works as usual again.
-                                    BackHandler(enabled = dockOpen) { dockOpen = false }
-
+                                    // The Mode stage drops over the page (nothing under it moves); the header control closes it
+                                    Box(Modifier.weight(1f)) {
+                                    Column(Modifier.fillMaxSize()) {
                                     WifiCoexistenceBanner()
                                     // Auto-dismiss dock on tab change
-                                    LaunchedEffect(selectedTab) { dockOpen = false }
+                                    LaunchedEffect(selectedTab) { stageOpen = false }
 
                                     // TRIP on screen at all (settled or mid-swipe) — pinned off-screen pages don't count
                                     val tripVisible by remember {
@@ -469,21 +464,25 @@ class MainActivity : ComponentActivity() {
                                                     requestCaptureOn = requestCaptureOn,
                                                     onRequestCapture = service?.let { svc -> { on: Boolean -> svc.setRequestCapture(on) } },
                                                     onResetSession = { service?.resetSession() },
-                                                    onOpenDock = { dockOpen = true },
-                                                )
-                                            }
-                                            // Scrim overlay — tap to dismiss dock
-                                            if (dockOpen) {
-                                                Box(
-                                                    Modifier.fillMaxSize()
-                                                        .background(Color.Black.copy(alpha = 0.12f))
-                                                        .clickable(
-                                                            interactionSource = remember { MutableInteractionSource() },
-                                                            indication = null
-                                                        ) { dockOpen = false }
+                                                    onOpenStage = { stageOpen = true },
                                                 )
                                             }
                                         }
+                                    }
+                                    }
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = stageOpen,
+                                        enter = slideInVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) { -it } + fadeIn(tween(180)),
+                                        exit = slideOutVertically(tween(220)) { -it } + fadeOut(tween(200)),
+                                    ) {
+                                        ModeStage(
+                                            vs = vs,
+                                            canControl = isFw && vs.isConnected,
+                                            firmwareApi = service?.firmwareApi,
+                                            snackbarHostState = snackbarHostState,
+                                        )
+                                    }
+                                    ModeStageTip(visible = stageTip && !stageOpen)
                                     }
                                 }
 
@@ -608,14 +607,12 @@ class MainActivity : ComponentActivity() {
 // HEADER — v2.2.7-rc.2
 //
 // Geometry:
-//   [logo] · · · [MODE pill] [ESC pill] · · · [REC | connPill | cog]
+//   [logo] · · · [mode + ESC control] · · · [REC | connPill | cog]
 //
-// MODE/ESC are always visible when connected; disconnected renders dim
-// placeholder pills + "TAP TO CONNECT" gets surfaced in the AnomalyStrip
-// below the header. Anomalies (e-brake / LC / update / reconnect)
-// slide down into AnomalyStrip — the header itself never changes shape.
+// The one mode + ESC control (ModeStageHeader.kt) shows dashes while disconnected. The header itself never changes
+// shape.
 //
-// Pulling down ≥40dp on the header opens the DriveModeDock from any tab.
+// Tapping the control, or pulling down ≥40dp on the header, opens the Mode stage (ModeStage.kt) from any tab.
 // ═══════════════════════════════════════════════════════════════════════════
 
 /** The colours of the app's message bar (#368): the theme's own, never Material's default inverse surface. */
@@ -665,7 +662,11 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
     driveState: com.openrs.dash.data.DriveState = com.openrs.dash.data.DriveState(),
     onModeClick: () -> Unit = {},
     onPullDown: () -> Unit = {},
-    demoActive: Boolean = false
+    demoActive: Boolean = false,
+    /** The Mode stage is open: the header control's arrows point up. */
+    stageOpen: Boolean = false,
+    /** The closed control breathes until the driver has learned it (MainActivity; off in tests and screenshots). */
+    stageHint: Boolean = false,
 ) {
     val accent = LocalThemeAccent.current
 
@@ -821,9 +822,10 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
     HeaderRow(
         reserveRecDot = driveState.isRecording,
         // MODE + ESC pills (placeholder when offline); HeaderRow asks for the compact form only when the REC dot needs it
-        pills = { compact -> HeaderModeEscPills(vs, accent, onModeClick, compact) },
+        pills = { compact -> HeaderModeControl(vs, accent, onModeClick, open = stageOpen, hint = stageHint,
+            progress = ModeStageShared.progress.floatValue, compact = compact) },
         worstCase = { connected ->
-            HeaderModeEscPills(vs, accent, {}, compact = true, worst = connected)
+            HeaderModeControl(vs, accent, {}, compact = true, worst = connected)
             linkPill(when {
                 demoActive && connected -> "DEMO"
                 demoActive              -> "DEMO \u00B7 $longestLink"
@@ -1037,7 +1039,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
 }
 
 /**
- * The header row (#224) — slots: wordmark, MODE/ESC pills ([pills]), REC, link pill, Settings cog. Measured by priority, not
+ * The header row (#224) — slots: wordmark, the mode + ESC control ([pills]), REC, link pill, Settings cog. Measured by priority, not
  * left to right: the wordmark, cog, link pill and pills take their own widths; REC gets what is left (it clips, so
  * a long time or distance can't push anything out). The cog sits at the right edge, the link pill and REC to its left.
  *
@@ -1114,84 +1116,6 @@ private fun HeaderRow(
             val lo = logo.width + gap; val hi = recX - gap - pillsP.width
             pillsP.placeRelative(((c.maxWidth - pillsP.width) / 2).coerceIn(lo, maxOf(lo, hi)), y(pillsP))
         }
-    }
-}
-
-@Composable
-private fun HeaderModeEscPills(
-    vs: VehicleState, accent: Color, onModeClick: () -> Unit, compact: Boolean = false,
-    /** #283: null = the real pills; true / false = the longest labels possible while connected / not (measured only) */
-    worst: Boolean? = null,
-) {
-    val connected = worst ?: vs.isConnected
-    // Calm cockpit: the selected mode is a reading (ink), not an alert — TRACK in amber read as a
-    // warning. ESC keeps its existing colours for reduced stability control (Sport / Launch / Off).
-    val modeColor = if (connected) Frost else Dim
-    val esc = vs.escStatus
-    val escKnown = connected && esc.isKnown
-    val escColor = when {
-        !escKnown                   -> Dim
-        esc == EscStatus.OFF        -> Orange
-        esc == EscStatus.PARTIAL    -> Warn
-        else                        -> Frost
-    }
-    val modeValue = when {
-        !connected     -> "\u2014"
-        worst == true  -> DriveMode.entries.map { it.label.uppercase() }.maxBy { it.length }
-        else           -> vs.driveMode.label.uppercase()
-    }
-    // The mode names are self-describing; the MODE caption only labels the offline placeholder.
-    // ESC = Ford's names (Normal / Sport / Off); unknown (no 0x1C0 yet, raw 3) = the placeholder. The ESC setting is its own
-    // reading, independent of the drive mode, so its pill never repeats the MODE pill's word: Normal (ESC fully on) is the
-    // traction symbol alone — like the car's cluster, which flags only a reduced or off ESC — and Sport / Off add the word.
-    // What TalkBack says always names it: "Stability control: Sport" (REQ-rc8-esc-owner-wording).
-    val escValue = when {
-        worst == true          -> EscStatus.entries.filter { it.isKnown && it != EscStatus.ON }.map { it.label.uppercase() }.maxBy { it.length }
-        !escKnown              -> "\u2014"
-        esc == EscStatus.ON    -> ""
-        else                   -> esc.label.uppercase()
-    }
-    val escSpoken = "Stability control: " + if (escKnown) esc.label else "unknown"
-
-    // A measured-only copy (worst-case labels) is never placed and must say nothing to TalkBack
-    Row(Modifier.then(if (worst == null) Modifier.testTag("headerPills") else Modifier.clearAndSetSemantics { }),
-        verticalAlignment = Alignment.CenterVertically) {
-        val pending = com.openrs.dash.can.driveModePending.value != null
-        val pulseT = rememberInfiniteTransition(label = "modeBar")
-        val animAlpha by pulseT.animateFloat(
-            initialValue = 0.3f, targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(2000, easing = EaseInOut), RepeatMode.Reverse),
-            label = "modeBarA"
-        )
-
-        val barAlpha = if (pending) animAlpha else 0f
-        StatusPill(
-            label = if (connected) null else "MODE",
-            value = modeValue,
-            valueColor = modeColor,
-            onClick = if (connected) onModeClick else null,
-            pulseBarColor = if (pending) accent else null,
-            pulseBarAlpha = barAlpha,
-            chevron = connected,
-            compact = compact
-        )
-        Spacer(Modifier.width(if (compact) 1.dp else 2.dp))
-        // ESC = the sheet's TRACTION symbol (the dash telltale for stability control), in the ESC state colour
-        StatusPill(
-            label = null,
-            value = escValue,
-            valueColor = escColor,
-            onClick = null,
-            icon = RsIcon.TRACTION,
-            iconTone = when {
-                !escKnown -> IconTone.UNAVAILABLE
-                esc == EscStatus.OFF -> IconTone.CRITICAL
-                esc == EscStatus.PARTIAL -> IconTone.WARNING
-                else -> IconTone.NORMAL
-            },
-            description = escSpoken,
-            compact = compact,
-        )
     }
 }
 
@@ -1281,66 +1205,6 @@ private sealed class AnomalyKind {
             platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
             lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
                 androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.Both)))
-    }
-}
-
-/**
- * Header status chip: neutral surface + hairline (the value carries any state colour), 9 / 10 sp text
- * (was 7 / 8). A tappable chip's target spans the full header height; [chevron] marks the MODE dock.
- */
-@Composable private fun StatusPill(
-    label: String?,
-    value: String,
-    valueColor: Color,
-    onClick: (() -> Unit)?,
-    pulseBarColor: Color? = null,
-    pulseBarAlpha: Float = 1f,
-    chevron: Boolean = false,
-    icon: RsIcon? = null,
-    iconTone: IconTone = IconTone.NORMAL,
-    description: String? = null,
-    /** #283: tighter padding when the header has no room left for the REC dot — the text is never cut */
-    compact: Boolean = false,
-) {
-    val shape = RoundedCornerShape(6.dp)
-    Box(
-        Modifier
-            .fillMaxHeight()
-            .then(if (onClick != null) Modifier.pressClick { onClick() }.padding(horizontal = 4.dp) else Modifier),
-        contentAlignment = Alignment.Center
-    ) {
-    Box(
-        Modifier
-            .background(Surf2, shape)
-            .border(CardBorder, Brd.copy(alpha = borderAlpha(0.6f)), shape)
-            .padding(horizontal = if (compact) 4.dp else 8.dp, vertical = 4.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)
-        ) {
-            icon?.let { TelemetryIcon(it, iconTone, 13.dp, contentDescription = description) }
-            label?.let { MonoLabel(it, 9.sp, Dim, letterSpacing = 0.3.sp) }
-            // A pill with a spoken description (ESC: "Stability control: Sport") says it once — the visible word is silent
-            if (value.isNotEmpty()) MonoLabel(value, 10.sp, valueColor, FontWeight.Bold, 0.3.sp,
-                modifier = if (description != null) Modifier.clearAndSetSemantics { } else Modifier)
-            if (chevron) MonoLabel("\u25BE", 9.sp, Dim)
-        }
-        // Pulsing accent bar at bottom (MODE pill)
-        if (pulseBarColor != null) {
-            Box(Modifier.matchParentSize()) {
-                Box(
-                    Modifier.align(Alignment.BottomCenter)
-                        .fillMaxWidth(0.6f).height(1.5.dp)
-                        .offset(y = 1.dp)
-                        .background(
-                            pulseBarColor.copy(alpha = pulseBarAlpha),
-                            RoundedCornerShape(bottomStart = 2.dp, bottomEnd = 2.dp)
-                        )
-                )
-            }
-        }
-    }
     }
 }
 

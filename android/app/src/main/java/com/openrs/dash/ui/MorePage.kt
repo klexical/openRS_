@@ -75,7 +75,7 @@ import kotlinx.coroutines.launch
     p: UserPrefs,
     snackbarHostState: SnackbarHostState,
     firmwareApi: FirmwareCommandSender? = null,
-    onOpenDock: () -> Unit = {},
+    onOpenStage: () -> Unit = {},
 ) {
     val isFw   by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
     val fwLabel by OpenRSDashApp.instance.firmwareVersionLabel.collectAsState()
@@ -134,7 +134,7 @@ import kotlinx.coroutines.launch
                                 )
                                 .pressClick(enabled = canControl) {
                                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                                    onOpenDock()
+                                    onOpenStage()
                                 }
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center
@@ -187,16 +187,7 @@ import kotlinx.coroutines.launch
                                                 { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value })
                                             DiagnosticLogger.event("ESC_CMD", com.openrs.dash.can.EscCommand.describe(status, outcome))
                                             pendingEsc = null                     // before the message, which suspends until it ends
-                                            when (outcome) {
-                                                is com.openrs.dash.can.EscCommand.Outcome.Confirmed -> Unit
-                                                is com.openrs.dash.can.EscCommand.Outcome.NotConfirmed -> snackbarHostState.showSnackbar(
-                                                    if (outcome.observed == status) "Adapter accepted ESC ${status.label}. The car reports it, but not on two frames since the request"
-                                                    else "Adapter accepted ESC ${status.label}, but the car reports ESC ${outcome.observed.label}")
-                                                com.openrs.dash.can.EscCommand.Outcome.Refused -> snackbarHostState.showSnackbar("ESC state unknown — nothing sent")
-                                                com.openrs.dash.can.EscCommand.Outcome.Busy -> snackbarHostState.showSnackbar("An ESC change is already in progress — try again")
-                                                com.openrs.dash.can.EscCommand.Outcome.ConnectionLost -> snackbarHostState.showSnackbar("Connection lost — ESC not confirmed")
-                                                else -> snackbarHostState.showSnackbar("ESC command failed")
-                                            }
+                                            ModeStageRules.escOutcomeMessage(status, outcome)?.let { snackbarHostState.showSnackbar(it) }
                                         }
                                     }
                                     .heightIn(min = 48.dp)

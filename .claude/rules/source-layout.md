@@ -89,7 +89,7 @@ can/
   DriveCommand.kt         — Shared drive mode command flow: executeDriveModeChange() suspend function
                             Accepts FirmwareCommandSender → 2s settle → 15s CAN poll → offer (no further
                             command without the driver's tap, #252 S5)
-                            Returns DriveCommandResult sealed class; used by MorePage + DriveModeDock
+                            Returns DriveCommandResult sealed class; used by MorePage + ModeStage
   DriveModeRequests.kt    — When the app last sent a drive-mode request; a reported change outside its 20 s window is
                             logged "not requested by the app" (DM_CHANGE, from LinkSession; #628)
   FirmwareStartupRestore.kt — Firmware older than USB v1.62 / PRO v1.3 restores drive mode + ESC at start-up (#628):
@@ -223,7 +223,7 @@ ui/
   MainActivity.kt         — 5-tab Compose host (DRIVE/PERF/THERMAL/TRIP/GARAGE) — v2.2.7 "Daylight" overhaul
                             Binds CanDataService via LocalBinder; passes callbacks to child composables
                             Location + BLE permissions; REC indicator + BT indicator in AppHeader
-                            Quick Mode Dock: tap MODE pill in status bar → dropdown drive mode selector
+                            Mode stage: the header control drops ModeStage over the page; Back / tab change closes it
                             WiFi coexistence banner: warns when BLE active but phone connected to adapter WiFi
                             Header pill is the single always-on disconnected indicator (ConnectionBanner removed);
                             tapping it while live opens a "Disconnect from vehicle?" confirmation (only DISCONNECT
@@ -291,11 +291,9 @@ ui/
                             Clutch heat uses the fixed CLUTCH_WARN_C / CLUTCH_CRIT_C (90 / 120 °C, the card limits)
   DemoControls.kt         — Debug demo UI: DemoControlStrip (under header), DemoBadge, demoInk() (DAY-legible amber),
                             telemetrySessionKey() — key for UI-held sparkline/G-trail buffers
-  DriveModeDock.kt        — Quick-access drive mode dock (N/S/T/D) with staggered entrance animation
-                            Drops down from header via AnimatedVisibility; auto-dismisses on success
-                            #252 S5: a request sends ONE command; when the wait ends on another mode the dock offers
-                            "Car is in X. You asked for Y." + SWITCH (30 s default, cleared on dismiss / epoch change / observed
-                            mode change / dock close); only the tap sends again, through the normal confirmation
+  ModeStage.kt            — Mode stage (mode + ESC screen): N/S/T/D one tap, ESC Off 1 s hold, Ford's table, the #252 S5
+                            wrong-landing offer. ModeStageRules (pure rules), ModeStageScene (the picture),
+                            ModeStageHeader (HeaderModeControl + worst-case copies for HeaderRow, #283)
   AppSettings.kt          — SharedPreferences wrapper; prefs file: "openrs_settings"
                             adapterType ("MEATPI_USB"/"MEATPI_PRO") + connectionMethod ("WIFI"/"BLUETOOTH")
                             Legacy migration: "WICAN"→"MEATPI_USB", "MEATPI"→"MEATPI_PRO", "BLUETOOTH"(adapter)→USB+BLE
