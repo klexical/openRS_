@@ -3,6 +3,7 @@ package com.openrs.dash.can
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.VehicleState
+import java.util.Locale
 
 /**
  * Focus RS MK3 HS-CAN passive frame decoder.
@@ -186,6 +187,28 @@ object CanDecoder {
     )
 
     /**
+     * The fewest data bytes each ID's decoder reads (#551): a frame shorter than this is one the decoder ignores. The
+     * frame loop refuses and counts such a frame ([minBytes]), so a spliced adapter line whose leftover length happens
+     * to match its DLC digit (a one-byte 0x0F8) is counted instead of reaching the inventory as an unknown frame. Each
+     * value is the length check in [decode] (`SlcanShortFrameTest` holds them together). No entry = any length passes:
+     * 0x300 reads no byte, and IDs the app doesn't decode (module replies included) keep whatever length they have.
+     */
+    private val MIN_BYTES: Map<Int, Int> = mapOf(
+        ID_ENGINE_RPM to 6, ID_ENGINE_TEMPS to 8, ID_SPEED to 8, ID_COOLANT to 8, ID_THROTTLE to 1, ID_PEDALS to 2,
+        ID_LONG_ACCEL to 8, ID_LAT_ACCEL to 8, ID_STEERING to 8, ID_BRAKE_PRESS to 3, ID_GAUGE_ILLUM to 4,
+        ID_PCM_AMBIENT to 8, ID_AMBIENT_TEMP to 5, ID_SRS_STATUS to 3, ID_WHEEL_SPEEDS to 8, ID_AWD_TORQUE to 8,
+        ID_DRIVE_MODE to 7, ID_DRIVE_MODE_EXT to 8, ID_ESC_ABS to 2, ID_LAUNCH_CTRL to 6, ID_BUTTONS_260 to 6,
+        ID_DRIVE_MODE_BTN to 5, ID_GEAR to 1, ID_TORQUE to 6, ID_ODOMETER to 6, ID_CLUTCH to 4, ID_WHEEL_ROT to 6,
+        ID_FUEL_LEVEL to 4, ID_VIN_MUX to 7,
+    )
+
+    /** The fewest data bytes [id]'s decoder reads, or null when any length passes (#551, [MIN_BYTES]). */
+    fun minBytes(id: Int): Int? = MIN_BYTES[id]
+
+    /** A frame on [id] with [size] data bytes is shorter than its decoder reads (#551). */
+    fun shorterThanDecoderNeeds(id: Int, size: Int): Boolean = size < (MIN_BYTES[id] ?: 0)
+
+    /**
      * Freshness tags written by each passive CAN decoder (#194). Only fields the UI
      * classifies via `fieldLastUpdateMs` (THERMAL availability) need an entry.
      * Stamped through [stampFresh]: throttled per ID ([CAN_STAMP_THROTTLE_MS]), except a drive-mode or ESC change, at once.
@@ -244,13 +267,13 @@ object CanDecoder {
     fun describeUnchanged(id: Int, data: ByteArray): Pair<String, String?> = when (id) {
         ID_AMBIENT_TEMP -> {
             val raw = if (data.size >= 5) data[4].toInt() and 0xFF else -1
-            "ambient 0x1A4 raw=0x%02X (%.2f°C unsigned) rejected".format(raw, raw * 0.25) to
+            "ambient 0x1A4 raw=0x%02X (%.2f°C unsigned) rejected".format(Locale.ROOT, raw, raw * 0.25) to
                 "0x1A4 > ${AMBIENT_1A4_MAX_C}°C — likely sub-zero, encoding pending (#185)"
         }
         ID_SRS_STATUS      -> (if (data.size < 3) "srs=0x040 too short (no byte 2), lamp unchanged"
-                               else "srs=0x040 lamp unchanged (byte2=0x%02X)".format(data[2].toInt() and 0xFF)) to null
+                               else "srs=0x040 lamp unchanged (byte2=0x%02X)".format(Locale.ROOT, data[2].toInt() and 0xFF)) to null
         ID_CHARGING_STATUS -> "chargingStatus=0x300 (byte mapping pending)" to null
-        else               -> "0x%03X recognized, no state change".format(id) to null
+        else               -> "0x%03X recognized, no state change".format(Locale.ROOT, id) to null
     }
 
     /** Re-stamp an unchanged report's tags at most this often — avoids a map copy on every frame. */
@@ -306,7 +329,7 @@ object CanDecoder {
 
     /** A documented 0x420 (the decoder just stored it in [modeDetail420]); undocumented ones never get here. */
     private fun stampDetail(previous: VehicleState, decoded: VehicleState, now: Long): VehicleState {
-        val key = DETAIL_KEY_PREFIX + "%02X.%d".format((modeDetail420 ushr 8) and 0xFB, modeDetail420 and 0x01)
+        val key = DETAIL_KEY_PREFIX + "%02X.%d".format(Locale.ROOT, (modeDetail420 ushr 8) and 0xFB, modeDetail420 and 0x01)
         val before = previous.fieldLastUpdateMs
         val m = decoded.fieldLastUpdateMs.toMutableMap()
         m.keys.removeAll { it.startsWith(DETAIL_KEY_PREFIX) && it != key }
@@ -750,37 +773,37 @@ object CanDecoder {
      * and frame inventory. [data] is the frame, for raw bytes no field keeps (0x360 byte 0, #328).
      */
     fun describeDecoded(id: Int, state: VehicleState, data: ByteArray = ByteArray(0)): String = when (id) {
-        ID_ENGINE_RPM   -> "rpm=${state.rpm.toInt()}, baro=${"%.1f".format(state.barometricPressure)}kPa"
-        ID_ENGINE_TEMPS -> "oilTempC=${"%.0f".format(state.oilTempC)}, boost=${"%.0f".format(state.boostKpa - 101.325)}kPa gauge, ptuTempC=${"%.0f".format(state.ptuTempC)}"
-        ID_SPEED        -> "speedKph=${"%.2f".format(state.speedKph)}"
-        ID_COOLANT      -> "coolantTempC=${"%.1f".format(state.coolantTempC)}, iatTempC=${"%.1f".format(state.intakeTempC)}"
-        ID_THROTTLE     -> "throttlePct=${"%.1f".format(state.throttlePct)}"
-        ID_PEDALS       -> "accelPct=${"%.1f".format(state.accelPedalPct)}, rev=${state.reverseStatus}"
-        ID_LONG_ACCEL   -> "lonG=${"%.4f".format(state.longitudinalG)}g"
-        ID_LAT_ACCEL    -> "latG=${"%.4f".format(state.lateralG)}g yaw=${"%.2f".format(state.yawRate)}°/s vertG=${"%.4f".format(state.verticalG)}g"
-        ID_STEERING     -> "steer=${"%.1f".format(state.steeringAngle)}°"
-        ID_BRAKE_PRESS  -> "brake=${"%.1f".format(state.brakePressure)}"
+        ID_ENGINE_RPM   -> "rpm=${state.rpm.toInt()}, baro=${"%.1f".format(Locale.ROOT, state.barometricPressure)}kPa"
+        ID_ENGINE_TEMPS -> "oilTempC=${"%.0f".format(Locale.ROOT, state.oilTempC)}, boost=${"%.0f".format(Locale.ROOT, state.boostKpa - 101.325)}kPa gauge, ptuTempC=${"%.0f".format(Locale.ROOT, state.ptuTempC)}"
+        ID_SPEED        -> "speedKph=${"%.2f".format(Locale.ROOT, state.speedKph)}"
+        ID_COOLANT      -> "coolantTempC=${"%.1f".format(Locale.ROOT, state.coolantTempC)}, iatTempC=${"%.1f".format(Locale.ROOT, state.intakeTempC)}"
+        ID_THROTTLE     -> "throttlePct=${"%.1f".format(Locale.ROOT, state.throttlePct)}"
+        ID_PEDALS       -> "accelPct=${"%.1f".format(Locale.ROOT, state.accelPedalPct)}, rev=${state.reverseStatus}"
+        ID_LONG_ACCEL   -> "lonG=${"%.4f".format(Locale.ROOT, state.longitudinalG)}g"
+        ID_LAT_ACCEL    -> "latG=${"%.4f".format(Locale.ROOT, state.lateralG)}g yaw=${"%.2f".format(Locale.ROOT, state.yawRate)}°/s vertG=${"%.4f".format(Locale.ROOT, state.verticalG)}g"
+        ID_STEERING     -> "steer=${"%.1f".format(Locale.ROOT, state.steeringAngle)}°"
+        ID_BRAKE_PRESS  -> "brake=${"%.1f".format(Locale.ROOT, state.brakePressure)}"
         ID_GAUGE_ILLUM  -> "illum=${state.gaugeIllumination}, eBrake=${state.eBrake}, ign=${state.ignitionStatus}"
-        ID_PCM_AMBIENT  -> "ambient=${"%.2f".format(state.ambientTempC)}°C (PCMmsg17)"
+        ID_PCM_AMBIENT  -> "ambient=${"%.2f".format(Locale.ROOT, state.ambientTempC)}°C (PCMmsg17)"
         ID_DRIVE_MODE_EXT -> "driveMode=${state.driveMode.label} lc=${state.launchControlActive} (resolved via 0x420+0x1B0)"
-        ID_AMBIENT_TEMP -> "ambientTempC=${"%.2f".format(state.ambientTempC)}"
+        ID_AMBIENT_TEMP -> "ambientTempC=${"%.2f".format(Locale.ROOT, state.ambientTempC)}"
         ID_SRS_STATUS   -> "srsLamp=${state.lamps.srs}"
         ID_CHARGING_STATUS -> "chargingStatus=0x300 (byte mapping pending)"
-        ID_WHEEL_SPEEDS -> "FL=${"%.1f".format(state.wheelSpeedFL)} FR=${"%.1f".format(state.wheelSpeedFR)} RL=${"%.1f".format(state.wheelSpeedRL)} RR=${"%.1f".format(state.wheelSpeedRR)} km/h"
-        ID_AWD_TORQUE   -> "L=${"%.0f".format(state.awdLeftTorque)}Nm R=${"%.0f".format(state.awdRightTorque)}Nm"
+        ID_WHEEL_SPEEDS -> "FL=${"%.1f".format(Locale.ROOT, state.wheelSpeedFL)} FR=${"%.1f".format(Locale.ROOT, state.wheelSpeedFR)} RL=${"%.1f".format(Locale.ROOT, state.wheelSpeedRL)} RR=${"%.1f".format(Locale.ROOT, state.wheelSpeedRR)} km/h"
+        ID_AWD_TORQUE   -> "L=${"%.0f".format(Locale.ROOT, state.awdLeftTorque)}Nm R=${"%.0f".format(Locale.ROOT, state.awdRightTorque)}Nm"
         ID_DRIVE_MODE   -> "driveMode=${state.driveMode.label} (0x1B0 byte6)"
         ID_ESC_ABS      -> "escStatus=${state.escStatus.diagnostic}"
         ID_GEAR         -> "gear=${state.gearDisplay}"
-        ID_TORQUE       -> "torqueNm=${"%.0f".format(state.torqueAtTrans)} suspBtn=${state.suspensionButtonPressed}"
+        ID_TORQUE       -> "torqueNm=${"%.0f".format(Locale.ROOT, state.torqueAtTrans)} suspBtn=${state.suspensionButtonPressed}"
         ID_LAUNCH_CTRL  -> "lc225=${state.launchControlEngaged} (MS-CAN per DigiCluster; diagnostics only)"
-        ID_CLUTCH       -> "clutchPct=${"%.1f".format(state.clutchPedalPct)}"
-        ID_WHEEL_ROT    -> "rotFL=${state.wheelRotFL} FR=${state.wheelRotFR} RL=${state.wheelRotRL} RR=${state.wheelRotRR} avgFront=${"%.2f".format(state.avgFrontWheelSpeedKph)}kph"
-        ID_FUEL_LEVEL   -> "fuelPct=${"%.1f".format(state.fuelLevelPct)} (0x380 Motorola)"
+        ID_CLUTCH       -> "clutchPct=${"%.1f".format(Locale.ROOT, state.clutchPedalPct)}"
+        ID_WHEEL_ROT    -> "rotFL=${state.wheelRotFL} FR=${state.wheelRotFR} RL=${state.wheelRotRL} RR=${state.wheelRotRR} avgFront=${"%.2f".format(Locale.ROOT, state.avgFrontWheelSpeedKph)}kph"
+        ID_FUEL_LEVEL   -> "fuelPct=${"%.1f".format(Locale.ROOT, state.fuelLevelPct)} (0x380 Motorola)"
         ID_ODOMETER     -> "odometerKm=${state.odometerKm} byte0=${data.getOrNull(0)?.let { it.toInt() and 0xFF } ?: "?"} engine=${state.engineState360} (0x360 passive)"
         ID_VIN_MUX      -> if (state.vin.isEmpty()) "vin=(assembling)" else "vin=<masked>"   // goes into exports (#260); DIAG reads the value
         ID_BUTTONS_260  -> "assBtn=${state.autoStartStopButtonPressed}"
         ID_DRIVE_MODE_BTN -> "modeBtn=${state.driveModeButtonPressed}"
-        else            -> "(unknown id 0x%03X)".format(id)
+        else            -> "(unknown id 0x%03X)".format(Locale.ROOT, id)
     }
 
     /**

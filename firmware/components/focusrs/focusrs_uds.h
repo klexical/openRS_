@@ -18,11 +18,6 @@ extern "C" {
 #define UDS_SID_NEGATIVE_RSP    0x7F
 #define UDS_POSITIVE_OFFSET     0x40  // positive response = SID + 0x40
 
-// ── Ford ESC-related DIDs to probe ───────────────────────────
-#define FRS_DID_ESC_CFG_1       0xDD01
-#define FRS_DID_ESC_CFG_2       0xDD04
-#define FRS_DID_ADVTRAC_STATUS  0x4003
-
 // ── ISO-TP single-frame PCI ──────────────────────────────────
 #define ISOTP_SF_PCI_MASK       0x0F  // lower nibble = payload length
 
@@ -37,8 +32,6 @@ int  frs_uds_send(uint32_t target_id, const uint8_t *payload, uint8_t len);
 // Returns payload length (0 = timeout).  Caller provides an 8-byte buf.
 int  frs_uds_recv(uint8_t *buf, uint32_t timeout_ms);
 
-// Boot-time ABS module discovery.
-void frs_uds_probe_abs(void);
 
 #ifdef __cplusplus
 }

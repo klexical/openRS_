@@ -101,6 +101,28 @@ answered or a set time has passed, so each answer's delay can be read from the s
 starts with it off.
 _Avoid_: Capture mode, debug mode, slow polling
 
+**Live telemetry**:
+What the app currently knows about the car on the current connection: the latest readings, and the running figures
+worked out from them (fuel economy, knock count, boost sweep, performance timer, thermal readiness). Every new
+connection starts it again, however the connection began: each reading is "not received" until that connection reads it,
+and the running figures restart, except the session knock log and knock count, which carry on across a connection the
+app starts by itself and start fresh when the user starts one (Connect, RETRY); thermal readiness starts over whenever
+the link goes down, not at the new connection itself. The user's reset does the same and also clears the session peaks,
+the knock log and count, and thermal readiness, without touching the connection. In demo mode it holds simulated
+readings.
+_Avoid_: Session (a session is the diagnostic log), telemetry session, live session
+
+### Exports
+
+**Diagnostic export**:
+The ZIP made from GARAGE (CAPTURE & SHARE SNAPSHOT): the diagnostic record of the current connection, with the open drive folded in when one
+is open. "Snapshot" is only the word on its button.
+_Avoid_: Snapshot (for the file)
+
+**Drive export**:
+The ZIP made from TRIP for one or more saved drives.
+_Avoid_: Snapshot
+
 ### Sapphire
 
 **Import**:
@@ -150,6 +172,20 @@ _Avoid_: Compare panel, Compare page
 **Base drive**:
 The first drive ticked for Compare; the other drives' differences are measured against it.
 _Avoid_: Reference, baseline
+
+**Fill-in**:
+What an import of a drive Sapphire already keeps does to the stored drive. It adds the profile, or the session log, only
+when the stored drive has none. It adds the fault-code scan when the stored drive has none, or when its fault codes are
+"not checked" and this import's scan answers them; an answer is never replaced or turned back into "not checked". The
+drive stays one drive: its points, name, note and tags stay, and only the fields derived from them are worked out again.
+
+**Palette**:
+The set of colours Sapphire is drawn in: Match device (Night or Day, from the device's setting), Night, Day or Ultra.
+_Avoid_: Auto, theme, mode, look
+
+**Paint colour**:
+The RS paint picked in Sapphire's Settings, which its accent comes from: on buttons, tabs and highlights only.
+_Avoid_: Theme, palette
 
 ### Releases
 

@@ -20,7 +20,7 @@ import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.AppHeader
 import com.openrs.dash.ui.DrivePage
 import com.openrs.dash.ui.LinkUi
-import com.openrs.dash.ui.MorePage
+import com.openrs.dash.ui.GaragePage
 import com.openrs.dash.ui.UserPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -43,7 +43,7 @@ import java.time.Duration
  * Frames are synthetic; they go through the real decoder and stamping (CanDecoder.decode + stampFresh, as LinkSession does).
  */
 @RunWith(RobolectricTestRunner::class)
-// DrivePage and MorePage read OpenRSDashApp.instance: start the app here, or the class passes only after another one has
+// DrivePage and GaragePage read OpenRSDashApp.instance: start the app here, or the class passes only after another one has
 @Config(qualifiers = "w411dp-h914dp-xxhdpi", application = OpenRSDashApp::class)
 class LaunchControlDisplayTest {
     @Before fun reset() { CanDecoder.resetSessionState() }
@@ -110,7 +110,7 @@ class LaunchControlDisplayTest {
         AppHeader(vs = vs, prefs = UserPrefs(), onSettings = {}, onConnect = {}, onDisconnect = {}, onReconnect = {}, link = LinkUi.LIVE)
     }
     private fun drive(state: () -> VehicleState) = said(state) { vs -> DrivePage(vs = vs, p = UserPrefs(), link = LinkUi.LIVE) }
-    private fun garage(state: () -> VehicleState) = said(state) { vs -> MorePage(vs = vs, p = UserPrefs(), snackbarHostState = SnackbarHostState()) }
+    private fun garage(state: () -> VehicleState) = said(state) { vs -> GaragePage(debugLines = emptyList(), vs = vs, p = UserPrefs(), snackbarHostState = SnackbarHostState()) }
 
     /** Any launch-control wording on screen or for TalkBack. */
     private fun lcWords(said: List<String>) = said.filter {
@@ -187,7 +187,7 @@ class LaunchControlDisplayTest {
         val stampedAt = now
         val vs = feed(live, CanDecoder.ID_DRIVE_MODE_EXT, f420(lc = true), stampedAt)
         activity.setContent {
-            Box(Modifier.fillMaxSize()) { MorePage(vs = vs, p = UserPrefs(), snackbarHostState = SnackbarHostState()) }
+            Box(Modifier.fillMaxSize()) { GaragePage(debugLines = emptyList(), vs = vs, p = UserPrefs(), snackbarHostState = SnackbarHostState()) }
         }
         idleFrames(4)
         val fresh = texts(activity)
