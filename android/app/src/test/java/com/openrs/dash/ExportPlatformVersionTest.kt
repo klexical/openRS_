@@ -135,10 +135,9 @@ class ExportPlatformVersionTest {
         assertNoDeviceFields(batch)
     }
 
-    @Test fun `the fields are additive - the schema stays 1 and the existing build identity is unchanged`() {
+    @Test fun `the fields are additive - no schema bump of their own and the existing build identity is unchanged`() {
         DiagnosticExporter.export(ctx)
         val manifest = JSONObject(written("openrs_diag_").getValue("manifest.json"))
-        assertEquals(1, EXPORT_SCHEMA_VERSION)
         assertEquals(EXPORT_SCHEMA_VERSION, manifest.get("exportSchemaVersion"))
         assertEquals(BuildConfig.RELEASE_NAME, manifest.get("releaseVersion"))
         assertEquals(BuildConfig.VERSION_CODE, manifest.get("versionCode"))

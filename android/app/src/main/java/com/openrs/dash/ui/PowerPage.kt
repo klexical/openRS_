@@ -217,14 +217,14 @@ import kotlin.math.roundToInt
                 listOf(
                     cell("VCT INTAKE", "vctIntakeAngle", vs.vctIntakeAngle) { "${"%.1f".format(it)}°" },
                     cell("VCT EXHAUST", "vctExhaustAngle", vs.vctExhaustAngle) { "${"%.1f".format(it)}°" },
-                    // #222: not identified — raw, never a knock cylinder
-                    cell("PCM 03EF", "pcm03EfRaw", vs.pcm03EfRaw, valid = { it >= 0 }) { "0x%04X".format(it.toInt()) }
-                        .let { if (it.value != ph && it.sub == null) it.copy(sub = "UNIDENTIFIED") else it },
-                    null,
+                    null, null,
                 ),
                 listOf(kr(1, "ignCorrCyl1", vs.ignCorrCyl1), kr(2, "ignCorrCyl2", vs.ignCorrCyl2),
                        kr(3, "ignCorrCyl3", vs.ignCorrCyl3), null),
-            ), level = krLevel, captions = mapOf(2 to "KNOCK RETARD"))
+                // #222: PCM 0x03EF is not identified — its raw value, never a knock cylinder
+                listOf(cell("PCM 03EF", "pcm03EfRaw", vs.pcm03EfRaw, valid = { it >= 0 }) { "0x%04X".format(it.toInt()) },
+                       null, null, null),
+            ), level = krLevel, captions = mapOf(2 to "KNOCK RETARD", 3 to "UNIDENTIFIED"))
         }
 
         SectionLabel("FUEL TRIMS & AFR", modifier = pageEntrance(4, pageEntered), collapsible = true, expanded = fuelEff, onToggle = { if (!offline) fuelExpanded = !fuelExpanded })

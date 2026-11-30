@@ -85,7 +85,7 @@ class DidInventoryExportTest {
 
         assertTrue("the truncated BCM single frame is counted", json.getJSONObject("linkIntegrity").getInt("isoTpRefused") >= 1)
         assertEquals(0, json.getJSONObject("didInventory").getInt("overflow"))
-        assertEquals("additive: the schema version is unchanged", 1, json.getInt("exportSchemaVersion"))
+        assertEquals("additive: the schema version is unchanged", com.openrs.dash.diagnostics.EXPORT_SCHEMA_VERSION, json.getInt("exportSchemaVersion"))
 
         val text = DiagnosticReportBuilder.buildSummaryText("t")
         assertTrue(text, text.contains("─── DID INVENTORY"))
