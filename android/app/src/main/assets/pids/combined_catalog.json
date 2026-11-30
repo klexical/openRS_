@@ -222,7 +222,7 @@
       "id": "can_0xF8_boost_pressure",
       "name": "boost_pressure",
       "short_name": "boost_pressure",
-      "display_name": "HS-CAN 0x0F8: Turbo inlet pressure (absolute kPa). Byte 5. KE formula: data[5]. Does NOT work in my car - additional testing needed.",
+      "display_name": "HS-CAN 0x0F8 byte 5: pressure, gauge kPa per RS_HS.dbc PCMmsg07 Boost (0.01 bar per bit, 0-2.55 bar). What it physically measures is unverified (#207).",
       "sources": [
         "digicluster_can"
       ],
@@ -234,7 +234,7 @@
       "offset": 0.0,
       "unit": "kPa",
       "verified": false,
-      "notes": "HS-CAN: HS-CAN 0x0F8: Turbo inlet pressure (absolute kPa). Byte 5. KE formula: data[5]. Does NOT work in my car - additional testing needed."
+      "notes": "RS_HS.dbc PCMmsg07 Boost: 47|8@0+ (0.01,0) bar, unsigned, so gauge pressure with no vacuum range. The DigiCluster source note read \"Turbo inlet pressure (absolute kPa)... Does NOT work in my car\"; it conflicts with the DBC. openRS_ reads the byte as gauge kPa and stores B5 + 101.325 (boostKpa). Its physical identity, reference and scale are unverified on the car (#207, #271)."
     },
     {
       "id": "can_0xTBD_brakefault",
