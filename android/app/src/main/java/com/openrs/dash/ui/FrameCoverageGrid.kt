@@ -76,6 +76,7 @@ private fun idLabel(id: Int): String = when (id) {
     0x230 -> "GEAR"
     0x252 -> "BRAKE"
     0x260 -> "BTNS"
+    0x2D8 -> "S/S"
     0x2C0 -> "AWD"
     0x2F0 -> "COOL"
     0x305 -> "MDEBTN"

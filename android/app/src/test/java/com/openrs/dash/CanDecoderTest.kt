@@ -3,6 +3,7 @@ package com.openrs.dash
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
+import com.openrs.dash.data.StartStop
 import com.openrs.dash.data.VehicleState
 import org.junit.Assert.*
 import org.junit.Before
@@ -1090,7 +1091,7 @@ class CanDecoderTest {
         val data = byteArrayOf(0x89.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00)
         val result = CanDecoder.decode(0x260, data, blank)
         assertNotNull(result)
-        assertTrue(result!!.autoStartStopButtonPressed)
+        assertTrue(result!!.startStop.buttonPressed)
         assertNull(result.escOffButtonPressed)
     }
 
@@ -1098,9 +1099,9 @@ class CanDecoderTest {
     fun `decode ASS button released from 0x260`() {
         // Captured resting value: bit 7 is unrelated and must not read as held.
         val data = byteArrayOf(0x88.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00)
-        val result = CanDecoder.decode(0x260, data, blank.copy(autoStartStopButtonPressed = true))
+        val result = CanDecoder.decode(0x260, data, blank.copy(startStop = StartStop(buttonPressed = true)))
         assertNotNull(result)
-        assertFalse(result!!.autoStartStopButtonPressed)
+        assertFalse(result!!.startStop.buttonPressed)
         assertNull(result.escOffButtonPressed)
     }
 
@@ -1109,7 +1110,7 @@ class CanDecoderTest {
         val data = byteArrayOf(0x88.toByte(), 0x00, 0x00, 0x00, 0x00, 0x10)
         val result = CanDecoder.decode(0x260, data, blank)
         assertNotNull(result)
-        assertFalse(result!!.autoStartStopButtonPressed)
+        assertFalse(result!!.startStop.buttonPressed)
         assertNull(result.escOffButtonPressed)
     }
 
@@ -1118,7 +1119,7 @@ class CanDecoderTest {
         val data = byteArrayOf(0x89.toByte(), 0x00, 0x00, 0x00, 0x00, 0x10)
         val result = CanDecoder.decode(0x260, data, blank)
         assertNotNull(result)
-        assertTrue(result!!.autoStartStopButtonPressed)
+        assertTrue(result!!.startStop.buttonPressed)
         assertNull(result.escOffButtonPressed)
     }
 
@@ -1137,7 +1138,7 @@ class CanDecoderTest {
             ass!!
         )
         assertNotNull(both)
-        assertTrue(both!!.autoStartStopButtonPressed)
+        assertTrue(both!!.startStop.buttonPressed)
         assertTrue(both.driveModeButtonPressed)
         assertNull(both.escOffButtonPressed)
     }
@@ -1204,7 +1205,55 @@ class CanDecoderTest {
     fun `the 0x260 trace line names only what 0x260 decodes, no ESC field`() {
         // #304's parked press check: neither 0x260 byte 5 candidate is the ESC button on that car, and no ESC bit
         // on 0x260 is known, so an ESC field on this line would name a decode the app does not make
-        val line = CanDecoder.describeDecoded(CanDecoder.ID_BUTTONS_260, VehicleState(autoStartStopButtonPressed = true))
+        val line = CanDecoder.describeDecoded(CanDecoder.ID_BUTTONS_260, VehicleState(startStop = StartStop(buttonPressed = true)))
         assertEquals("assBtn=true", line)
+    }
+
+    // ── 0x2D8: start-stop latch (#642) ─────────────────────────────────────
+    // Byte 0 read 0x04 after engine start and 0x84 after one press on the owner's parked check; bit 7 flipped once
+    // per press. Which value means start-stop off is unconfirmed, so the field is a raw latch.
+
+    @Test
+    fun `0x2D8 byte0 bit7 set reads latched`() {
+        val result = CanDecoder.decode(0x2D8, byteArrayOf(0x84.toByte(), 0x5C, 0x81.toByte(), 0x80.toByte(), 0, 0, 0, 0), blank)
+        assertNotNull(result)
+        assertEquals(true, result!!.startStop.latched)
+    }
+
+    @Test
+    fun `0x2D8 byte0 bit7 clear reads not latched, other bits ignored`() {
+        val start = blank.copy(startStop = StartStop(latched = true))
+        val result = CanDecoder.decode(0x2D8, byteArrayOf(0x7F, 0x5C, 0x81.toByte(), 0x80.toByte(), 0, 0, 0, 0), start)
+        assertNotNull(result)
+        assertEquals(false, result!!.startStop.latched)
+    }
+
+    @Test
+    fun `start-stop latch is unknown until the first 0x2D8 frame`() {
+        assertNull(VehicleState().startStop.latched)
+        val afterPress = CanDecoder.decode(0x260, byteArrayOf(0x89.toByte(), 0, 0, 0, 0, 0), blank)
+        assertNull("a 0x260 press does not set the latch", afterPress!!.startStop.latched)
+    }
+
+    @Test
+    fun `0x2D8 and 0x260 keep each other's start-stop field`() {
+        val latched = CanDecoder.decode(0x2D8, byteArrayOf(0x84.toByte()), blank.copy(startStop = StartStop(buttonPressed = true)))
+        assertTrue(latched!!.startStop.buttonPressed)
+        val released = CanDecoder.decode(0x260, byteArrayOf(0x88.toByte(), 0, 0, 0, 0, 0), latched)
+        assertFalse(released!!.startStop.buttonPressed)
+        assertEquals(true, released.startStop.latched)
+    }
+
+    @Test
+    fun `an empty 0x2D8 frame is ignored`() {
+        assertNull(CanDecoder.decode(0x2D8, byteArrayOf(), blank))
+        assertEquals(1, CanDecoder.minBytes(CanDecoder.ID_START_STOP_2D8))
+        assertTrue(CanDecoder.ID_START_STOP_2D8 in CanDecoder.KNOWN_IDS)
+    }
+
+    @Test
+    fun `the 0x2D8 trace line gives the raw latch and says its meaning is unconfirmed`() {
+        val line = CanDecoder.describeDecoded(CanDecoder.ID_START_STOP_2D8, VehicleState(startStop = StartStop(latched = true)))
+        assertEquals("ssLatch=true (0x2D8 byte0 bit7; on/off meaning unconfirmed)", line)
     }
 }

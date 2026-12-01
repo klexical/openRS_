@@ -1,0 +1,1 @@
+- **Start-stop latch on DIAG** — DIAG's BUTTONS panel gains S/S LATCH, the raw CAN 0x2D8 byte 0 bit 7 that flipped once after every start-stop button press in a parked check. It reads SET, CLEAR or UNKNOWN, never on or off, because which value means start-stop is off is not yet confirmed. (addresses [#642](https://github.com/klexical/openRS_/issues/642))

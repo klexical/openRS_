@@ -150,6 +150,10 @@ object CanDecoder {
     // Neither 0x260 byte 5 bit thought to be ESC Off (0x10, 0x08) is it on that car; its bit is not identified (#304).
     const val ID_BUTTONS_260   = 0x260
 
+    // 0x2D8: byte0 bit7 (mask 0x80) flips once after each 0x260 start-stop press (one car, parked, 10 of 10 presses;
+    // #642). Which value means start-stop off is not confirmed: raw on DIAG only, never named on or off.
+    const val ID_START_STOP_2D8 = 0x2D8
+
     // 0x305: Drive Mode button (byte4 bit2). Bit = 1 while button is held.
     // Lets us see button-press events ahead of the resolved mode change on 0x1B0+0x420.
     const val ID_DRIVE_MODE_BTN = 0x305
@@ -182,7 +186,7 @@ object CanDecoder {
         ID_PCM_AMBIENT, ID_AMBIENT_TEMP,
         ID_FUEL_LEVEL, ID_ODOMETER, ID_VIN_MUX,
         ID_STEERING, ID_BRAKE_PRESS,
-        ID_BUTTONS_260, ID_DRIVE_MODE_BTN,
+        ID_BUTTONS_260, ID_DRIVE_MODE_BTN, ID_START_STOP_2D8,
         ID_SRS_STATUS, ID_CHARGING_STATUS
     )
 
@@ -198,6 +202,7 @@ object CanDecoder {
         ID_LONG_ACCEL to 8, ID_LAT_ACCEL to 8, ID_STEERING to 8, ID_BRAKE_PRESS to 3, ID_GAUGE_ILLUM to 4,
         ID_PCM_AMBIENT to 8, ID_AMBIENT_TEMP to 5, ID_SRS_STATUS to 3, ID_WHEEL_SPEEDS to 8, ID_AWD_TORQUE to 8,
         ID_DRIVE_MODE to 7, ID_DRIVE_MODE_EXT to 8, ID_ESC_ABS to 2, ID_LAUNCH_CTRL to 6, ID_BUTTONS_260 to 6,
+        ID_START_STOP_2D8 to 1,
         ID_DRIVE_MODE_BTN to 5, ID_GEAR to 1, ID_TORQUE to 6, ID_ODOMETER to 6, ID_CLUTCH to 4, ID_WHEEL_ROT to 6,
         ID_FUEL_LEVEL to 4, ID_VIN_MUX to 7,
     )
@@ -669,7 +674,14 @@ object CanDecoder {
             // ── 0x260: Auto Start Stop button ─────────────────────────────────
             // ASS button: byte0 bit0. ESC Off is not decoded (#304).
             ID_BUTTONS_260 -> if (n >= 6) state.copy(
-                autoStartStopButtonPressed = ubyte(data, 0) and 0x01 != 0,
+                startStop = state.startStop.copy(buttonPressed = ubyte(data, 0) and 0x01 != 0),
+                lastUpdate = now
+            ) else null
+
+            // ── 0x2D8: start-stop latch ───────────────────────────────────────
+            // byte0 bit7 flips once per start-stop press (#642); which value is "off" is unconfirmed.
+            ID_START_STOP_2D8 -> if (n >= 1) state.copy(
+                startStop = state.startStop.copy(latched = ubyte(data, 0) and 0x80 != 0),
                 lastUpdate = now
             ) else null
 
@@ -801,7 +813,8 @@ object CanDecoder {
         ID_FUEL_LEVEL   -> "fuelPct=${"%.1f".format(Locale.ROOT, state.fuelLevelPct)} (0x380 Motorola)"
         ID_ODOMETER     -> "odometerKm=${state.odometerKm} byte0=${data.getOrNull(0)?.let { it.toInt() and 0xFF } ?: "?"} engine=${state.engineState360} (0x360 passive)"
         ID_VIN_MUX      -> if (state.vin.isEmpty()) "vin=(assembling)" else "vin=<masked>"   // goes into exports (#260); DIAG reads the value
-        ID_BUTTONS_260  -> "assBtn=${state.autoStartStopButtonPressed}"
+        ID_BUTTONS_260  -> "assBtn=${state.startStop.buttonPressed}"
+        ID_START_STOP_2D8 -> "ssLatch=${state.startStop.latched} (0x2D8 byte0 bit7; on/off meaning unconfirmed)"
         ID_DRIVE_MODE_BTN -> "modeBtn=${state.driveModeButtonPressed}"
         else            -> "(unknown id 0x%03X)".format(Locale.ROOT, id)
     }
