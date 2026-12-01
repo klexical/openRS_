@@ -43,6 +43,13 @@ extern "C" {
 //   ESC Off button: byte 6 bit 4 (data[5] |= 0x10).
 //   ASS button:     byte 1 bit 0 (data[0] |= 0x01).
 #define FRS_CAN_ID_BODY_CTRL        0x260
+// 0x2D8: start-stop state (read-only, #642). Byte 0 bit 7 flips once per start-stop button press (one car, parked, 10 of
+//   10 presses). Set = the button's light is on (the owner's car check), and Ford's Focus owner's manual: "If you have
+//   switched the system off, the switch will be illuminated" (the general Focus manual, not the RS supplement).
+//   So set = start-stop switched OFF. Not checked on a car where start-stop actually runs (the owner's tune removes it).
+#define FRS_CAN_ID_SS_STATE         0x2D8
+#define FRS_SS_OFF_BYTE             0
+#define FRS_SS_OFF_BIT              0x80
 
 // ── Button simulation parameters ───────────────────────────────
 // Drive mode button (0x305): byte index 4, bit 2
@@ -90,6 +97,18 @@ extern "C" {
 #define FRS_ESC_PRESS_GAP_MS        1000   // between the two presses of Off → Sport
 #define FRS_ESC_CONFIRM_WAIT_MS     3000   // after the presses: a 0x1C0 frame must report the target (#125)
 
+// Start-stop (#642, owner decisions): a press goes out only when a 0x2D8 frame received after the request reads the
+// other state; the press is the ESC short press's length on 0x260. No second press, ever.
+#define FRS_SS_FRESH_WAIT_MS        1000   // a request needs a 0x2D8 frame within this, or nothing is pressed
+#define FRS_SS_CONFIRM_WAIT_MS      1000   // after the press, a 0x2D8 frame must show the bit flipped
+#define FRS_SS_BOOT_WAIT_MS         10000  // start-up kill: how long to wait for the first 0x2D8 frame
+// Last start-stop outcome (frs_state_t.ss_result, AT+FRS? / GET /api/frs "ssResult")
+#define FRS_SS_RESULT_NONE          0      // nothing asked since start-up
+#define FRS_SS_RESULT_DONE          1      // pressed once, and 0x2D8 flipped to the asked state
+#define FRS_SS_RESULT_ALREADY       2      // 0x2D8 already read the asked state: nothing pressed
+#define FRS_SS_RESULT_UNKNOWN       3      // no fresh 0x2D8 frame: nothing pressed
+#define FRS_SS_RESULT_FAILED        4      // no 0x260 template, the press couldn't be sent, or 0x2D8 didn't flip
+
 // CAN TX — abort a button sequence after this many consecutive failures.
 #define FRS_TX_MAX_CONSECUTIVE_ERR  5
 
@@ -115,6 +134,10 @@ typedef struct {
     // CAN bus health
     uint8_t  can_tx_errors;       // Consecutive TX failures (reset on success)
     bool     can_bus_off;         // TWAI controller in bus-off state
+    // Start-stop (#642): 0x2D8 byte 0 bit 7; unknown until the first 0x2D8 frame (ss_frames == 0)
+    bool     ss_off;              // last 0x2D8 read: start-stop switched off (button lit)
+    uint32_t ss_frames;           // 0x2D8 frames received — a request needs one after it, the confirmation one after the press
+    uint8_t  ss_result;           // FRS_SS_RESULT_* of the last request or start-up kill
 } frs_state_t;
 
 // ── CAN TX callback (set once from main after CAN is initialised) ─────────
@@ -136,10 +159,11 @@ void     frs_parse_can_frame(uint32_t can_id, const uint8_t *data, uint8_t dlc);
 bool     frs_set_drive_mode(uint8_t mode);   // on request only, never saved (#628); false = busy / locked (#640)
 bool     frs_set_esc(uint8_t esc_mode);      // queues the presses, never saved (#628); false = busy / invalid / locked
 void     frs_set_lc(bool enabled);
-void     frs_set_ass_kill(bool enabled);     // updates NVS only; no press until start-stop state is readable (#642);
+void     frs_set_ass_kill(bool enabled);     // the start-up kill setting, saved to NVS; presses nothing itself (#642);
                                              // callers refuse it while frs_car_commands_locked() (#640)
+bool     frs_set_start_stop(bool on);        // queues a read-then-press (#642); false = busy / locked
 void     frs_set_sleep_threshold(float volts);
-void     frs_boot_apply(void);         // Start-up: sends nothing to the car (#628, #643)
+void     frs_boot_apply(void);         // Start-up: no drive mode / ESC (#628, #643); start-stop kill only by state (#642)
 frs_state_t  frs_get_state_copy(void);  // Thread-safe snapshot
 frs_state_t *frs_get_state(void);      // DEPRECATED: not thread-safe on dual-core
 

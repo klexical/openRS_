@@ -53,6 +53,9 @@ static frs_state_t s_state = {
     .frame_260_valid      = false,
     .can_tx_errors        = 0,
     .can_bus_off          = false,
+    .ss_off               = false,
+    .ss_frames            = 0,
+    .ss_result            = FRS_SS_RESULT_NONE,
 };
 
 void frs_init(void) {
@@ -127,6 +130,13 @@ void frs_parse_can_frame(uint32_t can_id, const uint8_t *data, uint8_t dlc) {
             !(data[FRS_ASS_BTN_BYTE] & FRS_ASS_BTN_BIT)) {
             memcpy(s_state.frame_260_template, data, 8);
             s_state.frame_260_valid = true;
+        }
+        break;
+
+    case FRS_CAN_ID_SS_STATE:   // start-stop state (#642): byte 0 bit 7 set = switched off (button lit)
+        if (dlc >= 1) {
+            s_state.ss_off = (data[FRS_SS_OFF_BYTE] & FRS_SS_OFF_BIT) != 0;
+            s_state.ss_frames++;
         }
         break;
 
@@ -514,6 +524,7 @@ static bool frs_send_esc_long(void) {
 }
 
 static uint8_t s_pending_esc = 0xFF;
+static uint8_t s_pending_ss = 0xFF;   // start-stop request running (0/1 = asked off / on); shares 0x260 with ESC
 
 // The task stays busy until a 0x1C0 frame received *after* the presses reports the target, or the wait ends
 // (frs_esc_confirmed, #125). Nothing is saved: ESC starts at the car's own default every ignition (#628).
@@ -577,8 +588,8 @@ bool frs_set_esc(uint8_t esc_mode) {
     }
 
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    if (s_pending_esc != 0xFF) {
-        ESP_LOGW(TAG, "ESC mode change already in progress (pending=%d)", s_pending_esc);
+    if (s_pending_esc != 0xFF || s_pending_ss != 0xFF) {   // one 0x260 press sequence at a time (#642)
+        ESP_LOGW(TAG, "ESC mode change refused: a 0x260 press is in progress (esc=%d, ss=%d)", s_pending_esc, s_pending_ss);
         xSemaphoreGive(s_state_mutex);
         return false;
     }
@@ -591,17 +602,124 @@ bool frs_set_esc(uint8_t esc_mode) {
     return true;
 }
 
-// ── Auto Start/Stop kill ─────────────────────────────────────
-// The setting only (#642, owner decision). The 0x260 start-stop button toggles and the firmware reads no start-stop
-// state, so a press on request could turn start-stop back on: nothing is pressed until a start-stop state signal is
-// found; then a press goes out only while that state reads on.
+// ── Auto start-stop (#642) ───────────────────────────────────
+// The 0x260 start-stop button toggles, so a blind press could switch start-stop the wrong way. Every press here first
+// reads the state from a 0x2D8 frame received AFTER the request (owner decision: no reading → nothing pressed), presses
+// once only when that state differs from the one asked for, then needs a 0x2D8 frame after the press showing the bit
+// flipped. Never a second press: a slow first press would be undone by it.
+
+static uint32_t frs_ss_frames(void) {
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    uint32_t n = s_state.ss_frames;
+    xSemaphoreGive(s_state_mutex);
+    return n;
+}
+
+// Waits up to [wait_ms] for a 0x2D8 frame after [since]; true with its reading in [off].
+static bool frs_ss_wait_frame(uint32_t since, int wait_ms, bool *off) {
+    for (int waited = 0; waited < wait_ms; waited += FRS_DM_CONFIRM_POLL_MS) {
+        vTaskDelay(pdMS_TO_TICKS(FRS_DM_CONFIRM_POLL_MS));
+        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+        bool fresh = s_state.ss_frames != since;
+        *off = s_state.ss_off;
+        xSemaphoreGive(s_state_mutex);
+        if (fresh) return true;
+    }
+    return false;
+}
+
+// Read, press once if needed, confirm. Returns FRS_SS_RESULT_*; [fresh_wait_ms] bounds the wait for the reading.
+static uint8_t frs_ss_apply(bool want_on, int fresh_wait_ms) {
+    bool off;
+    if (!frs_ss_wait_frame(frs_ss_frames(), fresh_wait_ms, &off)) {
+        ESP_LOGW(TAG, "Start-stop: no 0x2D8 frame in %dms — state unknown, nothing pressed", fresh_wait_ms);
+        return FRS_SS_RESULT_UNKNOWN;
+    }
+    if (off == !want_on) {
+        ESP_LOGI(TAG, "Start-stop: already %s — nothing pressed", want_on ? "on" : "off");
+        return FRS_SS_RESULT_ALREADY;
+    }
+
+    uint8_t tmpl[8];
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    bool have_tmpl = s_state.frame_260_valid;
+    if (have_tmpl) memcpy(tmpl, s_state.frame_260_template, 8);
+    uint32_t before = s_state.ss_frames;
+    xSemaphoreGive(s_state_mutex);
+    if (!have_tmpl) {
+        ESP_LOGW(TAG, "Start-stop: no 0x260 template yet — nothing pressed");
+        return FRS_SS_RESULT_FAILED;
+    }
+
+    ESP_LOGI(TAG, "Start-stop: %s → %s, one press on 0x260", off ? "off" : "on", want_on ? "on" : "off");
+    int count = FRS_ESC_SHORT_PRESS_MS / FRS_ESC_BTN_TX_INTERVAL_MS;
+    if (!frs_send_button(FRS_CAN_ID_BODY_CTRL, tmpl, FRS_ASS_BTN_BYTE, FRS_ASS_BTN_BIT,
+                         FRS_ESC_BTN_TX_INTERVAL_MS, count)) {
+        ESP_LOGE(TAG, "Start-stop: press not sent in full");
+        return FRS_SS_RESULT_FAILED;
+    }
+
+    // The flip usually arrives during the press: a frame since the press began that reads the asked state confirms it;
+    // otherwise each new frame is checked until the wait ends.
+    bool now_off;
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    uint32_t since = s_state.ss_frames;
+    bool confirmed = since != before && s_state.ss_off == !want_on;
+    xSemaphoreGive(s_state_mutex);
+    for (int waited = 0; !confirmed && waited < FRS_SS_CONFIRM_WAIT_MS; waited += FRS_DM_CONFIRM_POLL_MS) {
+        if (frs_ss_wait_frame(since, FRS_DM_CONFIRM_POLL_MS, &now_off)) {
+            since = frs_ss_frames();
+            confirmed = now_off == !want_on;
+        }
+    }
+    if (confirmed) {
+        ESP_LOGI(TAG, "Start-stop: 0x2D8 confirmed %s", want_on ? "on" : "off");
+        return FRS_SS_RESULT_DONE;
+    }
+    ESP_LOGW(TAG, "Start-stop: 0x2D8 didn't flip within %dms — no second press", FRS_SS_CONFIRM_WAIT_MS);
+    return FRS_SS_RESULT_FAILED;
+}
+
+static void frs_ss_finish(uint8_t result) {
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    s_state.ss_result = result;
+    s_pending_ss = 0xFF;
+    xSemaphoreGive(s_state_mutex);
+}
+
+static void frs_start_stop_task(void *arg) {
+    bool want_on = (uintptr_t)arg != 0;
+    frs_ss_finish(frs_ss_apply(want_on, FRS_SS_FRESH_WAIT_MS));
+    vTaskDelete(NULL);
+}
+
+// Returns false while locked (#640) or while another 0x260 sequence (ESC or start-stop) is running (BUSY).
+bool frs_set_start_stop(bool on) {
+    if (frs_car_commands_locked()) {
+        ESP_LOGW(TAG, "Start-stop refused: a link password is a factory default (#640)");
+        return false;
+    }
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    if (s_pending_ss != 0xFF || s_pending_esc != 0xFF) {
+        xSemaphoreGive(s_state_mutex);
+        ESP_LOGW(TAG, "Start-stop refused: a 0x260 press is in progress");
+        return false;
+    }
+    s_pending_ss = on ? 1 : 0;
+    xSemaphoreGive(s_state_mutex);
+
+    xTaskCreate(frs_start_stop_task, "frs_ss", 2048, (void *)(uintptr_t)(on ? 1 : 0), 5, NULL);
+    return true;
+}
+
+// The start-up kill setting (killASS): saved only. The press, if any, is the start-up task's, by state.
 void frs_set_ass_kill(bool enabled) {
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     s_state.ass_kill = enabled;
     xSemaphoreGive(s_state_mutex);
 
     frs_nvs_save_ass_kill(enabled);
-    ESP_LOGI(TAG, "Auto S/S kill: %s (setting only; start-stop state unknown, no press)", enabled ? "ON" : "OFF");
+    ESP_LOGI(TAG, "Auto S/S kill at start-up: %s (setting only, nothing pressed now)", enabled ? "ON" : "OFF");
 }
 
 // ── Launch control (NVS-only, no CAN write) ──────────────────
@@ -628,8 +746,9 @@ void frs_set_sleep_threshold(float volts) {
 }
 
 // ── Boot apply task ──────────────────────────────────────────
-// Waits for the CAN templates (the bus is up) and logs it. It sends nothing to the car: no drive mode, ESC or
-// start-stop button press (#628) and no ABS UDS probe (#643). Older firmware restored the last app-set drive mode and
+// Waits for the CAN templates (the bus is up) and logs it. It sends no drive mode or ESC press (#628) and no ABS UDS
+// probe (#643). With the start-stop kill setting on, it reads start-stop from 0x2D8 and presses once only if that reads
+// on (#642, owner decision; frs_ss_apply). The adapter runs this when it starts, not at every ignition. Older firmware restored the last app-set drive mode and
 // ESC here — Drift and ESC Off included — pressed start-stop blind (a press toggles; the firmware reads no start-stop
 // state), and sent TesterPresent + ReadDID to 0x760 while reporting the ABS module reachable whatever the answer.
 // A frame reaches the car only on a request from the app.
@@ -663,8 +782,20 @@ static void frs_boot_apply_task(void *arg) {
     }
 
     ESP_LOGI(TAG, "Boot apply: templates ready after %dms", waited);
-    if (ass_kill) {
-        ESP_LOGI(TAG, "Boot apply: start-stop kill is on, but start-stop state is unknown — no press (#628)");
+    if (ass_kill && frs_car_commands_locked()) {
+        ESP_LOGW(TAG, "Boot apply: start-stop kill is on, but a link password is a factory default — no press (#640)");
+    } else if (ass_kill) {
+        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+        bool busy = s_pending_ss != 0xFF || s_pending_esc != 0xFF;
+        if (!busy) s_pending_ss = 0;
+        xSemaphoreGive(s_state_mutex);
+        if (busy) {
+            ESP_LOGW(TAG, "Boot apply: start-stop kill skipped — a 0x260 press is in progress");
+        } else {
+            uint8_t r = frs_ss_apply(false, FRS_SS_BOOT_WAIT_MS);
+            frs_ss_finish(r);
+            ESP_LOGI(TAG, "Boot apply: start-stop kill result %d", r);
+        }
     }
 
     ESP_LOGI(TAG, "Boot apply: complete");
@@ -690,12 +821,14 @@ int frs_handle_at_command(const char *cmd, char *resp_buf, int resp_buf_size) {
         frs_state_t snap = frs_get_state_copy();
         return snprintf(resp_buf, resp_buf_size,
             "+FRS:driveMode=%d,escMode=%d,lcEnabled=%s,assKill=%s,"
-            "battMv=%lu,sleepMv=%u\r",
+            "battMv=%lu,sleepMv=%u,ssState=%s,ssResult=%u\r",
             snap.drive_mode, snap.esc_mode,
             snap.lc_enabled ? "true" : "false",
             snap.ass_kill   ? "true" : "false",
             (unsigned long)snap.battery_mv,
-            (unsigned)snap.sleep_threshold_mv);
+            (unsigned)snap.sleep_threshold_mv,
+            snap.ss_frames == 0 ? "unknown" : (snap.ss_off ? "off" : "on"),
+            (unsigned)snap.ss_result);
     }
 
     // AT+FRS=key,value → set command (same logic as POST /api/frs)
@@ -714,7 +847,8 @@ int frs_handle_at_command(const char *cmd, char *resp_buf, int resp_buf_size) {
 
     bool car_cmd = (key_len == 9 && strncmp(kv, "driveMode", 9) == 0) ||
                    (key_len == 7 && strncmp(kv, "escMode", 7) == 0) ||
-                   (key_len == 7 && strncmp(kv, "killASS", 7) == 0);
+                   (key_len == 7 && strncmp(kv, "killASS", 7) == 0) ||
+                   (key_len == 9 && strncmp(kv, "startStop", 9) == 0);
     if (car_cmd && frs_car_commands_locked()) {
         return snprintf(resp_buf, resp_buf_size, "+FRS:LOCKED\r");   // #640: change the link defaults first
     }
@@ -750,6 +884,18 @@ int frs_handle_at_command(const char *cmd, char *resp_buf, int resp_buf_size) {
     if (key_len == 7 && strncmp(kv, "killASS", 7) == 0) {
         bool en = (strncmp(val, "true", 4) == 0 || val[0] == '1');
         frs_set_ass_kill(en);
+        return snprintf(resp_buf, resp_buf_size, "+FRS:OK\r");
+    }
+
+    // AT+FRS=startStop,on|off (#642): accepted = queued; the press goes out only when 0x2D8 reads the other state.
+    if (key_len == 9 && strncmp(kv, "startStop", 9) == 0) {
+        bool on;
+        if (strncmp(val, "on", 2) == 0 || val[0] == '1') on = true;
+        else if (strncmp(val, "off", 3) == 0 || val[0] == '0') on = false;
+        else return snprintf(resp_buf, resp_buf_size, "+FRS:ERROR,invalid startStop\r");
+        if (!frs_set_start_stop(on)) {
+            return snprintf(resp_buf, resp_buf_size, "+FRS:BUSY\r");
+        }
         return snprintf(resp_buf, resp_buf_size, "+FRS:OK\r");
     }
 

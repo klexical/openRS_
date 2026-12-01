@@ -141,9 +141,8 @@ paths:
 - **The adapter sends nothing to the car at start-up (#628, #643, owner decisions)** — `frs_boot_apply_task` restores
   no drive mode or ESC, presses no start-stop button and sends no ABS UDS probe (`absReachable` is gone); the
   firmware saves neither mode (it erases the `rs_bootmode` / `rs_esc` keys older firmware left) and a drive-mode or ESC
-  press happens only on a request from the app. The start-stop kill setting stays, but nothing presses start-stop, at
-  start-up or on a `killASS` request, until a start-stop state signal is found (#642, owner decision): a blind press
-  toggles, so it could turn start-stop back on (`test_ass_kill.c`).
+  press happens only on a request from the app. The one start-up press is the start-stop kill's (#642, owner decision),
+  under the start-stop rule below; a `killASS` request only saves the setting (`test_ass_kill.c`).
   Any new start-up action that sends a frame to the car is the owner's decision first. Host test: `test_boot_apply.c`
   in `firmware/tests/run.sh`; the car check is #628's
 - **Car commands need changed link passwords (#640, owner decision)** — the firmware refuses drive-mode, ESC and
@@ -153,3 +152,10 @@ paths:
   `+FRS:LOCKED` / `{"locked":true}`. Data reading stays open: the lock protects the car commands, the passwords protect
   the links. Host tests: `test_links_locked.c`, `test_link_lock_patch.py`; app: `FirmwareErrorTextTest`,
   `BufferBoundsTest`. Whether the Bluetooth link enforces the PIN on the car is a hardware check (#640)
+- **Start-stop is pressed only by its read state (#642, owner decisions)** — the 0x260 start-stop button toggles, so the
+  firmware never presses it blind. It reads start-stop from 0x2D8 byte 0 bit 7 (set = switched off: the button's light
+  on the owner's car, and Ford's general Focus manual, not the RS supplement), presses once only when a 0x2D8 frame
+  received after the request reads the other state, needs a 0x2D8 frame after the press showing the flip, and never
+  presses a second time; no fresh frame within 1 s = nothing pressed. The start-up kill follows the same rule, once per
+  adapter start (not per ignition), and only with the setting on and the links unlocked. Start-stop and ESC presses
+  never overlap (both inject 0x260). Host test: `test_start_stop.c`; not checked on a car where start-stop actually runs
