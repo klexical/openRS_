@@ -128,6 +128,21 @@ firmware/release/
   openrs-fw-pro_v1.2.bin      ← flash at 0x10000
 ```
 
+### Partition layout
+
+`build.sh` keeps the sdkconfig that comes with wican-fw (it skips `set-target`), so the image uses wican-fw's own partition table, not `patches/partitions_openrs_*.csv`. Both targets have two OTA slots, so the web page's Firmware Update works on both. Read from the released `partition-table_*.bin` (USB v1.61, PRO v1.2) and the USB v1.62-rc.1 / PRO v1.3-rc.1 CI build logs:
+
+| Partition | USB-C3 (4MB) | Pro (16MB) |
+|-----------|--------------|------------|
+| `nvs` | 0x9000, 16K | 0x9000, 16K |
+| `otadata` | 0xd000, 8K | 0xd000, 8K |
+| `phy_init` | 0xf000, 4K | 0xf000, 4K |
+| `ota_0` | 0x10000, 1740K | 0x10000, 5048K |
+| `ota_1` | 0x1d0000, 1740K | 0x500000, 5048K |
+| `storage` | 0x383000, 300K (SPIFFS) | 0x9ee000, 6M (FAT) |
+
+A cable flash at the four offsets above leaves `nvs` and `storage` alone, so the adapter's settings, Wi-Fi password and Bluetooth PIN survive it; an "erase flash" does not.
+
 ### Building both targets
 
 ```bash
@@ -162,10 +177,10 @@ Every adapter ships with the same published Wi-Fi password and Bluetooth PIN, so
 
 1. Open the adapter's settings page.
 2. Change the Wi-Fi (access point) password from the default.
-3. Change the Bluetooth PIN from the default to another number from 1 to 999999.
+3. Change the Bluetooth PIN from the default to a number of 4 to 6 digits (6 recommended, not starting with 0).
 4. Save.
 
-A factory reset restores the defaults and locks the commands again. Reading data, the launch-control flag, the sleep voltage and the state query work either way. While locked, REST replies `{"ok":false,"locked":true}` and AT+FRS replies `+FRS:LOCKED`; the app shows a message asking for the change in builds that include [#640](https://github.com/klexical/openRS_/issues/640) (not in stable v2.2.6).
+Keep the PIN to at least 4 digits and the Wi-Fi password to at least 8 characters: a shorter one makes the adapter reset its whole configuration at the next start, which restores the defaults and locks the commands again. A factory reset restores the defaults and locks the commands again. Reading data, the launch-control flag, the sleep voltage and the state query work either way. While locked, REST replies `{"ok":false,"locked":true}` and AT+FRS replies `+FRS:LOCKED`; the app shows a message asking for the change in builds that include [#640](https://github.com/klexical/openRS_/issues/640) (not in stable v2.2.6).
 
 ---
 
@@ -328,8 +343,8 @@ firmware/
 │   │   └── pro.py                     ← Pro profile (anchors, config)
 │   ├── sdkconfig.defaults.usb         ← ESP32-C3 build config
 │   ├── sdkconfig.defaults.pro         ← ESP32-S3 build config
-│   ├── partitions_openrs_usb.csv      ← 4MB flash, single OTA
-│   └── partitions_openrs_pro.csv      ← 16MB flash, dual OTA
+│   ├── partitions_openrs_usb.csv      ← not used by the build today (see Partition layout)
+│   └── partitions_openrs_pro.csv      ← not used by the build today (see Partition layout)
 ├── release/                           ← flash-ready binaries
 │   ├── openrs-fw-usb_v1.61.bin      ← current (USB v1.61)
 │   ├── openrs-fw-pro_v1.2.bin       ← current (PRO v1.2)
