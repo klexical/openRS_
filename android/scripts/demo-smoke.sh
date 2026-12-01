@@ -282,6 +282,7 @@ font_pass() {
     shot "font$scale-${dp}dp-tab-$t"
     echo "Large font $where, $t: read, $(fact textfaults) text faults"
   done
+  tap "on the TRIP tab $where" "$(fact tab.TRIP)"   # the samples show on TRIP only; the last tab read is GARAGE
   for p in $FONT_PREVIEWS; do
     intent trippreview "$p"; pause "in trippreview $p $where" "$((STEP_S * 2))"
     ui "in trippreview $p $where"; text_check "in trippreview $p $where"

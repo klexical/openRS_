@@ -259,6 +259,9 @@ if run_case "large fonts: each pass sets the screen and the font, reads and phot
   for f in 21-font2.0-360dp-tab-DRIVE.png 25-font2.0-360dp-tab-GARAGE.png 28-font2.0-360dp-trip-replay.png 29-font1.3-411dp-tab-DRIVE.png 36-font1.3-411dp-trip-replay.png; do
     [ -f "$WORK/shots/$f" ] || why+="no $f; "
   done
+  # per pass: the five tabs, then TRIP again for the samples
+  [ "$(tr '\n' ' ' < "$WORK/state/taps" | sed 's/ $//')" = "108 2300 324 2300 540 2300 756 2300 972 2300 108 2300 756 2300 108 2300 756 2300 108 2300 324 2300 540 2300 756 2300 972 2300 756 2300 108 2300 324 2300 540 2300 756 2300 972 2300 756 2300" ] \
+    || why+="taps: $(tr '\n' ' ' < "$WORK/state/taps"); "
   has "Large font at font 2.0, 360 dp, THERMAL: read, 0 text faults" || why+="no per-tab line; "
   has "Large font at font 1.3, 411 dp, TRIP paused: read, 0 text faults" || why+="no per-sample line; "
   has "Large fonts: 2 passes, 16 screens read, 0 text faults" || why+="no large-font count; "
@@ -535,6 +538,19 @@ tabflags=none
 tabtree=none
 textfaults=0
 textfaultat=none' 420
+ui_case "ui: with a density, a text cut with an ellipsis or a lone symbol touching a label is not run together" \
+'<hierarchy><node package="com.openrs.dash.debug" text="within ST…" bounds="[0,100][300,160]"/><node package="com.openrs.dash.debug" text="›" bounds="[300,100][330,160]"/><node package="com.openrs.dash.debug" text="ENGINE OIL" bounds="[0,300][600,360]"/><node package="com.openrs.dash.debug" text="↑" bounds="[600,300][640,360]"/><node package="com.openrs.dash.debug" text="SPEED" bounds="[0,500][100,560]"/><node package="com.openrs.dash.debug" text="mph" bounds="[100,500][160,560]"/></hierarchy>' \
+'windows=6
+ours=6
+others=none
+demo=0
+whatsnew=none
+selected=none
+selectedby=none
+tabflags=none
+tabtree=none
+textfaults=1
+textfaultat=together@0,500,100,560+100,500,160,560' 420
 ui_case "ui: a density that is not a number is refused" '<hierarchy/>' 'usage: the density is a whole number of dpi' x
 
 # ── The workflow's own claims (.github/workflows/emulator-smoke.yml): only the label starts it, read-only token, no

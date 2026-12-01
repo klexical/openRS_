@@ -24,7 +24,8 @@ With a density (the large-font passes, #293 / #508), two more facts, from the ap
                             2 dp each way) or run together on one line (under 3 dp apart, half a line high in common),
                             as TextFitAudit (the Robolectric screenshot tests) judges them: texts under different
                             scrolling containers (a page under the tab bar), and a text inside another, are not a
-                            fault, nor a reading beside its short unit ("234" "°F")
+                            fault, nor a reading beside its short unit ("234" "°F"), a text cut with an ellipsis, or
+                            a lone symbol beside a label ("›", "↑": an icon; a label's box is wider than its letters)
   textfaultat=<kind>@<l,t,r,b>+<l,t,r,b> ...|none  the first six faults, overlap or together, by the two texts' bounds
                             in pixels: positions only, never the texts
 uiautomator gives each node's bounds as drawn on screen (cut by its parents), so a letter cut off at a box's edge, and a
@@ -118,7 +119,11 @@ def text_faults(root, parent, package, dpi):
                 elif v > 0.5 * min(a[3] - a[1], bb[3] - bb[1]) and -gap < h <= slack:
                     left, right = (ta, tb) if a[0] <= bb[0] else (tb, ta)
                     unit = left[-1].isdigit() and len(right) <= 3 and not right[0].isdigit()
-                    if not unit and not left[-1].isspace() and not right[0].isspace():
+                    # A text cut with an ellipsis ends by the layout's choice, and a lone symbol ("›", "↑") is an icon
+                    # set beside a label whose box is wider than its letters: boxes touch, letters don't (#685's run)
+                    cut = left.endswith("\u2026")
+                    icon = not any(c.isalnum() for c in left) or not any(c.isalnum() for c in right)
+                    if not unit and not cut and not icon and not left[-1].isspace() and not right[0].isspace():
                         out.append(("together", a, bb))
     return out
 
