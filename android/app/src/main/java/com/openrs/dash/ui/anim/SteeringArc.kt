@@ -14,6 +14,9 @@ import com.openrs.dash.ui.Dim
 import com.openrs.dash.ui.LocalThemeAccent
 import kotlin.math.abs
 
+/** Alpha of the arc's grey track (OLD: a faint track offline). */
+internal fun steeringArcTrackAlpha(isConnected: Boolean): Float = if (isConnected) 0.25f else 0.12f
+
 /**
  * Semicircle arc indicator showing current steering angle.
  * Center = straight ahead, left/right sweep proportional to angle.
@@ -43,7 +46,7 @@ fun SteeringArc(
         val arcTopLeft = Offset(pad, pad)
 
         // Track arc: 180 degrees from left to right (startAngle=180, sweep=180)
-        val trackAlpha = if (isConnected) 0.25f else 0.12f
+        val trackAlpha = steeringArcTrackAlpha(isConnected)
         drawArc(
             color = Dim.copy(alpha = trackAlpha),
             startAngle = 180f,

@@ -36,7 +36,27 @@ import kotlin.math.min
 private fun ceilToQuarter(v: Float): Float =
     max(0.5f, ceil(v * 4f) / 4f)
 
-/** Stable style for peak labels — color is applied per-draw via .copy(color = ...). */
+/** The plot square inside the canvas: its side and top-left corner, in px. */
+internal data class GForcePlotSquare(val left: Float, val top: Float, val side: Float)
+
+/**
+ * Where the square plot goes. The square is centred horizontally in the canvas, so the chart sits in the middle of its
+ * card; the Y scale numbers ([scaleLabelWidth], text + gap) hang into the margin on the left, and the same margin is kept
+ * on the right. Before this the square was centred in the space right of the scale numbers, which put it off-centre.
+ */
+internal fun gForcePlotSquare(
+    width: Float,
+    height: Float,
+    scaleLabelWidth: Float,
+    topReserved: Float,
+    bottomReserved: Float,
+): GForcePlotSquare {
+    // OLD: centred in the space right of the scale numbers
+    val availW = width - scaleLabelWidth
+    val side = max(0f, min(availW, height - topReserved - bottomReserved))
+    return GForcePlotSquare(left = scaleLabelWidth + (availW - side) / 2f, top = topReserved, side = side)
+}
+
 /**
  * 2D G-force scatter plot with rectangular grid, corner brackets, auto-scaling axes,
  * peak labels, and age-graded dot trail.
@@ -116,15 +136,22 @@ fun GForcePlot(
         val topGap = 4.dp.toPx()
         val botScaleH = 14.dp.toPx()    // scale numbers below plot
         val botLabelH = 18.dp.toPx()    // BRAKE / LATERAL G / peak row
-        val botAxisH = 0f
-        val leftScaleW = 36.dp.toPx()   // Y scale numbers
 
-        // Square plot area, centred in the space left by the label rows — equal g per px on both axes
-        val availW = size.width - 4.dp.toPx() - leftScaleW
-        val availH = size.height - botScaleH - botLabelH - botAxisH - topLabelH - topGap
-        val side = min(availW, availH)
-        val plotLeft = leftScaleW + (availW - side) / 2f
-        val plotTop = topLabelH + topGap
+        // Y scale numbers sit left of the plot; the square itself is centred in the canvas.
+        val posLabel = "%.2f".format(maxG)
+        val negLabel = "-%.2f".format(maxG)
+        val labelGap = 4.dp.toPx()
+        val leftScaleW = textMeasurer.measure(negLabel, scaleStyle).size.width + labelGap
+        val square = gForcePlotSquare(
+            width = size.width,
+            height = size.height,
+            scaleLabelWidth = leftScaleW,
+            topReserved = topLabelH + topGap,
+            bottomReserved = botScaleH + botLabelH,
+        )
+        val side = square.side
+        val plotLeft = square.left
+        val plotTop = square.top
         val plotRight = plotLeft + side
         val plotBottom = plotTop + side
         val plotW = side
@@ -193,8 +220,6 @@ fun GForcePlot(
         drawLine(bracketColor, Offset(plotRight, plotBottom), Offset(plotRight, plotBottom - arm), bracketStroke, cap = StrokeCap.Round)
 
         // ── Y-axis scale numbers (left of plot) ───────────────────
-        val posLabel = "%.2f".format(maxG)
-        val negLabel = "-%.2f".format(maxG)
         val topScaleM = textMeasurer.measure(posLabel, scaleStyle)
         drawText(topScaleM, topLeft = Offset(
             plotLeft - topScaleM.size.width - 4.dp.toPx(),
