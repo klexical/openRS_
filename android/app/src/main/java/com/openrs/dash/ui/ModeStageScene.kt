@@ -93,8 +93,14 @@ private const val RY = 21f
 private const val RCY = GY - 4f
 private const val KS = 232f / 300f
 
-/** Right half of the front-view car art's silhouette, in the art's own 300 × 360 px (mirrored for the left). */
-private val SIL = listOf(150 to 12, 206 to 12, 214 to 34, 224 to 62, 240 to 104, 251 to 134, 285 to 138, 286 to 160,
+/** The stage's car art: light only outside [SIL], so no box shows around the car (ModeStageCarArtTest). */
+internal val STAGE_CAR_ART = R.drawable.rs_stage_car
+
+/**
+ * Right half of the front-view car art's silhouette, in the art's own 300 × 360 px (mirrored for the left). The stage's
+ * car art (rs_stage_car, made by android/scripts/gen_stage_car.py from the same list) is opaque only inside it.
+ */
+internal val SIL = listOf(150 to 12, 206 to 12, 214 to 34, 224 to 62, 240 to 104, 251 to 134, 285 to 138, 286 to 160,
     262 to 166, 272 to 214, 275 to 272, 268 to 332, 238 to 344, 150 to 346)
 private val MTN = listOf(0 to 0, 26 to -10, 52 to -4, 84 to -26, 108 to -12, 130 to -20, 150 to -6, 196 to -16, 228 to -36,
     254 to -18, 286 to -28, 318 to -8, 360 to -14)
@@ -163,7 +169,8 @@ private val GREY_FILTER = ColorFilter.colorMatrix(ColorMatrix().apply { setToSat
  */
 @Composable
 internal fun ModeStageScene(scene: StageScene, still: Boolean, modifier: Modifier = Modifier) {
-    val car = ImageBitmap.imageResource(R.drawable.rs_splash_car)
+    // Not the splash art: that one carries its own near-black backdrop, which showed as a dark box on the stage
+    val car = ImageBitmap.imageResource(STAGE_CAR_ART)
     val measurer = rememberTextMeasurer()
     val motion = remember { SceneMotion() }
     var frame by remember { mutableLongStateOf(0L) }

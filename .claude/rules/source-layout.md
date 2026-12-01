@@ -281,7 +281,8 @@ ui/
   BrandArt.kt             — Concept-sheet artwork in code: Wordmark (traced glyphs, per-glyph alpha for the header
                             typewriter), RsIcon + TelemetryIcon (NORMAL two-tone / MUTED / SELECTED / WARNING / CRITICAL /
                             UNAVAILABLE), OpeningPresentation (cold start; fades once the dashboard has drawn — no timer).
-                            Raster art: drawable-nodpi/rs_topdown_body|tyres, rs_splash_car, rs_launch_art (ABOUT)
+                            Raster art: drawable-nodpi/rs_topdown_body|tyres, rs_splash_car, rs_launch_art (ABOUT),
+                            rs_stage_car (Mode stage; made from rs_splash_car by scripts/gen_stage_car.py, no backdrop)
   ThermalProfile.kt       — Thermal profiles (°C): built-in STREET / TRACK / RACE (existing openRS_ defaults, no manufacturer
                             source) + optional Custom (JSON in prefs `thermal_custom`). UserPrefs warn/crit getters read
                             `p.thermalProfile`; ThermalCell keeps exact °C until edited (no unit drift); validateThermalProfile
