@@ -386,6 +386,13 @@ private fun TripPageContent(
 
     // Export progress
     val exportProgress by DiagnosticExporter.exportProgress.collectAsState()
+    // A failed export stays on EXPORT FAILED until it has been on screen for a while (the exporter never clears it)
+    LaunchedEffect(exportProgress) {
+        if (exportProgress is ExportProgress.Error) {
+            delay(DiagnosticExporter.EXPORT_FAILED_SHOWN_MS)
+            DiagnosticExporter.clearExportError()
+        }
+    }
 
     val historyPreview = preview != null && preview != TripPreview.Mode.RECORDING && preview != TripPreview.Mode.PAUSED
     val isLive = !historyPreview && (vehicleState.isConnected || driveState.isRecording)

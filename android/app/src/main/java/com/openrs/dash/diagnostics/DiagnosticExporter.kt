@@ -37,7 +37,8 @@ sealed class ExportProgress {
     data class Packaging(val label: String = "Packaging...") : ExportProgress()
     data object Sharing : ExportProgress()
     data object Done : ExportProgress()
-    data class Error(val message: String) : ExportProgress()
+    /** A failed drive or batch export. No text: the screen shows fixed wording, never an exception's message. */
+    data object Error : ExportProgress()
 }
 
 /** Components that can be toggled in the selective export sheet. */
@@ -63,6 +64,17 @@ object DiagnosticExporter {
 
     private val _exportProgress = MutableStateFlow<ExportProgress>(ExportProgress.Idle)
     val exportProgress: StateFlow<ExportProgress> = _exportProgress.asStateFlow()
+
+    /** GARAGE's message bar text when a snapshot export fails (owner's wording). */
+    const val SNAPSHOT_EXPORT_FAILED = "Snapshot export failed. Nothing was shared."
+
+    /** How long TRIP keeps EXPORT FAILED on screen before clearing it. */
+    const val EXPORT_FAILED_SHOWN_MS = 3_000L
+
+    /** Back to Idle after a failure has been shown; a newer export's state is left alone. */
+    fun clearExportError() {
+        _exportProgress.compareAndSet(ExportProgress.Error, ExportProgress.Idle)
+    }
 
     /**
      * Export the current diagnostic session to a ZIP file in the app's
@@ -313,9 +325,8 @@ object DiagnosticExporter {
             _exportProgress.value = ExportProgress.Done
             _exportProgress.value = ExportProgress.Idle
         } catch (e: Exception) {
-            _exportProgress.value = ExportProgress.Error(e.message ?: "unknown")
             DiagnosticLogger.event("DRIVE_EXPORT_ERROR", LogText.sanitizeReason(e))
-            _exportProgress.value = ExportProgress.Idle
+            _exportProgress.value = ExportProgress.Error   // stays until TRIP clears it, so EXPORT FAILED is seen
         }
     }
 
@@ -401,9 +412,8 @@ object DiagnosticExporter {
             _exportProgress.value = ExportProgress.Done
             _exportProgress.value = ExportProgress.Idle
         } catch (e: Exception) {
-            _exportProgress.value = ExportProgress.Error(e.message ?: "unknown")
             DiagnosticLogger.event("BATCH_EXPORT_ERROR", LogText.sanitizeReason(e))
-            _exportProgress.value = ExportProgress.Idle
+            _exportProgress.value = ExportProgress.Error   // stays until TRIP clears it, so EXPORT FAILED is seen
         }
     }
 
@@ -433,15 +443,17 @@ object DiagnosticExporter {
      * Suspending because it may fetch an active drive snapshot from Room so
      * Sapphire-compatible trip files can be folded into the same ZIP when a
      * drive is recording at export time.
+     *
+     * Returns false when no ZIP could be written, so GARAGE can show [SNAPSHOT_EXPORT_FAILED].
      */
-    suspend fun share(ctx: Context) {
+    suspend fun share(ctx: Context): Boolean {
         val driveSnapshot = try {
             com.openrs.dash.OpenRSDashApp.instance.driveRecorder.snapshotActiveDrive()
         } catch (_: Exception) { null }
 
         val uri = export(ctx, driveSnapshot) ?: run {
             DiagnosticLogger.event("SHARE", "Export failed — nothing to share")
-            return
+            return false
         }
         val slcanLines = DiagnosticLogger.slcanLineCount
         val slcanNote  = if (slcanLines > 0) "\n• slcan_log_*.log   — raw CAN frames and the app's requests ($slcanLines lines, read by can-utils' canplayer)" else ""
@@ -456,6 +468,7 @@ object DiagnosticExporter {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startChooser(ctx, intent, "Share openRS_ Diagnostics")
+        return true
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
