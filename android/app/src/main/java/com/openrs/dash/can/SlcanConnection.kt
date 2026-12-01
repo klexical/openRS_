@@ -125,9 +125,17 @@ class SlcanConnection(
     private val _dtcMutex      = Mutex()
     @Volatile private var _dtcWatchIds: Set<Int> = emptySet()
     @Volatile private var _dtcScanActive: Boolean = false
+
     /**
-     * Service the active DTC operation expects replies to (0x19 read DTC, 0x14 clear), −1 = none. Ordinary polling
-     * continues during a scan, so only replies to this service — and the consecutive frames of a multi-frame reply that
+     * Pollers wait here while a DTC scan, clear or freeze-frame read runs (#693). A Mode 22 poll written to a module while
+     * it sends a multi-frame 0x19 reply makes it answer the poll and drop the rest (the PCM did, in both scans of a
+     * stationary Bluetooth session), so no poll goes out until the operation ends. A poll already past this check when the
+     * operation begins goes out before the operation's own requests, and its single-frame answer comes first.
+     */
+    private suspend fun awaitDtcQuiet() { while (_dtcScanActive) delay(DTC_QUIET_STEP_MS) }
+    /**
+     * Service the active DTC operation expects replies to (0x19 read DTC, 0x14 clear), −1 = none. Polling waits
+     * during the operation ([awaitDtcQuiet]), but a reply to a poll sent just before it can still arrive, so only replies to this service — and the consecutive frames of a multi-frame reply that
      * started as one — are diverted; a `62` poll reply or the scan's own `50 03` session reply goes to the normal path
      * instead of finishing the module (#215). The DID prober no longer uses this channel (#250, [ProbeQuery]).
      */
@@ -506,6 +514,7 @@ class SlcanConnection(
                  * for every polled module) and withdrawn only when certainly not sent (#248); other lines pass through.
                  */
                 suspend fun pollWrite(q: String, by: String) {
+                    awaitDtcQuiet()
                     val target = Mode22.request(q)
                     if (target == null) { rawPollWrite(q, null); return }
                     val turn = moduleTurns.getOrPut(target.first + 8) { ModuleTurn() }
@@ -609,6 +618,7 @@ class SlcanConnection(
                                     withTimeoutOrNull(PcmRequestLedger.REPLY_WINDOW_MS) { req.reply.await() }
                                 }
                             }
+                            awaitDtcQuiet()
                             if (capturing) captureGate.withLock { awaitCaptureTurn(); writeAndWait() } else writeAndWait()
                             sentAny = true
                             delay((batch.gapMs - (clock() - start)).coerceAtLeast(0L))
@@ -1069,28 +1079,16 @@ class SlcanConnection(
                     buffers[m.responseId] = IsoTpBuffer { DiagnosticLogger.countIsoTpRefused() }
                 }
 
-                // Send all requests with 50ms between each
-                for (module in modules) {
-                    val reqFrame = "t%03X8031902FF00000000\r".format(module.requestId)
-                    if (!send(module.name, DtcStage.REQUEST, reqFrame)) onModuleProgress?.invoke(module.name, ModuleScanStatus.ERROR)
-                    delay(50L)
-                }
-
-                // Phase 3: single receiver loop with shared deadline (extended while a module reports "pending")
+                // One reply frame: flow control at once after a first frame, a final reply recorded, "pending" extends
                 val scanStart = System.currentTimeMillis()
                 var deadline = scanStart + 3_500L
-
-                while (results.size < modules.size && System.currentTimeMillis() < deadline) {
-                    val remaining = deadline - System.currentTimeMillis()
-                    if (remaining <= 0) break
-                    val frame = withTimeoutOrNull(remaining) { _dtcChannel.receive() } ?: break
-
-                    val buf = buffers[frame.first] ?: continue
+                suspend fun handle(frame: Pair<Int, ByteArray>) {
+                    val buf = buffers[frame.first] ?: return
                     val (payload, isFF, isSF) = buf.feed(frame.second)
 
                     // Send flow control if we got a First Frame
                     if (isFF && frame.first !in fcSent) {
-                        val mod = moduleByResp[frame.first] ?: continue
+                        val mod = moduleByResp[frame.first] ?: return
                         val fcFrame = "t%03X83000000000000000\r".format(mod.requestId)
                         // Marked sent only when it was: a failed flow control means the rest never comes (#215)
                         if (send(mod.name, DtcStage.FLOW_CONTROL, fcFrame)) fcSent += frame.first
@@ -1099,9 +1097,9 @@ class SlcanConnection(
 
                     // Check for completed payload
                     if (payload != null || isSF) {
-                        val completedPayload = payload ?: continue
-                        val mod = moduleByResp[frame.first] ?: continue
-                        if (mod.name in results) continue                  // already final
+                        val completedPayload = payload ?: return
+                        val mod = moduleByResp[frame.first] ?: return
+                        if (mod.name in results) return                    // already final
                         val reply = DtcReply.classify(completedPayload)
                         if (reply == DtcReply.Pending) {
                             // Real answer follows: fresh buffer, wait P2* more (never past the cap)
@@ -1109,12 +1107,36 @@ class SlcanConnection(
                             buffers[frame.first] = IsoTpBuffer { DiagnosticLogger.countIsoTpRefused() }
                             fcSent -= frame.first
                             deadline = minOf(maxOf(deadline, System.currentTimeMillis() + DTC_P2_STAR_MS), scanStart + DTC_SCAN_CAP_MS)
-                            continue
+                            return
                         }
                         pending -= mod.name
                         results[mod.name] = completedPayload
                         onModuleProgress?.invoke(mod.name, reply.status)
                     }
+                }
+
+                // Send all requests 50 ms apart, taking replies in between (#693): a first frame gets its flow control
+                // then, not after the last module's request (the PCM's waited ~0.45 s over Bluetooth)
+                for (module in modules) {
+                    val reqFrame = "t%03X8031902FF00000000\r".format(module.requestId)
+                    if (!send(module.name, DtcStage.REQUEST, reqFrame)) onModuleProgress?.invoke(module.name, ModuleScanStatus.ERROR)
+                    var gap = DTC_REQUEST_GAP_MS
+                    while (gap > 0) {
+                        val before = System.currentTimeMillis()
+                        val frame = withTimeoutOrNull(gap) { _dtcChannel.receive() } ?: break
+                        handle(frame)
+                        gap -= (System.currentTimeMillis() - before).coerceAtLeast(1L)
+                    }
+                }
+
+                // Phase 3: single receiver loop with shared deadline (extended while a module reports "pending");
+                // the base wait still runs from the last request
+                deadline = maxOf(deadline, System.currentTimeMillis() + 3_500L)
+                while (results.size < modules.size && System.currentTimeMillis() < deadline) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0) break
+                    val frame = withTimeoutOrNull(remaining) { _dtcChannel.receive() } ?: break
+                    handle(frame)
                 }
 
                 buffers.values.forEach { it.abandon() }               // a reply still open at the deadline: counted (#253 L1)
@@ -1258,6 +1280,10 @@ class SlcanConnection(
         const val DTC_P2_STAR_MS = 5_000L
         /** A scan never waits longer than this in total, however often modules report pending. */
         const val DTC_SCAN_CAP_MS = 12_000L
+        /** Spacing between the scan's 0x19 02 requests; replies are taken during it (#693). */
+        const val DTC_REQUEST_GAP_MS = 50L
+        /** How often a poller waiting out a DTC operation looks again (#693). */
+        const val DTC_QUIET_STEP_MS = 50L
         /** DIDs the PCM poller asks for: a probe NRC charged to any other DID never reaches the NRC tracker (#250). */
         val PCM_POLLED_DIDS: Set<Int> = ObdConstants.PCM_QUERIES.mapNotNull { ObdConstants.extractDid(it) }.toSet()
     }
