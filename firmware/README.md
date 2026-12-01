@@ -141,7 +141,7 @@ firmware/release/
 | `ota_1` | 0x1d0000, 1740K | 0x500000, 5048K |
 | `storage` | 0x383000, 300K (SPIFFS) | 0x9ee000, 6M (FAT) |
 
-A cable flash at the four offsets above leaves `nvs` and `storage` alone, so the adapter's settings, Wi-Fi password and Bluetooth PIN survive it; an "erase flash" does not.
+On an adapter that already has this layout (openrs-fw USB v1.61 / PRO v1.2 or later), a cable flash at the four offsets above writes nothing over `nvs` or `storage`, where the settings are kept. That the settings, Wi-Fi password and Bluetooth PIN survive such a flash is unconfirmed on hardware. An "erase flash" wipes them.
 
 ### Building both targets
 
@@ -177,7 +177,7 @@ Every adapter ships with the same published Wi-Fi password and Bluetooth PIN, so
 
 1. Open the adapter's settings page.
 2. Change the Wi-Fi (access point) password from the default.
-3. Change the Bluetooth PIN from the default to a number of 4 to 6 digits (6 recommended, not starting with 0).
+3. Change the Bluetooth PIN from the default to a number of 4 to 6 digits (6 recommended).
 4. Save.
 
 Keep the PIN to at least 4 digits and the Wi-Fi password to at least 8 characters: a shorter one makes the adapter reset its whole configuration at the next start, which restores the defaults and locks the commands again. A factory reset restores the defaults and locks the commands again. Reading data, the launch-control flag, the sleep voltage and the state query work either way. While locked, REST replies `{"ok":false,"locked":true}` and AT+FRS replies `+FRS:LOCKED`; the app shows a message asking for the change in builds that include [#640](https://github.com/klexical/openRS_/issues/640) (not in stable v2.2.6).
