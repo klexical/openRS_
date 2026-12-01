@@ -406,7 +406,7 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
                 cells.forEachIndexed { i, (label, value, unit) ->
                     if (i > 0) PanelDivider(Modifier.padding(horizontal = 8.dp))
                     Column(Modifier.weight(1f)) {
-                        InstrumentLabel(label)
+                        InstrumentLabel(label, fit = true)
                         Spacer(Modifier.height(2.dp))
                         DataNum(value, 20.sp, if (dimmed || value == "—") Dim else Frost)
                         InstrumentMeta(unit)
@@ -768,12 +768,11 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
             .instrumentSurface()
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        SplitRow(
             // Rear-unit torque left vs right (0x2C0). No front/rear %: rear Nm ÷ engine torque isn't a physical split (#226)
-            InstrumentLabel("AWD REAR TORQUE")
-            Spacer(Modifier.weight(1f))
-            InstrumentMeta("L / R · ${p.torqueUnitText}")
-        }
+            start = { InstrumentLabel("AWD REAR TORQUE") },
+            end = { InstrumentMeta("L / R · ${p.torqueUnitText}") },
+        )
         Spacer(Modifier.height(8.dp))
         AwdRearTorqueBar(vs, p, stale)
         Spacer(Modifier.height(12.dp))

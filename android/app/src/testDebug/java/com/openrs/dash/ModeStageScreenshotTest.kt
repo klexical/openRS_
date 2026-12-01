@@ -56,8 +56,8 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Screenshot tests of the Mode stage (the drive mode and ESC screen under the header control) at 360 dp, font 1.0 and
- * 1.3: the car in Sport with ESC Normal, a Track request the car has not confirmed yet (the countdown), Track with ESC
+ * Screenshot tests of the Mode stage (the drive mode and ESC screen under the header control) at 360 dp, font 1.0, 1.3
+ * and 2.0: the car in Sport with ESC Normal, a Track request the car has not confirmed yet (the countdown), Track with ESC
  * Off, and not connected. Demo data only (no VIN, drive or device name). The picture is drawn with the system's
  * animations off (it holds still), so each image is the same on every run.
  *
@@ -72,7 +72,7 @@ class ModeStageScreenshotTest(private val fontScale: Float) {
     companion object {
         @JvmStatic
         @ParameterizedRobolectricTestRunner.Parameters(name = "font {0}")
-        fun scales(): List<Array<Any>> = listOf(arrayOf(1.0f), arrayOf(1.3f))
+        fun scales(): List<Array<Any>> = listOf(arrayOf(1.0f), arrayOf(1.3f), arrayOf(2.0f))
     }
 
     private val options get() = RoborazziOptions(recordOptions = RoborazziOptions.RecordOptions(resizeScale = 1.0 / 3))
@@ -153,6 +153,7 @@ class ModeStageScreenshotTest(private val fontScale: Float) {
             }
             idle(4)
             captureScreenRoboImage("src/testDebug/screenshots/mode_stage_${name}_$font.png", options)
+            TextFitAudit.assertNone("mode_stage_$name", fontScale, TextFitAudit.audit(TextFitAudit.windows()))
         } finally {
             controller.pause().stop().destroy()
             idle(8)

@@ -163,15 +163,15 @@ fun Modifier.instrumentSurface(level: Level = Level.NORMAL, radius: Dp = Tokens.
 }
 
 /** Card / section caption — one size and tracking everywhere on the instrument screens. */
-@Composable fun InstrumentLabel(text: String, modifier: Modifier = Modifier, color: Color = Dim) =
-    MonoLabel(text, 10.sp, color, letterSpacing = 0.5.sp, modifier = modifier)
+@Composable fun InstrumentLabel(text: String, modifier: Modifier = Modifier, color: Color = Dim, fit: Boolean = false) =
+    MonoLabel(text, 10.sp, color, letterSpacing = 0.5.sp, modifier = modifier, fit = fit)
 
 /**
  * Supporting text (PEAK, LIMIT, units, torque detail). Same family as the captions, tighter
  * tracking and full-strength Dim — the old 8–9 sp, alpha-muted lines were unreadable at arm's length.
  */
-@Composable fun InstrumentMeta(text: String, modifier: Modifier = Modifier, color: Color = Dim) =
-    MonoLabel(text, 10.sp, color, letterSpacing = 0.2.sp, modifier = modifier)
+@Composable fun InstrumentMeta(text: String, modifier: Modifier = Modifier, color: Color = Dim, fit: Boolean = false) =
+    MonoLabel(text, 10.sp, color, letterSpacing = 0.2.sp, modifier = modifier, fit = fit)
 
 /** Telltale glyph (res/drawable/ic_tt_*) tinted to its state. */
 @Composable fun Telltale(@DrawableRes icon: Int, tint: Color, size: Dp = 14.dp, contentDescription: String? = null) =
@@ -215,8 +215,12 @@ fun Modifier.instrumentSurface(level: Level = Level.NORMAL, radius: Dp = Tokens.
     ) {
         HeroCaption(if (hold) "PEAK" else label, if (hold) accent else Dim, unit, icon, iconTone)
         Box(Modifier.fillMaxWidth().height(valueBox), contentAlignment = Alignment.BottomCenter) {
-            DriveNum(if (hold && peakHoldValue != null) peakHoldValue else value,
-                valueSize, valueColor, Modifier.fillMaxWidth())
+            // Never taller than its box: at font 2.0 the phone's size made the digits taller than the 46 dp box, which cut
+            // them ("24.5", "4339" at 360 dp). Below that the size is the phone's, as before.
+            val shownSize = with(LocalDensity.current) {
+                if (valueSize.toPx() <= valueBox.toPx()) valueSize else (valueBox.toPx() * 0.9f).toSp()
+            }
+            DriveNum(if (hold && peakHoldValue != null) peakHoldValue else value, shownSize, valueColor, Modifier.fillMaxWidth())
         }
         Spacer(Modifier.height(8.dp))
         if (spark != null && spark.size >= 2) {
@@ -414,22 +418,42 @@ internal fun alertChipInk(level: Level, day: Boolean): Color =
  * as a generic key under a group of bars that each have their own limits.
  */
 @Composable fun ThresholdLegend(warn: String?, crit: String?, modifier: Modifier = Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    // Each key whole; a key that doesn't fit beside the others goes to the next line (at 360 dp, font 2.0 "CRIT 239°F"
+    // was squeezed to one letter per line)
+    androidx.compose.foundation.layout.FlowRow(
+        modifier, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
         if (warn == null) {
-            Box(Modifier.size(5.dp).background(Frost.copy(alpha = 0.8f), androidx.compose.foundation.shape.CircleShape))
-            Spacer(Modifier.width(5.dp))
-            InstrumentMeta("PEAK")
-            Spacer(Modifier.width(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(5.dp).background(Frost.copy(alpha = 0.8f), androidx.compose.foundation.shape.CircleShape))
+                Spacer(Modifier.width(5.dp))
+                InstrumentMeta("PEAK")
+            }
         }
-        Box(Modifier.size(width = 2.dp, height = 10.dp).background(Warn.copy(alpha = 0.85f)))
-        Spacer(Modifier.width(5.dp))
-        InstrumentMeta(if (warn != null) "WARN $warn" else "WARN")
-        Spacer(Modifier.width(12.dp))
-        Box(Modifier.size(width = 3.dp, height = 12.dp).background(Orange))
-        Spacer(Modifier.width(5.dp))
-        InstrumentMeta(if (crit != null) "CRIT $crit" else "CRIT")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 2.dp, height = 10.dp).background(Warn.copy(alpha = 0.85f)))
+            Spacer(Modifier.width(5.dp))
+            InstrumentMeta(if (warn != null) "WARN $warn" else "WARN", fit = true)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 3.dp, height = 12.dp).background(Orange))
+            Spacer(Modifier.width(5.dp))
+            InstrumentMeta(if (crit != null) "CRIT $crit" else "CRIT", fit = true)
+        }
     }
 }
+
+/**
+ * A caption at the start and a note at the end of one line, as a Row with a weighted spacer between them; where both
+ * don't fit side by side (large font sizes) the note goes to the next line, whole, instead of the two running together
+ * ("WHEEL SPEEDS (mph)SHOW SLIP Δ", "LOW ALERT < 30.0 psiTPMS just now" at 360 dp, font 2.0).
+ */
+@Composable fun SplitRow(modifier: Modifier = Modifier, start: @Composable () -> Unit, end: @Composable () -> Unit) =
+    androidx.compose.foundation.layout.FlowRow(
+        modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) { start(); end() }
 
 /** Centred caption + value used in the DRIVE chassis panel readout row. */
 @Composable fun MiniReadout(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = Frost) {
@@ -525,8 +549,12 @@ internal data class Readout(
                         Column(Modifier.weight(1f).semantics { isTraversalGroup = true; traversalIndex = 2f * c + 1 }) {
                             if (r != null) {
                                 val placeholder = r.value.startsWith("—")
+                                // 4 dp clear of the next column: a value as wide as its column met the next one
+                                // ("2140 psi728 ft" on PERF at 360 dp, font 2.0); a wider one wraps between words.
+                                // The last column has the panel's own margin.
                                 DataNum(r.value, if (dense) 16.sp else 18.sp,
-                                    if (placeholder) Dim else if (r.color == Color.Unspecified) Frost else r.color)
+                                    if (placeholder) Dim else if (r.color == Color.Unspecified) Frost else r.color,
+                                    if (c < row.lastIndex) Modifier.padding(end = 4.dp) else Modifier)
                                 r.sub?.let { MonoLabel(it, 9.sp, WarnInk, letterSpacing = 0.2.sp) }
                                 if (r.spark != null && !placeholder) {
                                     Spacer(Modifier.height(3.dp))
