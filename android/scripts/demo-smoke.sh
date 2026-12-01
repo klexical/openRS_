@@ -22,6 +22,16 @@
 #      32 ms (the histogram's buckets above 32 ms, #520's edge). The emulator draws in software (swangle), so the figures
 #      compare tabs within one run; they are not a phone's. The run states a verdict: when DRIVE's own median frame is
 #      over 32 ms the emulator is too slow to judge #520 at all, and the table says so instead of a comparison.
+#   8. Large fonts (#293, #508, #559): for each pass of SMOKE_FONT_PASSES ("<dp>:<font scale>", by default 360 dp at
+#      1.3 and 2.0, and 411 dp at 2.0), the screen is set to that width (360 dp: 1080x2160 at 480 dpi, 411 dp: 1080x2400
+#      at 420 dpi) and the system font to that scale (`settings put system font_scale`, which recreates the activity in
+#      the same process), DRIVE is paused mid-pull (`--es demo at:9.5` in demo driving), each tab is read and
+#      photographed, and on TRIP the recording, paused and replay samples (the chips over the route card, #293; the
+#      replay's controls, #559). Each of those UI reads is checked for texts drawn over each other or run together
+#      (demo-smoke-ui.py's textfaults, TextFitAudit's rule); every fault is named by its pass, screen and bounds, the run
+#      goes on to the end and then fails. The screen and the font are put back (411 dp, font 1.0) before the end.
+#      A letter cut at a box's edge or a word broken across lines is not readable from a UI dump: the Robolectric
+#      screenshot tests' TextFitAudit checks those; here the screenshots show them to a person.
 # Screenshots (owner decision 2026-11-30: demo mode only, a run artifact kept 7 days): with SMOKE_SHOTS_DIR set, one PNG
 # per tab (paused), demo scenario, trip preview and the frame check's TRIP, written there as NN-<what>.png; the workflow
 # uploads that folder. Without it no screenshot is taken. A screenshot is never printed or read back here.
@@ -42,6 +52,10 @@ RETRY_S="${SMOKE_RETRY_S:-10}"
 FRAMES_S="${SMOKE_FRAMES_S:-20}"   # each frame-timing window (#520)
 SHOTS_DIR="${SMOKE_SHOTS_DIR-}"; SHOTS=0
 FRAME_POINTS=3600                  # #520's hour-long recording at 1 Hz
+FONT_PASSES="${SMOKE_FONT_PASSES-360:1.3 360:2.0 411:2.0}"   # the large-font passes (header item 8); empty: none
+FONT_PREVIEWS="recording paused replay"
+UI_DPI=""                          # set during a large-font pass: the UI reads then check the texts too
+FAULTS=0; FAULT_WHERE=""; FONT_READS=0; FONT_DONE=0
 # Six tries, 10 s apart: on the runner's API 36 image a read can find no tree for the app's window for a while after
 # the cold start, although the app is resumed and focused; a read that works takes up to about 40 s there
 DUMP_TRIES=6
@@ -166,7 +180,7 @@ ui() {
     msg=$(sed -n '1s/^UIA://p' <<<"$OUT" | tr -cd 'A-Za-z :./_-')
     sed '1{/^UIA:/d;}' <<<"$OUT" > "$WORK/dump.xml"
     bytes=$(wc -c < "$WORK/dump.xml" | tr -d ' ')
-    st=0; python3 -I "$DIR/demo-smoke-ui.py" "$WORK/dump.xml" "$PKG" > "$WORK/facts" 2> "$WORK/ui-err" || st=$?
+    st=0; python3 -I "$DIR/demo-smoke-ui.py" "$WORK/dump.xml" "$PKG" $UI_DPI > "$WORK/facts" 2> "$WORK/ui-err" || st=$?
     if [ "$st" -eq 0 ] && [ "$(fact ours)" != 0 ]; then return 0; fi
     echo "UI read $1, try $i of $DUMP_TRIES: uiautomator said '${msg:-nothing}'; $bytes bytes; $(tr -d '\n' < "$WORK/ui-err" | cut -c1-200); $(screen)"
     [ "$i" -eq "$DUMP_TRIES" ] || pause "before UI read $((i + 1))" "$RETRY_S"
@@ -224,6 +238,60 @@ frames() {
   echo "Frames $1: $total in ${FRAMES_S} s; janky ${janky:-?}; over 32 ms ${over:-?} ($pct); 50th ${p50:-?} ms, 90th ${p90:-?} ms, 99th ${p99:-?} ms"
   summary "| $1 | $total | ${janky:-?} | ${over:-?} ($pct) | ${p50:-?} / ${p90:-?} / ${p99:-?} ms |"
 }
+# close_whatsnew <where>: What's New's GOT IT, when the last UI read shows the dialog, then a read without it
+close_whatsnew() {
+  [ "$(fact whatsnew)" != none ] || return 0
+  tap "on What's New's GOT IT $1" "$(fact whatsnew)"
+  pause "after closing What's New $1" "$STEP_S"
+  ui "after closing What's New $1"
+  [ "$(fact whatsnew)" = none ] || fail "What's New is still shown after its GOT IT was tapped"
+  echo "What's New closed"
+}
+# text_check <where>: the last UI read's text faults (header item 8), counted and named; the run fails at its end
+text_check() {
+  local n; n=$(fact textfaults)
+  [[ "$n" =~ ^[0-9]+$ ]] || fail "$1: the UI read gave no text check"
+  FONT_READS=$((FONT_READS + 1))
+  [ "$n" = 0 ] && return 0
+  FAULTS=$((FAULTS + n)); FAULT_WHERE+="${FAULT_WHERE:+; }$1: $n"
+  echo "::warning::text faults $1: $n ($(fact textfaultat))"
+}
+# font_pass <dp> <scale>: one large-font pass (header item 8)
+font_pass() {
+  local dp="$1" scale="$2" size dens where t xy p
+  case "$dp" in 360) size=1080x2160; dens=480 ;; 411) size=1080x2400; dens=420 ;;
+    *) fail "SMOKE_FONT_PASSES: no screen for $dp dp (360 or 411)" ;; esac
+  [[ "$scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "SMOKE_FONT_PASSES: '$scale' is not a font scale"
+  where="at font $scale, $dp dp"
+  call "setting the screen size $where" shell wm size "$size"
+  call "setting the screen density $where" shell wm density "$dens"
+  call "setting the font scale $where" shell settings put system font_scale "$scale"
+  UI_DPI="$dens"
+  pause "after the font change $where" "$SETTLE_S"
+  intent demo driving; intent demo at:9.5
+  pause "for the mid-pull frame $where" "$((FRAME_S * 7 / 3))"   # the replay runs to 9.5 s in real time first
+  ui "$where"; close_whatsnew "$where"; need_demo "$where"
+  for t in $TABS; do
+    xy=$(fact "tab.$t"); [ -n "$xy" ] || fail "no $t tab in the UI dump $where"
+    tap "on the $t tab $where" "$xy"
+    pause "on $t $where" "$STEP_S"
+    ui "on $t $where"
+    [ "$(fact selected)" = "$t" ] || fail "the $t tab is not selected after its tap $where (selected: $(fact selected))"
+    need_demo "on $t $where"; text_check "on $t $where"
+    alive "on $t $where"; log_check "on $t $where"
+    shot "font$scale-${dp}dp-tab-$t"
+    echo "Large font $where, $t: read, $(fact textfaults) text faults"
+  done
+  for p in $FONT_PREVIEWS; do
+    intent trippreview "$p"; pause "in trippreview $p $where" "$((STEP_S * 2))"
+    ui "in trippreview $p $where"; text_check "in trippreview $p $where"
+    alive "in trippreview $p $where"; log_check "in trippreview $p $where"
+    shot "font$scale-${dp}dp-trip-$p"
+    echo "Large font $where, TRIP $p: read, $(fact textfaults) text faults"
+  done
+  intent trippreview off
+  FONT_DONE=$((FONT_DONE + 1))
+}
 need_demo() { [ "$(fact demo)" = 1 ] || fail "$1: no DEMO label in the UI dump (the header must say DEMO in demo mode)"; }
 
 # 1. Set up, install, prove the installed file
@@ -258,13 +326,7 @@ log_check "after the cold start"
 intent demo at:2.5
 pause "for the paused frame" "$FRAME_S"
 ui "after the cold start"
-if [ "$(fact whatsnew)" != none ]; then
-  tap "on What's New's GOT IT" "$(fact whatsnew)"
-  pause "after closing What's New" "$STEP_S"
-  ui "after closing What's New"
-  [ "$(fact whatsnew)" = none ] || fail "What's New is still shown after its GOT IT was tapped"
-  echo "What's New closed"
-fi
+close_whatsnew ""
 need_demo "after the cold start"
 
 # 4. Every tab
@@ -318,6 +380,18 @@ echo "::notice::Frame timing: $frame_verdict"
 summary ""; summary "**Frame timing:** $frame_verdict"
 intent trippreview off
 
+# 5c. Large fonts (header item 8), then the screen and the font put back
+if [ -n "$FONT_PASSES" ]; then
+  for fp in $FONT_PASSES; do font_pass "${fp%%:*}" "${fp#*:}"; done
+  UI_DPI=""
+  call "putting the screen size back" shell wm size 1080x2400
+  call "putting the screen density back" shell wm density 420
+  call "putting the font scale back" shell settings put system font_scale 1.0
+  pause "after putting the font back" "$SETTLE_S"
+  echo "Large fonts: $FONT_DONE passes, $FONT_READS screens read, $FAULTS text faults"
+  summary "Large fonts: $FONT_DONE passes ($FONT_PASSES), $FONT_READS screens read for texts over each other or run together, $FAULTS faults"
+fi
+
 # 6. The end: paused again, read once more
 intent demo at:2.5
 pause "for the last paused frame" "$FRAME_S"
@@ -325,6 +399,7 @@ ui "at the end"
 need_demo "at the end"
 resumed "at the end"
 alive "at the end"; log_check "at the end"
+[ "$FAULTS" -eq 0 ] || fail "large fonts: $FAULTS text faults (texts over each other or run together): $FAULT_WHERE"
 n_tabs=$(wc -w <<<"$TABS" | tr -d ' '); n_s=$(wc -w <<<"$SCENARIOS" | tr -d ' '); n_p=$(wc -w <<<"$PREVIEWS" | tr -d ' ')
 echo "Emulator smoke OK: $n_tabs tabs, $n_s demo scenarios, $n_p trip previews; process $PID1 throughout; $CHECKS log checks clean"
 [ -z "$SHOTS_DIR" ] || echo "Screenshots: $SHOTS PNG files for the run's artifact"

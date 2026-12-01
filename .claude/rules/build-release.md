@@ -113,7 +113,10 @@ paths:
   shown: the screenshots are for a person to look at. Its TRIP frame figures (#520) come from an emulator drawing in
   software: compare TRIP with DRIVE within one run, never with a phone's export, and only when the run's verdict says
   "comparable". On GitHub's runner DRIVE itself drew at 400 ms and more per frame (#683), and the verdict then says the
-  emulator is too slow to judge #520.
+  emulator is too slow to judge #520. Its large-font passes (360 dp at font 1.3 / 2.0, 411 dp at 2.0; #293, #508) fail on
+  texts drawn over each other or run together, read from the UI dump's bounds; a letter cut at a box's edge or a word
+  broken across lines is not in a dump, so those stay with the Robolectric screenshot tests' `TextFitAudit`, and the
+  large-font screenshots are for a person to look at.
   CI's build job does not run its test
 - **Unit-test heap is Gradle's default 512 MB (#505)** — `android/app/build.gradle.kts` sets no `maxHeapSize` for the
   unit-test JVM, and the suite ends well under it. A run that slows to tens of minutes is the heap, not a hung test: read

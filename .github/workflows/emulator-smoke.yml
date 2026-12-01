@@ -8,8 +8,10 @@ name: Emulator smoke
 # The smoke (android/scripts/demo-smoke.sh) installs the build, cold-starts it into demo mode (no adapter), opens every
 # tab, runs every demo scenario and trip preview, and fails on a crash, ANR, verifier rejection or restart.
 # It also reports TRIP's frame timing against DRIVE's (#520) in the step summary, a report that fails nothing.
-# Uploads only demo-mode screenshots (owner decision 2026-11-30): one PNG per tab, demo scenario and trip preview, as the
-# run artifact `emulator-screens`, kept 7 days. No dump, log or APK leaves the runner. The run's log holds step names,
+# Then large fonts (#293, #508, #559): 360 dp at font 1.3 and 2.0 and 411 dp at 2.0, every tab and three TRIP samples
+# read and photographed; texts over each other or run together fail the run (demo-smoke.sh's header, item 8).
+# Uploads only demo-mode screenshots (owner decision 2026-11-30): one PNG per tab, demo scenario, trip preview and
+# large-font screen, as the run artifact `emulator-screens`, kept 7 days. No dump, log or APK leaves the runner. The run's log holds step names,
 # counts, frame figures and fixed names only (demo-smoke.sh's header). No secret is read and the token is read-only, so a fork's pull request runs it the
 # same way; the debug build has no API keys.
 on:
@@ -34,7 +36,7 @@ jobs:
       (github.event.action == 'labeled' && github.event.label.name == 'emulator-smoke') ||
       (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'emulator-smoke'))
     runs-on: ubuntu-latest
-    timeout-minutes: 40         # the debug build, the emulator's download and boot (up to 420 s), the smoke
+    timeout-minutes: 60         # the debug build, the emulator's download and boot (up to 420 s), the smoke and its large-font passes
     permissions:
       contents: read
     steps:
