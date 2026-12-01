@@ -244,8 +244,9 @@ frames() {
 screen_is() {
   local got
   call "reading the screen size $2" shell wm size
-  got=$(sed -n 's/^Override size: *\([0-9]*x[0-9]*\).*/\1/p' <<<"$OUT" | head -n 1)
-  [ -n "$got" ] || got=$(sed -n 's/^Physical size: *\([0-9]*x[0-9]*\).*/\1/p' <<<"$OUT" | head -n 1)
+  # sed stops at the first match itself: no pipeline into head (SIGPIPE under pipefail)
+  got=$(sed -n '/^Override size:/{s/^Override size: *\([0-9]*x[0-9]*\).*/\1/p;q;}' <<<"$OUT")
+  [ -n "$got" ] || got=$(sed -n '/^Physical size:/{s/^Physical size: *\([0-9]*x[0-9]*\).*/\1/p;q;}' <<<"$OUT")
   [ "$got" = "$1" ] || fail "the screen size $2 is ${got:-unknown}, not $1 (wm size did not apply)"
 }
 # close_whatsnew <where>: What's New's GOT IT, when the last UI read shows the dialog, then a read without it
