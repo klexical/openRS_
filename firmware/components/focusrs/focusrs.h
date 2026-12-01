@@ -121,15 +121,23 @@ typedef struct {
 // Signature: (can_id, data, dlc, timeout_ms) → 0 on success
 typedef int (*frs_can_tx_fn_t)(uint32_t can_id, const uint8_t *data, uint8_t dlc, uint32_t timeout_ms);
 void              frs_set_can_tx_fn(frs_can_tx_fn_t fn);
+
+// Link lock (#640, owner decision): returns true while the adapter's Wi-Fi password or Bluetooth PIN is still a
+// factory default. Registered by the patched config server. Until one is registered, commands count as locked.
+typedef bool (*frs_link_defaults_fn_t)(void);
+void              frs_set_link_defaults_fn(frs_link_defaults_fn_t fn);
+// True when car commands (drive mode, ESC, start-stop kill) are refused: a link default is in place or unknown.
+bool              frs_car_commands_locked(void);
 frs_can_tx_fn_t   frs_get_can_tx(void);
 
 // ── Public API ────────────────────────────────────────────────
 void     frs_init(void);
 void     frs_parse_can_frame(uint32_t can_id, const uint8_t *data, uint8_t dlc);
-bool     frs_set_drive_mode(uint8_t mode);   // on request only, never saved (#628); false = busy
-bool     frs_set_esc(uint8_t esc_mode);      // queues the presses, never saved (#628); false = busy / invalid
+bool     frs_set_drive_mode(uint8_t mode);   // on request only, never saved (#628); false = busy / locked (#640)
+bool     frs_set_esc(uint8_t esc_mode);      // queues the presses, never saved (#628); false = busy / invalid / locked
 void     frs_set_lc(bool enabled);
-void     frs_set_ass_kill(bool enabled);     // updates NVS only; no press until start-stop state is readable (#642)
+void     frs_set_ass_kill(bool enabled);     // updates NVS only; no press until start-stop state is readable (#642);
+                                             // callers refuse it while frs_car_commands_locked() (#640)
 void     frs_set_sleep_threshold(float volts);
 void     frs_boot_apply(void);         // Start-up: sends nothing to the car (#628, #643)
 frs_state_t  frs_get_state_copy(void);  // Thread-safe snapshot

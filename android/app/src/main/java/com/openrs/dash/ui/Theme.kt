@@ -389,9 +389,11 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     fontSize: TextUnit,
     color: Color = Frost,
     modifier: Modifier = Modifier,
+    /** Start for a text measured at unbounded width (shrinkToFit): centred, its line is placed half that width away. */
+    textAlign: TextAlign = TextAlign.Center,
 ) = Text(
     text, fontSize = fontSize, fontFamily = numericFamily, color = textColor(color),
-    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+    fontWeight = FontWeight.Medium, textAlign = textAlign,
     letterSpacing = 0.2.sp, lineHeight = fontSize * 1.1f,
     style = TabularNumericStyle, modifier = modifier
 )
@@ -453,7 +455,22 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     modifier: Modifier = Modifier,
 ) = DataNum(text, fontSize, color, modifier)
 
-/** Deprecated: use MonoData. */
+/**
+ * The density for text drawn inside a picture of fixed size (the G-force plot's axis words, the AWD diagram's torque
+ * figures): the phone's own up to font size [max], [max] above it. At 360 dp and font 2.0 the plot's labels ran over
+ * each other and the diagram's figures past the screen's edges; the readings around the picture still follow the
+ * phone's size in full.
+ */
+@Composable fun pictureTextDensity(max: Float = 1.3f): androidx.compose.ui.unit.Density {
+    val d = LocalDensity.current
+    return if (d.fontScale <= max) d
+        else androidx.compose.runtime.remember(d.density, max) { androidx.compose.ui.unit.Density(d.density, max) }
+}
+
+/**
+ * Deprecated: use MonoData. [fit] keeps a label on one line at large font sizes, drawn smaller just enough to fit
+ * ([FitLabel]): only for a label that is one line at the default font size.
+ */
 @Composable fun MonoLabel(
     text: String,
     fontSize: TextUnit,
@@ -461,7 +478,8 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     fontWeight: FontWeight = FontWeight.Normal,
     letterSpacing: TextUnit = 0.2.sp,
     modifier: Modifier = Modifier,
-) = Text(
+    fit: Boolean = false,
+) = if (fit) FitLabel(text, fontSize, color, fontWeight, letterSpacing, modifier) else Text(
     text, fontSize = fontSize, fontFamily = JetBrainsMonoFamily, color = textColor(color),
     fontWeight = fontWeight, letterSpacing = letterSpacing, modifier = modifier
 )

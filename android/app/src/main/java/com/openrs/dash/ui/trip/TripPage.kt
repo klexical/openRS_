@@ -50,7 +50,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -68,6 +73,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.google.android.gms.maps.CameraUpdateFactory
@@ -392,13 +398,21 @@ private fun TripPageContent(
     val isLive = !historyPreview && (vehicleState.isConnected || driveState.isRecording)
     val cameraPositionState = rememberCameraPositionState()
 
-    Column(Modifier.fillMaxSize().background(Bg).padding(bottom = com.openrs.dash.ui.navBarClearance())) {
+    // #293: at large fonts the live map's 55 % share left its overlays no room; it keeps LIVE_MAP_MIN while the readings
+    // below keep LIVE_HUD_MIN (their panel scrolls). At the default font the share is enough and the weights stand.
+    val navClearance = com.openrs.dash.ui.navBarClearance()
+    // While the replay covers the page, TalkBack must not reach the page under it (its texts read as if on screen)
+    val replayShown = replayDrive != null && replayPoints.isNotEmpty()
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (replayShown) Modifier.clearAndSetSemantics {} else Modifier)) {
+    val liveMapH = if (isLive) liveMapHeight(maxHeight - navClearance) else null
+    Column(Modifier.fillMaxSize().background(Bg).padding(bottom = navClearance)) {
         // ── Map section ──────────────────────────────────────────────
         // pointerInput tracks touch state so the parent HorizontalPager
         // can disable swiping while the user is interacting with the map.
         // Events are NOT consumed — map and floating controls work normally.
         Box(
-            Modifier.weight(if (isLive) 0.55f else 0.45f).fillMaxWidth()
+            (if (liveMapH != null) Modifier.height(liveMapH) else Modifier.weight(if (isLive) 0.55f else 0.45f)).fillMaxWidth()
+                .testTag(TRIP_MAP_TAG)
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
@@ -451,12 +465,30 @@ private fun TripPageContent(
             // (MapControl); touch areas sit edge to edge, so they never overlap and the chips show an 8 dp gap.
             // Short map areas (offline on a 360 × 720 dp phone, ~245 dp) pair zoom +/− in one row so the stack
             // — up to the locate button — still fits.
+            // #293: the map's overlays are map chrome — their text stops growing at font 1.3 (shrunk by design, as the
+            // map's own labels), and MapOverlayLayout keeps them apart: the controls down the end, the lap timer and the
+            // REC / PAUSED chip at the top of the rest, the route stats and the colour legend at its bottom.
+            val baseDensity = LocalDensity.current
+            CompositionLocalProvider(
+                LocalDensity provides mapOverlayDensity(baseDensity),
+                // Above the default font, the overlay text's line height follows its size (the theme's body style
+                // keeps 24 sp lines for 10 sp text, which left the stats card no room): the default font is unchanged
+                androidx.compose.material3.LocalTextStyle provides androidx.compose.material3.LocalTextStyle.current.let {
+                    if (baseDensity.fontScale > 1f) it.copy(lineHeight = MAP_OVERLAY_LINE_HEIGHT) else it
+                },
+            ) {
             BoxWithConstraints(Modifier.matchParentSize()) {
-            val compactMap = maxHeight < 300.dp
+            // Zoom − / + (and route colour / map type) share a row when the stack would not fit the map's height: a short
+            // map (offline on a 360 × 720 dp phone), or every control of a recording drive (#293: SET S/F and MARK fell
+            // off the map's bottom)
+            val stackedRows = 4 + (if (dot != null) 1 else 0) + (if (driveState.isRecording) 2 else 0)
+            val compactMap = maxHeight < 300.dp || maxHeight < 48.dp * stackedRows + 16.dp +
+                (if (driveState.currentWeather != null) 48.dp else 0.dp)
             val chipSize = if (compactMap) 36.dp else 40.dp
             val ink = actionInk(accent)   // DAY: darker paint for text on the light chips; NIGHT: the paint
+            MapOverlayLayout(Modifier.matchParentSize(), controls = {
             Column(
-                Modifier.align(Alignment.TopEnd).padding(if (compactMap) 4.dp else 8.dp)
+                Modifier.padding(if (compactMap) 4.dp else 8.dp)
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
                             while (true) {
@@ -467,6 +499,8 @@ private fun TripPageContent(
                     },
                 horizontalAlignment = Alignment.End
             ) {
+                // Route colour and map type: stacked, or side by side on a short map (#293)
+                val colourAndType: @Composable () -> Unit = {
                 // Color mode toggle
                 MapControl(chipSize, pageEntrance(0, controlsVisible, 50), "Route colour: ${colorMode.label}", onClick = {
                     colorModeIndex = (colorModeIndex + 1) % ColorMode.entries.size
@@ -485,6 +519,8 @@ private fun TripPageContent(
                         else -> MapType.NORMAL
                     }
                 }) { MonoText(typeLabel, 11.sp, Frost, FontWeight.Bold) }
+                }
+                if (compactMap) Row { colourAndType() } else colourAndType()
 
                 // Weather card (not interactive)
                 driveState.currentWeather?.let { weather ->
@@ -506,7 +542,7 @@ private fun TripPageContent(
                     }
                 }
 
-                // Zoom in / out — stacked, or side by side on a short map
+                // Zoom in / out: stacked, or side by side on a short map
                 val zoomIn: @Composable () -> Unit = {
                     MapControl(chipSize, pageEntrance(3, controlsVisible, 50), "Zoom in", onClick = {
                         scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomIn()) }
@@ -574,22 +610,21 @@ private fun TripPageContent(
                         onDismiss = { noteForm.close(); noteShown = false })
                 }
             }
-
-            }
-
+            }, top = {
+            Column(Modifier.fillMaxWidth()) {
             // ── Lap timer overlay (top-start, during recording) ────
             if (visible && driveState.isRecording && lapTimer.startFinish != null) {
                 LapTimerOverlay(
                     lapTimer = lapTimer,
                     prefs = prefs,
-                    modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                    modifier = Modifier.padding(12.dp)
                 )
             }
 
-            // Recording indicator (top-center)
+            // Recording indicator (top-center of the space beside the controls)
             if (driveState.isRecording && !driveState.isPaused) {
                 Row(
-                    Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                    Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Surf.copy(alpha = 0.85f))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -608,7 +643,7 @@ private fun TripPageContent(
             // Paused indicator
             if (driveState.isPaused) {
                 Column(
-                    Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
+                    Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Surf.copy(alpha = 0.85f))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -623,6 +658,9 @@ private fun TripPageContent(
                 }
             }
 
+            }
+            }, bottom = {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // ── Route stats overlay (bottom-start) ──────────────────
             val showStats = driveState.isRecording || selectedDriveId != null
             if (showStats) {
@@ -644,10 +682,8 @@ private fun TripPageContent(
                 }
 
                 Box(
-                    // Above the colour legend when it shows — on a 360 dp phone the bottom-centre legend ran
-                    // over this box ("AVG 43 mph" was cut off).
-                    Modifier.align(Alignment.BottomStart)
-                        .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (mapPoints.isNotEmpty()) 44.dp else 12.dp)
+                    // Above the colour legend, in the same column, so the legend never runs over it at any font
+                    Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(Surf.copy(alpha = 0.85f))
                         .border(Tokens.CardBorder, Brd, RoundedCornerShape(6.dp))
@@ -701,15 +737,17 @@ private fun TripPageContent(
                 }
             }
 
-            // ── Color legend strip (bottom-center) ──────────────────
+            // ── Color legend strip (bottom-center of the space beside the controls; wraps when it is narrower) ──
             if (mapPoints.isNotEmpty()) {
-                Row(
-                    Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    Modifier.align(Alignment.CenterHorizontally)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Surf.copy(alpha = 0.85f))
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
                     val unit = legendUnit(colorMode, prefs)
                     // #229: the live drive is recorded with this build's mapping; a history drive with its own
@@ -728,6 +766,10 @@ private fun TripPageContent(
                         }
                     }
                 }
+            }
+            }
+            })
+            }
             }
         }
 
@@ -764,7 +806,7 @@ private fun TripPageContent(
                     recorder.stopDrive()   // the history updates when the drive's end is written (observed list)
                 },
                 visible = visible,
-                modifier = Modifier.weight(0.45f).fillMaxWidth()
+                modifier = (if (liveMapH != null) Modifier.weight(1f) else Modifier.weight(0.45f)).fillMaxWidth()
             )
         } else {
             DriveHistoryList(
@@ -835,6 +877,7 @@ private fun TripPageContent(
                 modifier = Modifier.weight(0.55f).fillMaxWidth()
             )
         }
+    }
     }
 
     // ── Drive summary sheet ─────────────────────────────────────────
@@ -1088,11 +1131,11 @@ private fun LiveHud(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Box(Modifier.fillMaxWidth().height(1.dp).background(Brd.copy(alpha = borderAlpha(0.4f))))
-                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            InstrumentLabel(if (showSlipDelta) "SLIP Δ (${prefs.speedLabel})" else "WHEEL SPEEDS (${prefs.speedLabel})", color = Mid)
-                            Spacer(Modifier.weight(1f))
-                            InstrumentMeta(if (showSlipDelta) "SHOW SPEEDS ›" else "SHOW SLIP Δ ›")
-                        }
+                        SplitRow(
+                            Modifier.padding(top = 4.dp),
+                            start = { InstrumentLabel(if (showSlipDelta) "SLIP Δ (${prefs.speedLabel})" else "WHEEL SPEEDS (${prefs.speedLabel})", color = Mid) },
+                            end = { InstrumentMeta(if (showSlipDelta) "SHOW SPEEDS ›" else "SHOW SLIP Δ ›") },
+                        )
                         Row(Modifier.fillMaxWidth()) {
                             val vs = vehicleState
                             val cells = wheelSpeedCells(vs, prefs, live, showSlipDelta, ph)
@@ -1161,6 +1204,59 @@ private fun LiveHud(
         }
     }
 }
+
+/** The font scale TRIP's map overlays stop growing at (#293): map chrome, shrunk by design past it. */
+internal const val MAP_OVERLAY_MAX_FONT_SCALE = 1.3f
+
+/** The overlays' line height above the default font (#293): a quarter of the type size between lines. */
+internal val MAP_OVERLAY_LINE_HEIGHT = 1.25.em
+
+/** [base] with its font scale held at [MAP_OVERLAY_MAX_FONT_SCALE] (unchanged below it). */
+internal fun mapOverlayDensity(base: Density): Density =
+    if (base.fontScale <= MAP_OVERLAY_MAX_FONT_SCALE) base else Density(base.density, MAP_OVERLAY_MAX_FONT_SCALE)
+
+/**
+ * TRIP's map overlays kept apart at any font (#293): [controls] at the top end, then [top] (lap timer, REC / PAUSED
+ * chip) at the top and [bottom] (route stats, colour legend) at the bottom of the width the controls leave. [bottom]
+ * gets the height [top] leaves, so the stats card never runs up under the chip.
+ */
+@Composable
+internal fun MapOverlayLayout(
+    modifier: Modifier,
+    controls: @Composable () -> Unit,
+    top: @Composable () -> Unit,
+    bottom: @Composable () -> Unit,
+) = Layout(listOf(controls, top, bottom), modifier) { (c, t, b), cons ->
+    val w = cons.maxWidth; val h = cons.maxHeight
+    val loose = cons.copy(minWidth = 0, minHeight = 0)
+    val cp = c.map { it.measure(loose) }
+    val side = (w - (cp.maxOfOrNull { it.width } ?: 0)).coerceAtLeast(0)
+    val tp = t.map { it.measure(loose.copy(maxWidth = side)) }
+    val topH = tp.sumOf { it.height }
+    val bp = b.map { it.measure(loose.copy(maxWidth = side, maxHeight = (h - topH).coerceAtLeast(0))) }
+    layout(w, h) {
+        cp.forEach { it.place(w - it.width, 0) }
+        var y = 0
+        tp.forEach { it.place(0, y); y += it.height }
+        var yb = h
+        bp.reversed().forEach { yb -= it.height; it.place(0, yb) }
+    }
+}
+
+/**
+ * The live map's height (#293): its 55 % share, but at least [LIVE_MAP_MIN] (the control stack while a drive records:
+ * five 48 dp rows with the chips paired, its 4 dp margins and room for the stats card) while [LIVE_HUD_MIN] stays for
+ * the readings and the recording buttons below. Null = the share is enough, and the page keeps its weights.
+ */
+internal fun liveMapHeight(available: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp? {
+    val share = available * 0.55f
+    if (share >= LIVE_MAP_MIN) return null
+    return maxOf(share, minOf(LIVE_MAP_MIN, available - LIVE_HUD_MIN))
+}
+internal val LIVE_MAP_MIN = 296.dp
+/** The map area's test tag: the fit test checks every overlay stays inside it (#293). */
+internal const val TRIP_MAP_TAG = "trip_map"
+internal val LIVE_HUD_MIN = 136.dp
 
 /**
  * Map overlay control: a compact visible chip ([chipSize]) centred in a 48 × 48 dp touch area. The press

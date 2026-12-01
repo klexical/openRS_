@@ -146,3 +146,10 @@ paths:
   toggles, so it could turn start-stop back on (`test_ass_kill.c`).
   Any new start-up action that sends a frame to the car is the owner's decision first. Host test: `test_boot_apply.c`
   in `firmware/tests/run.sh`; the car check is #628's
+- **Car commands need changed link passwords (#640, owner decision)** — the firmware refuses drive-mode, ESC and
+  start-stop kill commands while the adapter's Wi-Fi password or Bluetooth PIN is a factory default, and while no check
+  is registered (`frs_car_commands_locked()`; the config server patch registers `openrs_link_defaults`). Any new command
+  that sends a frame to the car, on any transport, checks it first. The app shows `FirmwareFailure.LINK_DEFAULTS` for
+  `+FRS:LOCKED` / `{"locked":true}`. Data reading stays open: the lock protects the car commands, the passwords protect
+  the links. Host tests: `test_links_locked.c`, `test_link_lock_patch.py`; app: `FirmwareErrorTextTest`,
+  `BufferBoundsTest`. Whether the Bluetooth link enforces the PIN on the car is a hardware check (#640)

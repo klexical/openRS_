@@ -231,6 +231,15 @@ class BufferBoundsTest {
         assertEquals(com.openrs.dash.can.FirmwareFailure.NO_REPLY, result.exceptionOrNull()?.message)
     }
 
+    @Test fun `ble - a locked adapter's reply is refused with the owner's text (#640)`() = runTest {
+        val b = Ble { t, line -> if (line.startsWith("AT+FRS")) t.notifyText("+FRS:LOCKED\r") }
+        val conn = connect(b)
+        b.notifyText(frame(0) + "\r"); runCurrent()
+        val result = BleFirmwareApi(conn).setDriveMode(1)
+        assertTrue("a locked reply read as accepted: $result", result.isFailure)
+        assertEquals(com.openrs.dash.can.FirmwareFailure.LINK_DEFAULTS, result.exceptionOrNull()?.message)
+    }
+
     @Test fun `ble - an overlong line that starts as a frame changes no state, the next frame does`() = runTest {
         val b = Ble()
         val state = MutableStateFlow(VehicleState(isConnected = true))

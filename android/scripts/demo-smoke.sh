@@ -3,7 +3,8 @@
 # booted emulator (start-emulator.sh), for .github/workflows/emulator-smoke.yml. Drives the app as a user does, through
 # adb only: no screen file is touched and no adapter is needed (demo mode, .claude/rules/demo-mode.md).
 #   1. The Play Store is disabled (fresh Play-services images kill the app, .claude/rules/build-release.md), the screen is
-#      set to 1080x2400 at 420 dpi (about 411 x 914 dp), the APK is installed with its runtime permissions granted (-g: no
+#      set to 864x1920 at 336 dpi (411 x 914 dp; the runner's emulator panel is 1080x1920, and a
+#      size larger than the panel is not applied, so every size here fits inside it), the APK is installed with its runtime permissions granted (-g: no
 #      permission dialog covers the app), and the installed file's SHA-256 must equal the APK's.
 #   2. The log is cleared BEFORE the cold start (`am start -S … --es demo driving`), so every log check covers the run.
 #   3. Demo is paused (`--es demo at:2.5`) for the UI reads: `uiautomator dump` needs an idle screen, and live demo values
@@ -16,23 +17,51 @@
 #   6. After every step: the app's process is the one started (not gone, not restarted), and the log since the cold start
 #      has no verifier rejection, fatal exception, ANR or native fatal signal of the app. The app's activity must be the
 #      resumed one after the start and at the end.
-# What it prints: step names, tab and scenario names, counts, coordinates, package names. Never a dump, a screenshot or
-# the whole device log: a failure prints only the log's crash lines and the app's own process lines (the last 40), with
+#   7. Frame timing (#520), a report that fails nothing: on DRIVE in demo driving, then on TRIP with a 3,600-point
+#      recording (`--es trippreview recording:3600`), the window's frames are reset (`dumpsys gfxinfo <pkg> reset`), left
+#      to run for SMOKE_FRAMES_S (20 s) and read back: frames, janky, 50th / 90th / 99th percentile and the frames over
+#      32 ms (the histogram's buckets above 32 ms, #520's edge). The emulator draws in software (swangle), so the figures
+#      compare tabs within one run; they are not a phone's. The run states a verdict: when DRIVE's own median frame is
+#      over 32 ms the emulator is too slow to judge #520 at all, and the table says so instead of a comparison.
+#   8. Large fonts (#293, #508, #559): for each pass of SMOKE_FONT_PASSES ("<dp>:<font scale>", by default 360 dp at
+#      1.3 and 2.0, and 411 dp at 2.0), the screen is set to that size (360 dp: 960x1920 at 427 dpi, 360 x 720 dp; 411 dp:
+#      864x1920 at 336 dpi, 411 x 914 dp; each read back from `wm size`) and the system font to that scale (`settings put system font_scale`, which recreates the activity in
+#      the same process), DRIVE is paused mid-pull (`--es demo at:9.5` in demo driving), each tab is read and
+#      photographed, and on TRIP the recording, paused and replay samples (the chips over the route card, #293; the
+#      replay's controls, #559). Each of those UI reads is checked for texts drawn over each other or run together
+#      (demo-smoke-ui.py's textfaults, TextFitAudit's rule); every fault is named by its pass, screen and bounds, the run
+#      goes on to the end and then fails. The screen and the font are put back (411 dp, font 1.0) before the end.
+#      A letter cut at a box's edge or a word broken across lines is not readable from a UI dump: the Robolectric
+#      screenshot tests' TextFitAudit checks those; here the screenshots show them to a person.
+# Screenshots (owner decision 2026-11-30: demo mode only, a run artifact kept 7 days): with SMOKE_SHOTS_DIR set, one PNG
+# per tab (paused), demo scenario, trip preview and the frame check's TRIP, written there as NN-<what>.png; the workflow
+# uploads that folder. Without it no screenshot is taken. A screenshot is never printed or read back here.
+# What it prints: step names, tab and scenario names, counts, coordinates, package names, frame figures. Never a dump, a
+# screenshot or the whole device log: a failure prints only the log's crash lines and the app's own process lines (the last 40), with
 # any line naming a key
 # left out and key-shaped values redacted, as launch-check.sh does. Nothing is written outside a temporary folder, which
 # is removed. Every adb call runs under `timeout` with a step name. One line goes to $GITHUB_STEP_SUMMARY when set.
 # It reads the UI text tree, not pixels: a node shown in a dump can still be covered (.claude/rules/ui-compose.md).
 # SMOKE_ADB_LIMIT_S (60), SMOKE_SETTLE_S (10, after the cold start), SMOKE_STEP_S (3, after a tap or an intent) and
-# SMOKE_FRAME_S (6, after a pause request) and SMOKE_RETRY_S (10, between UI read tries) are for the tests
+# SMOKE_FRAME_S (6, after a pause request) and SMOKE_RETRY_S (10, the first wait between UI read tries) are for the tests
 # (scripts/test-demo-smoke.sh).
 set -euo pipefail
 PKG=com.openrs.dash.debug; ACTIVITY=com.openrs.dash.ui.MainActivity; COMPONENT="$PKG/$ACTIVITY"
 ADB_LIMIT_S="${SMOKE_ADB_LIMIT_S:-60}"; SETTLE_S="${SMOKE_SETTLE_S:-10}"; STEP_S="${SMOKE_STEP_S:-3}"
 FRAME_S="${SMOKE_FRAME_S:-6}"   # after `at:2.5`: the replay runs from 0 in real time before it pauses
 RETRY_S="${SMOKE_RETRY_S:-10}"
-# Six tries, 10 s apart: on the runner's API 36 image a read can find no tree for the app's window for a while after
-# the cold start, although the app is resumed and focused; a read that works takes up to about 40 s there
-DUMP_TRIES=6
+FRAMES_S="${SMOKE_FRAMES_S:-20}"   # each frame-timing window (#520)
+SHOTS_DIR="${SMOKE_SHOTS_DIR-}"; SHOTS=0
+FRAME_POINTS=3600                  # #520's hour-long recording at 1 Hz
+FONT_PASSES="${SMOKE_FONT_PASSES-360:1.3 360:2.0 411:2.0}"   # the large-font passes (header item 8); empty: none
+FONT_PREVIEWS="recording paused replay"
+UI_DPI=""                          # set during a large-font pass: the UI reads then check the texts too
+FAULTS=0; FAULT_WHERE=""; FONT_READS=0; FONT_DONE=0
+# Ten tries, the wait growing from RETRY_S to 3 × RETRY_S (10, 15, 20, 25, then 30 s; 220 s in all): on the runner's
+# API 36 image a read can find no tree for the app's window for a while after the cold start, although the app is
+# resumed and focused. A read that works took up to about 40 s there; with 6 tries 10 s apart, passing runs needed 5
+# and runs with no crash failed on the 6th
+DUMP_TRIES=10
 TABS="DRIVE PERF THERMAL TRIP GARAGE"
 SCENARIOS="idle driving warning loss cooldown launch"
 PREVIEWS="history selected recording paused summary compare replay export"
@@ -77,6 +106,9 @@ if [ -d "$APK" ]; then
   APK=$(find "$APK" -maxdepth 1 -name '*.apk')
 fi
 [ -f "$APK" ] || { echo "::error::no APK at $APK"; exit 1; }
+if [ -n "$SHOTS_DIR" ]; then
+  mkdir -p "$SHOTS_DIR" && [ -z "$(ls -A "$SHOTS_DIR")" ] || { echo "::error::SMOKE_SHOTS_DIR $SHOTS_DIR is not an empty folder"; exit 1; }
+fi
 command -v adb >/dev/null 2>&1 || { echo "::error::adb is not on PATH"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "::error::python3 is not on PATH (the UI dump reader)"; exit 1; }
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/demo-smoke.XXXXXX")
@@ -118,12 +150,27 @@ alive() {
   [ -n "$OUT" ] || fail "$PKG is gone $1 (process $PID1 at the start)"
   [ "$OUT" = "$PID1" ] || fail "$PKG restarted $1: process $PID1 at the start, $OUT now"
 }
-# log_check <where>: the log since the cold start has no verifier rejection, fatal exception, ANR or native fatal signal
+# app_fatals: the Java crashes of the app in the log on stdin. A FATAL EXCEPTION counts unless the AndroidRuntime
+# "Process:" line within the next 3 lines names another package: Google Play services crashed on the runner's image with
+# the app running (two in one run). The app's own processes ($PKG or $PKG:<name>) and a crash with no process line count.
+app_fatals() {
+  awk -v pkg="$PKG" '
+    function settle(own) { if (pending) { n += own; pending = 0 } }
+    /FATAL EXCEPTION/ { settle(1); pending = 1; left = 3; next }
+    pending && /AndroidRuntime: Process: / {
+      name = $0; sub(/.*AndroidRuntime: Process: /, "", name); sub(/,.*/, "", name)
+      settle(name == pkg || index(name, pkg ":") == 1); next
+    }
+    pending { if (--left == 0) settle(1) }
+    END { settle(1); print n + 0 }'
+}
+# log_check <where>: the log since the cold start has no verifier rejection, fatal exception of the app, ANR or native
+# fatal signal
 log_check() {
   local v f a s
   call --private "reading the log $1" logcat -d
   v=$(grep -c 'Verifier rejected' <<<"$OUT" || true)
-  f=$(grep -c 'FATAL EXCEPTION' <<<"$OUT" || true)
+  f=$(app_fatals <<<"$OUT")
   a=$(grep -c "ANR in $PKG" <<<"$OUT" || true)
   s=$(grep 'Fatal signal' <<<"$OUT" | grep -c "$PKG" || true)
   [ "$v$f$a$s" = 0000 ] || fail "$1: Verifier rejected $v, FATAL EXCEPTION $f, ANR in $PKG $a, Fatal signal ($PKG) $s"
@@ -142,7 +189,7 @@ resumed() {
 # and on the runner's API 36 image it found none for over a minute after the cold start ("null root node"). The dump file is removed first, so a dump that found no idle state ("could
 # not get idle state", no file) reads as empty and is tried again, up to DUMP_TRIES times
 ui() {
-  local i st msg bytes
+  local i st msg bytes wait
   for i in $(seq 1 "$DUMP_TRIES"); do
     # The first line is uiautomator's own message, cut to letters, spaces and path characters ("UI hierchary dumped to:
     # …", "ERROR: could not get idle state."); the dump follows it
@@ -151,10 +198,11 @@ ui() {
     msg=$(sed -n '1s/^UIA://p' <<<"$OUT" | tr -cd 'A-Za-z :./_-')
     sed '1{/^UIA:/d;}' <<<"$OUT" > "$WORK/dump.xml"
     bytes=$(wc -c < "$WORK/dump.xml" | tr -d ' ')
-    st=0; python3 -I "$DIR/demo-smoke-ui.py" "$WORK/dump.xml" "$PKG" > "$WORK/facts" 2> "$WORK/ui-err" || st=$?
+    st=0; python3 -I "$DIR/demo-smoke-ui.py" "$WORK/dump.xml" "$PKG" $UI_DPI > "$WORK/facts" 2> "$WORK/ui-err" || st=$?
     if [ "$st" -eq 0 ] && [ "$(fact ours)" != 0 ]; then return 0; fi
-    echo "UI read $1, try $i of $DUMP_TRIES: uiautomator said '${msg:-nothing}'; $bytes bytes; $(tr -d '\n' < "$WORK/ui-err" | cut -c1-200); $(screen)"
-    [ "$i" -eq "$DUMP_TRIES" ] || pause "before UI read $((i + 1))" "$RETRY_S"
+    wait=$(( RETRY_S * (i + 1) / 2 )); [ "$wait" -le $(( 3 * RETRY_S )) ] || wait=$(( 3 * RETRY_S ))
+    echo "UI read $1, try $i of $DUMP_TRIES: uiautomator said '${msg:-nothing}'; $bytes bytes; $(tr -d '\n' < "$WORK/ui-err" | cut -c1-200); $(screen)$([ "$i" -eq "$DUMP_TRIES" ] || echo "; next try in $wait s")"
+    [ "$i" -eq "$DUMP_TRIES" ] || pause "before UI read $((i + 1))" "$wait"
   done
   if [ "$st" -ne 0 ]; then fail "$1: no readable UI dump in $DUMP_TRIES tries (uiautomator said '${msg:-nothing}'; $(tr -d '\n' < "$WORK/ui-err" | cut -c1-200))"; fi
   fail "$1: the UI dump holds no node of $PKG in $DUMP_TRIES tries (other packages: $(fact others))"
@@ -174,14 +222,116 @@ tap() {   # tap <where> "<x> <y>"
   [[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || fail "$1: no position to tap ('$2')"
   call "the tap $1 ($x, $y)" shell input tap "$x" "$y"
 }
+# shot <what>: with SHOTS_DIR set, the screen as SHOTS_DIR/NN-<what>.png (a PNG, or the run fails); nothing is printed of it
+shot() {
+  [ -n "$SHOTS_DIR" ] || return 0
+  local name f st=0
+  name=$(tr -c 'A-Za-z0-9_.-' '-' <<<"$1" | tr -s '-' | sed 's/-*$//' | cut -c1-60)
+  SHOTS=$((SHOTS + 1)); f="$SHOTS_DIR/$(printf '%02d' "$SHOTS")-$name.png"; STEP="the screenshot $1"
+  timeout "$ADB_LIMIT_S" adb exec-out screencap -p > "$f" 2> "$WORK/err" || st=$?
+  [ "$st" -eq 0 ] || fail "the screenshot $1: adb exec-out screencap failed (exit $st)"
+  [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a ] || fail "the screenshot $1 is not a PNG"
+}
+# gfx_figure <label>: the first number after "<label>:" in the last gfxinfo read (sed -n 1p reads to the end: no SIGPIPE)
+gfx_figure() { sed -n "s/^ *$1: *\([0-9]*\).*/\1/p" <<<"$OUT" | sed -n 1p; }
+# frames <where>: the app's frames over the next FRAMES_S, from `dumpsys gfxinfo` (reset first); one line of figures
+frames() {
+  local total janky p50 p90 p99 over
+  call "resetting the frame counters $1" shell dumpsys gfxinfo "$PKG" reset
+  pause "measuring frames $1" "$FRAMES_S"
+  call --private "reading the frame counters $1" shell dumpsys gfxinfo "$PKG"
+  total=$(gfx_figure "Total frames rendered")
+  janky=$(gfx_figure "Janky frames")
+  p50=$(gfx_figure "50th percentile")
+  p90=$(gfx_figure "90th percentile")
+  p99=$(gfx_figure "99th percentile")
+  # the first HISTOGRAM line is the app's (later ones, per window or GPU, are left alone): buckets "<ms>ms=<count>"
+  over=$(grep -m 1 '^ *HISTOGRAM:' <<<"$OUT" | grep -o -E '[0-9]+ms=[0-9]+' \
+    | awk -F'ms=' '$1 > 32 { n += $2 } END { print n + 0 }' || true)
+  if [ -z "$total" ]; then
+    echo "::warning::frame timing $1: no 'Total frames rendered' in dumpsys gfxinfo (the format changed?)"
+    summary "| $1 | — | — | — | — | — |"; LAST_P50=""; return 0
+  fi
+  local pct="—"; [ "$total" -gt 0 ] && pct="$(( over * 100 / total ))%"
+  LAST_P50="${p50-}"
+  echo "Frames $1: $total in ${FRAMES_S} s; janky ${janky:-?}; over 32 ms ${over:-?} ($pct); 50th ${p50:-?} ms, 90th ${p90:-?} ms, 99th ${p99:-?} ms"
+  summary "| $1 | $total | ${janky:-?} | ${over:-?} ($pct) | ${p50:-?} / ${p90:-?} / ${p99:-?} ms |"
+}
+# screen_is <WxH> <where>: the size `wm size` reports in force (its override, else the panel) is WxH; a size the device
+# did not apply (larger than its panel: the runner's 1080x1920 kept every screenshot 1920 px tall) fails here
+screen_is() {
+  local got
+  call "reading the screen size $2" shell wm size
+  # sed stops at the first match itself: no pipeline into head (SIGPIPE under pipefail)
+  got=$(sed -n '/^Override size:/{s/^Override size: *\([0-9]*x[0-9]*\).*/\1/p;q;}' <<<"$OUT")
+  [ -n "$got" ] || got=$(sed -n '/^Physical size:/{s/^Physical size: *\([0-9]*x[0-9]*\).*/\1/p;q;}' <<<"$OUT")
+  [ "$got" = "$1" ] || fail "the screen size $2 is ${got:-unknown}, not $1 (wm size did not apply)"
+}
+# close_whatsnew <where>: What's New's GOT IT, when the last UI read shows the dialog, then a read without it
+close_whatsnew() {
+  [ "$(fact whatsnew)" != none ] || return 0
+  tap "on What's New's GOT IT $1" "$(fact whatsnew)"
+  pause "after closing What's New $1" "$STEP_S"
+  ui "after closing What's New $1"
+  [ "$(fact whatsnew)" = none ] || fail "What's New is still shown after its GOT IT was tapped"
+  echo "What's New closed"
+}
+# text_check <where>: the last UI read's text faults (header item 8), counted and named; the run fails at its end
+text_check() {
+  local n; n=$(fact textfaults)
+  [[ "$n" =~ ^[0-9]+$ ]] || fail "$1: the UI read gave no text check"
+  FONT_READS=$((FONT_READS + 1))
+  [ "$n" = 0 ] && return 0
+  FAULTS=$((FAULTS + n)); FAULT_WHERE+="${FAULT_WHERE:+; }$1: $n"
+  echo "::warning::text faults $1: $n ($(fact textfaultat))"
+}
+# font_pass <dp> <scale>: one large-font pass (header item 8)
+font_pass() {
+  local dp="$1" scale="$2" size dens where t xy p
+  case "$dp" in 360) size=960x1920; dens=427 ;; 411) size=864x1920; dens=336 ;;
+    *) fail "SMOKE_FONT_PASSES: no screen for $dp dp (360 or 411)" ;; esac
+  [[ "$scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "SMOKE_FONT_PASSES: '$scale' is not a font scale"
+  where="at font $scale, $dp dp"
+  call "setting the screen size $where" shell wm size "$size"
+  call "setting the screen density $where" shell wm density "$dens"
+  screen_is "$size" "$where"
+  call "setting the font scale $where" shell settings put system font_scale "$scale"
+  UI_DPI="$dens"
+  pause "after the font change $where" "$SETTLE_S"
+  intent demo driving; intent demo at:9.5
+  pause "for the mid-pull frame $where" "$((FRAME_S * 7 / 3))"   # the replay runs to 9.5 s in real time first
+  ui "$where"; close_whatsnew "$where"; need_demo "$where"
+  for t in $TABS; do
+    xy=$(fact "tab.$t"); [ -n "$xy" ] || fail "no $t tab in the UI dump $where"
+    tap "on the $t tab $where" "$xy"
+    pause "on $t $where" "$STEP_S"
+    ui "on $t $where"
+    [ "$(fact selected)" = "$t" ] || fail "the $t tab is not selected after its tap $where (selected: $(fact selected))"
+    need_demo "on $t $where"; text_check "on $t $where"
+    alive "on $t $where"; log_check "on $t $where"
+    shot "font$scale-${dp}dp-tab-$t"
+    echo "Large font $where, $t: read, $(fact textfaults) text faults"
+  done
+  tap "on the TRIP tab $where" "$(fact tab.TRIP)"   # the samples show on TRIP only; the last tab read is GARAGE
+  for p in $FONT_PREVIEWS; do
+    intent trippreview "$p"; pause "in trippreview $p $where" "$((STEP_S * 2))"
+    ui "in trippreview $p $where"; text_check "in trippreview $p $where"
+    alive "in trippreview $p $where"; log_check "in trippreview $p $where"
+    shot "font$scale-${dp}dp-trip-$p"
+    echo "Large font $where, TRIP $p: read, $(fact textfaults) text faults"
+  done
+  intent trippreview off
+  FONT_DONE=$((FONT_DONE + 1))
+}
 need_demo() { [ "$(fact demo)" = 1 ] || fail "$1: no DEMO label in the UI dump (the header must say DEMO in demo mode)"; }
 
 # 1. Set up, install, prove the installed file
 STEP="setting up"
 timeout "$ADB_LIMIT_S" adb shell pm disable-user --user 0 com.android.vending >/dev/null 2>&1 \
   || echo "Play Store not disabled (not on this image, or adb failed)"
-call "setting the screen size" shell wm size 1080x2400
-call "setting the screen density" shell wm density 420
+call "setting the screen size" shell wm size 864x1920
+call "setting the screen density" shell wm density 336
+screen_is 864x1920 "at the start"
 # A UI read finds no window ("null root node") while the screen sleeps or the keyguard is up: wake it, keep it on, unlock
 call "waking the screen" shell input keyevent KEYCODE_WAKEUP
 call "keeping the screen on" shell svc power stayon true
@@ -208,13 +358,7 @@ log_check "after the cold start"
 intent demo at:2.5
 pause "for the paused frame" "$FRAME_S"
 ui "after the cold start"
-if [ "$(fact whatsnew)" != none ]; then
-  tap "on What's New's GOT IT" "$(fact whatsnew)"
-  pause "after closing What's New" "$STEP_S"
-  ui "after closing What's New"
-  [ "$(fact whatsnew)" = none ] || fail "What's New is still shown after its GOT IT was tapped"
-  echo "What's New closed"
-fi
+close_whatsnew ""
 need_demo "after the cold start"
 
 # 4. Every tab
@@ -228,6 +372,7 @@ for t in $TABS; do
   alive "on $t"; log_check "on $t"
   case "$(fact selectedby)" in clickable) by="the only tab not clickable" ;; *) by="its selected flag" ;; esac
   echo "Tab $t: selected ($by), DEMO shown, process $PID1, log clean"
+  shot "tab-$t"
 done
 cp "$WORK/facts" "$WORK/tab-facts"
 
@@ -235,16 +380,49 @@ cp "$WORK/facts" "$WORK/tab-facts"
 cp "$WORK/tab-facts" "$WORK/facts"; tap "on the DRIVE tab" "$(fact tab.DRIVE)"
 for s in $SCENARIOS; do
   intent demo "$s"; pause "in demo $s" "$((STEP_S * 2))"
-  alive "in demo $s"; log_check "in demo $s"
+  alive "in demo $s"; log_check "in demo $s"; shot "demo-$s"
   echo "Demo $s: process $PID1, log clean"
 done
 cp "$WORK/tab-facts" "$WORK/facts"; tap "on the TRIP tab" "$(fact tab.TRIP)"
 for p in $PREVIEWS; do
   intent trippreview "$p"; pause "in trippreview $p" "$((STEP_S * 2))"
-  alive "in trippreview $p"; log_check "in trippreview $p"
+  alive "in trippreview $p"; log_check "in trippreview $p"; shot "trip-$p"
   echo "Trip preview $p: process $PID1, log clean"
 done
 intent trippreview off
+
+# 5b. Frame timing (#520, header item 7): a report, never a failure. DRIVE live, then TRIP with an hour-long recording
+summary "| Frames ($FRAMES_S s each, emulator, software rendering) | frames | janky | over 32 ms | 50th / 90th / 99th |"
+summary "|---|---|---|---|---|"
+cp "$WORK/tab-facts" "$WORK/facts"; tap "on the DRIVE tab" "$(fact tab.DRIVE)"
+intent demo driving; pause "on DRIVE before the frames" "$STEP_S"
+frames "on DRIVE (demo driving)"; DRIVE_P50="$LAST_P50"
+alive "after the DRIVE frames"; log_check "after the DRIVE frames"
+tap "on the TRIP tab" "$(fact tab.TRIP)"
+intent trippreview "recording:$FRAME_POINTS"; pause "on TRIP before the frames" "$((STEP_S * 2))"
+frames "on TRIP (a $FRAME_POINTS-point recording)"
+alive "after the TRIP frames"; log_check "after the TRIP frames"; shot "trip-recording-$FRAME_POINTS"
+# The verdict: #520 can be judged only where DRIVE itself draws in time. On GitHub's runner the software renderer took
+# 400 ms and more per frame on every tab (PR #683's first run), so both tabs read "all over 32 ms" and say nothing.
+if [ -z "$DRIVE_P50" ]; then frame_verdict="no verdict: DRIVE's frame figures could not be read"
+elif [ "$DRIVE_P50" -gt 32 ]; then
+  frame_verdict="no verdict on #520: this emulator is too slow to judge (DRIVE's own median frame is $DRIVE_P50 ms, over 32 ms), so TRIP against DRIVE here is the renderer, not the app"
+else frame_verdict="comparable: DRIVE's median frame is $DRIVE_P50 ms (32 ms or under), so TRIP's figures against DRIVE's mean something"; fi
+echo "::notice::Frame timing: $frame_verdict"
+summary ""; summary "**Frame timing:** $frame_verdict"
+intent trippreview off
+
+# 5c. Large fonts (header item 8), then the screen and the font put back
+if [ -n "$FONT_PASSES" ]; then
+  for fp in $FONT_PASSES; do font_pass "${fp%%:*}" "${fp#*:}"; done
+  UI_DPI=""
+  call "putting the screen size back" shell wm size 864x1920
+  call "putting the screen density back" shell wm density 336
+  call "putting the font scale back" shell settings put system font_scale 1.0
+  pause "after putting the font back" "$SETTLE_S"
+  echo "Large fonts: $FONT_DONE passes, $FONT_READS screens read, $FAULTS text faults"
+  summary "Large fonts: $FONT_DONE passes ($FONT_PASSES), $FONT_READS screens read for texts over each other or run together, $FAULTS faults"
+fi
 
 # 6. The end: paused again, read once more
 intent demo at:2.5
@@ -253,6 +431,8 @@ ui "at the end"
 need_demo "at the end"
 resumed "at the end"
 alive "at the end"; log_check "at the end"
+[ "$FAULTS" -eq 0 ] || fail "large fonts: $FAULTS text faults (texts over each other or run together): $FAULT_WHERE"
 n_tabs=$(wc -w <<<"$TABS" | tr -d ' '); n_s=$(wc -w <<<"$SCENARIOS" | tr -d ' '); n_p=$(wc -w <<<"$PREVIEWS" | tr -d ' ')
 echo "Emulator smoke OK: $n_tabs tabs, $n_s demo scenarios, $n_p trip previews; process $PID1 throughout; $CHECKS log checks clean"
+[ -z "$SHOTS_DIR" ] || echo "Screenshots: $SHOTS PNG files for the run's artifact"
 summary "Emulator smoke passed: $n_tabs tabs, $n_s demo scenarios, $n_p trip previews, one process throughout, $CHECKS log checks with no verifier rejection, fatal exception, ANR or fatal signal (demo mode, emulator, no adapter)"

@@ -10,6 +10,8 @@
 
 static int failures = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } else printf("ok   %s\n", msg); } while (0)
+/** The adapter's link passwords were changed from the factory defaults (#640): car commands are accepted. */
+static bool links_changed(void) { return false; }
 
 void host_task_delay(TickType_t ticks) { (void)ticks; }
 BaseType_t host_task_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, int prio, TaskHandle_t *h) {
@@ -29,7 +31,7 @@ static int tx(uint32_t id, const uint8_t *d, uint8_t n, uint32_t t) { (void)id; 
 
 int main(void) {
     frs_init();
-    frs_set_can_tx_fn(tx);
+    frs_set_can_tx_fn(tx); frs_set_link_defaults_fn(links_changed);
     uint8_t body[8] = {0};
     frs_parse_can_frame(FRS_CAN_ID_BODY_CTRL, body, 8);   // 0x260 template captured: a press could be sent
 

@@ -220,9 +220,12 @@ import kotlin.math.roundToInt
                 .heightIn(min = 48.dp),
             contentAlignment = Alignment.Center
         ) {
-            MonoLabel(
+            // Inside the button at any font size: wrapped between words and centred (at font 2.0 it ran past the left edge)
+            androidx.compose.material3.Text(
                 if (exporting) "BUILDING..." else "↑  CAPTURE & SHARE SNAPSHOT",
-                12.sp, if (!exporting) actionInk(accent) else Dim, FontWeight.Bold, letterSpacing = 0.3.sp
+                Modifier.padding(horizontal = 12.dp), fontSize = 12.sp, fontFamily = JetBrainsMonoFamily,
+                color = textColor(if (!exporting) actionInk(accent) else Dim), fontWeight = FontWeight.Bold,
+                letterSpacing = 0.3.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
         Spacer(Modifier.height(4.dp))

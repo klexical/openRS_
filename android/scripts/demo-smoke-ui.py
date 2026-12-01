@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""demo-smoke-ui.py <dump.xml> <package> — reads one `uiautomator dump` for demo-smoke.sh and prints facts, one per line.
+"""demo-smoke-ui.py <dump.xml> <package> [<density dpi>] — reads one `uiautomator dump` for demo-smoke.sh and prints facts, one per line.
 
 The facts use a fixed vocabulary only, so no text from the screen reaches the run's log:
   windows=<n>               the number of windows: <window> elements of a `--windows` dump, else the hierarchy's children
@@ -19,6 +19,17 @@ The facts use a fixed vocabulary only, so no text from the screen reaches the ru
                             checkable, focused and clickable attributes (1 true, 0 false, - absent), read from the
                             node itself (s) or its parent (p: the node is Compose's fake child), and the number of
                             nodes with its description
+With a density (the large-font passes, #293 / #508), two more facts, from the app's text nodes, window by window:
+  textfaults=<n>            the number of pairs of the app's texts that are drawn over each other (overlap: more than
+                            2 dp each way) or run together on one line (under 3 dp apart, half a line high in common),
+                            as TextFitAudit (the Robolectric screenshot tests) judges them: texts under different
+                            scrolling containers (a page under the tab bar), and a text inside another, are not a
+                            fault, nor a reading beside its short unit ("234" "°F"), a text cut with an ellipsis, or
+                            a lone symbol beside a label ("›", "↑": an icon; a label's box is wider than its letters)
+  textfaultat=<kind>@<l,t,r,b>+<l,t,r,b> ...|none  the first six faults, overlap or together, by the two texts' bounds
+                            in pixels: positions only, never the texts
+uiautomator gives each node's bounds as drawn on screen (cut by its parents), so a letter cut off at a box's edge, and a
+word broken across lines, cannot be read here: TextFitAudit checks those in every `./gradlew test`.
 A dump that is not XML exits 2 with the parser's error class and position only (never the dump's text).
 """
 import re
@@ -76,11 +87,58 @@ def ancestry(node, parent, package):
     return ">".join(out)
 
 
+def text_faults(root, parent, package, dpi):
+    """Pairs of the app's texts drawn over each other or run together (the module's textfaults), as
+    [(kind, box a, box b)], window by window"""
+    px = dpi / 160.0
+    gap, slack = 3 * px, 2 * px
+    windows = list(root.iter("window")) if root.tag == "displays" else [root]
+    out = []
+    for w in windows:
+        texts = []
+        for n in w.iter("node"):
+            t = n.get("text") or ""
+            b = box(n)
+            if n.get("package") != package or not t.strip() or b is None or b[2] <= b[0] or b[3] <= b[1]:
+                continue
+            chain, q = [], parent.get(n)
+            while q is not None and q.tag == "node":
+                chain.append(q); q = parent.get(q)
+            scroller = next((id(c) for c in chain if c.get("scrollable") == "true"), None)
+            texts.append((t, n, b, scroller, {id(c) for c in chain}))
+        for i in range(len(texts)):
+            ta, na, a, sa, anc_a = texts[i]
+            for j in range(i + 1, len(texts)):
+                tb, nb, bb, sb, anc_b = texts[j]
+                if sa != sb or id(na) in anc_b or id(nb) in anc_a:
+                    continue
+                v = min(a[3], bb[3]) - max(a[1], bb[1])
+                h = min(a[2], bb[2]) - max(a[0], bb[0])
+                if v > slack and h > slack:
+                    out.append(("overlap", a, bb))
+                elif v > 0.5 * min(a[3] - a[1], bb[3] - bb[1]) and -gap < h <= slack:
+                    left, right = (ta, tb) if a[0] <= bb[0] else (tb, ta)
+                    unit = left[-1].isdigit() and len(right) <= 3 and not right[0].isdigit()
+                    # A text cut with an ellipsis ends by the layout's choice, and a lone symbol ("›", "↑") is an icon
+                    # set beside a label whose box is wider than its letters: boxes touch, letters don't (#685's run)
+                    cut = left.endswith("\u2026")
+                    icon = not any(c.isalnum() for c in left) or not any(c.isalnum() for c in right)
+                    if not unit and not cut and not icon and not left[-1].isspace() and not right[0].isspace():
+                        out.append(("together", a, bb))
+    return out
+
+
 def main(argv):
-    if len(argv) != 3:
-        print("usage: demo-smoke-ui.py <dump.xml> <package>", file=sys.stderr)
+    if len(argv) not in (3, 4):
+        print("usage: demo-smoke-ui.py <dump.xml> <package> [<density dpi>]", file=sys.stderr)
         return 64
     path, package = argv[1], argv[2]
+    dpi = None
+    if len(argv) == 4:
+        if not argv[3].isdigit() or int(argv[3]) <= 0:
+            print("usage: the density is a whole number of dpi", file=sys.stderr)
+            return 64
+        dpi = int(argv[3])
     try:
         with open(path, "rb") as f:
             raw = f.read().decode("utf-8", errors="replace")
@@ -160,6 +218,10 @@ def main(argv):
     # 0 false, - absent) and how many nodes carry its description
     print("tabflags=%s" % (" ".join("%s:%s:%d" % (t, flags[t], seen[t]) for t in TABS if t in flags) or "none"))
     print("tabtree=%s" % (" ".join("%s:%s" % (t, tree[t]) for t in TABS if t in tree) or "none"))
+    if dpi is not None:
+        faults = text_faults(root, parent, package, dpi)
+        print("textfaults=%d" % len(faults))
+        print("textfaultat=%s" % (" ".join("%s@%d,%d,%d,%d+%d,%d,%d,%d" % ((k,) + a + b) for k, a, b in faults[:6]) or "none"))
     return 0
 
 

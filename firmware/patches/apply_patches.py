@@ -116,6 +116,11 @@ def patch_config_server(base):
             "focusrs include in config_server")
 
     FRS_HANDLER = r"""
+/* Factory link defaults (#640): openRS_'s AP password (patched in above), upstream's AP password and BLE PIN. */
+#define OPENRS_AP_PASS_DEFAULT   "openrs_2026"
+#define UPSTREAM_AP_PASS_DEFAULT "@meatpi#"
+#define UPSTREAM_BLE_PIN_DEFAULT 123456
+
 /* ── openrs-fw: Focus RS state endpoint ──────────────────────────────────
  * GET  /api/frs  → JSON with drive mode, ESC, battery, sleep threshold
  * POST /api/frs  → body: {"driveMode":0-3} {"escMode":0-2} {"enableLC":true} {"killASS":true} {"sleepVoltage":11500}
@@ -138,6 +143,19 @@ static esp_err_t frs_get_handler(httpd_req_t *req)
         s->can_bus_off    ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, strlen(json));
+}
+
+/* #640 (owner decision "lock the links"): every adapter ships with the same published Wi-Fi password and Bluetooth PIN,
+ * and anyone on either link could command the car. focusrs refuses car commands while this returns true: the AP
+ * password is still openRS_'s or upstream's default, or the BLE PIN is upstream's default or outside 1–999999. */
+static bool openrs_link_defaults(void)
+{
+    if (strcmp(device_config.ap_pass, OPENRS_AP_PASS_DEFAULT) == 0) return true;
+    if (strcmp(device_config.ap_pass, UPSTREAM_AP_PASS_DEFAULT) == 0) return true;
+    /* Read the stored PIN here rather than through upstream's helper, so an out-of-range value counts as locked
+     * whatever that helper returns for it. */
+    long pin = atol(device_config.ble_pass);
+    return pin <= 0 || pin > 999999 || pin == UPSTREAM_BLE_PIN_DEFAULT;
 }
 
 static esp_err_t frs_post_handler(httpd_req_t *req)
@@ -163,6 +181,12 @@ static esp_err_t frs_post_handler(httpd_req_t *req)
     }
     cJSON *item;
     bool busy = false;
+    /* #640: drive mode, ESC and the start-stop kill are refused while a link default is in place. */
+    if ((cJSON_GetObjectItem(root, "driveMode") || cJSON_GetObjectItem(root, "escMode") ||
+         cJSON_GetObjectItem(root, "killASS")) && frs_car_commands_locked()) {
+        cJSON_Delete(root);
+        return httpd_resp_send(req, "{\"ok\":false,\"locked\":true}", 26);
+    }
     if ((item = cJSON_GetObjectItem(root, "driveMode")) && cJSON_IsNumber(item)) {
         if (!frs_set_drive_mode((uint8_t)item->valueint))
             busy = true;
@@ -220,7 +244,8 @@ static const httpd_uri_t frs_post_uri = {
     FRS_REGISTER = (
         "httpd_register_uri_handler(server, &scan_available_pids_uri);\n"
         "    httpd_register_uri_handler(server, &frs_get_uri);\n"
-        "    httpd_register_uri_handler(server, &frs_post_uri);"
+        "    httpd_register_uri_handler(server, &frs_post_uri);\n"
+        "    frs_set_link_defaults_fn(openrs_link_defaults);"
     )
     FRS_REGISTERED_MARKER = "httpd_register_uri_handler(server, &frs_get_uri)"
     if REGISTER_TARGET in c and FRS_REGISTERED_MARKER not in c:
