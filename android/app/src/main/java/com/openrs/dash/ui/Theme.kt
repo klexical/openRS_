@@ -389,9 +389,11 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     fontSize: TextUnit,
     color: Color = Frost,
     modifier: Modifier = Modifier,
+    /** Start for a text measured at unbounded width (shrinkToFit): centred, its line is placed half that width away. */
+    textAlign: TextAlign = TextAlign.Center,
 ) = Text(
     text, fontSize = fontSize, fontFamily = numericFamily, color = textColor(color),
-    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+    fontWeight = FontWeight.Medium, textAlign = textAlign,
     letterSpacing = 0.2.sp, lineHeight = fontSize * 1.1f,
     style = TabularNumericStyle, modifier = modifier
 )

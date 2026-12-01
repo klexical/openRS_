@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -393,7 +394,9 @@ private fun TripPageContent(
     // #293: at large fonts the live map's 55 % share left its overlays no room; it keeps LIVE_MAP_MIN while the readings
     // below keep LIVE_HUD_MIN (their panel scrolls). At the default font the share is enough and the weights stand.
     val navClearance = com.openrs.dash.ui.navBarClearance()
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // While the replay covers the page, TalkBack must not reach the page under it (its texts read as if on screen)
+    val replayShown = replayDrive != null && replayPoints.isNotEmpty()
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (replayShown) Modifier.clearAndSetSemantics {} else Modifier)) {
     val liveMapH = if (isLive) liveMapHeight(maxHeight - navClearance) else null
     Column(Modifier.fillMaxSize().background(Bg).padding(bottom = navClearance)) {
         // ── Map section ──────────────────────────────────────────────

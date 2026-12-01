@@ -62,6 +62,8 @@ import java.time.Duration
  * - every map control's 48 dp touch area lies whole inside the map;
  * - no overlay text lies under a map control, and every overlay text lies whole inside the map;
  * - [TextFitAudit] on the whole screen: no text over another, cut, or broken inside a word.
+ * The replay drawn over TRIP: the page under it is out of the accessibility tree (the emulator's text check, #685, read
+ * its texts under the replay, and so would TalkBack), and the replay's text passes [TextFitAudit].
  * The Google map itself is not drawn (`settled = false`: it needs Play services); its overlays are.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -137,9 +139,25 @@ class TripLargeFontFitTest {
             }
             idle(80)
             val window = windows().first { composeRoot(it) != null }
+            composeRoot(window)!!.measureAndLayoutForTest()   // the replay opens after the first frames: lay it out
             val nodes = all(composeRoot(window)!!.semanticsOwner.unmergedRootSemanticsNode)
             val density = window.resources.displayMetrics.density
             val map = nodes.firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == TRIP_MAP_TAG }?.boundsInWindow
+            if (mode == TripPreview.Mode.REPLAY) {
+                // The replay covers the page: TalkBack and the emulator's text check read the merged tree, and must not
+                // reach the page under it
+                val merged = all(composeRoot(window)!!.semanticsOwner.rootSemanticsNode)
+                if (merged.none { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Close replay" })
+                    failures += "[$case] the replay is not shown"
+                if (merged.any { it.config.getOrNull(SemanticsProperties.TestTag) == TRIP_MAP_TAG })
+                    failures += "[$case] the TRIP page under the replay is still in the accessibility tree"
+                // TextFitAudit walks the unmerged tree, which keeps the covered page: leave that page out
+                fun tagged(n: SemanticsNode): Boolean =
+                    n.config.getOrNull(SemanticsProperties.TestTag) == TRIP_MAP_TAG || n.children.any { tagged(it) }
+                failures += TextFitAudit.audit(listOf(window)) { it.config.isClearingSemantics && tagged(it) }
+                    .map { "[$case] $it" }
+                return
+            }
             if (map == null) { failures += "[$case] no map area"; return }
             println("#293 [$case] map ${map.height / density} dp tall")
             val controls = nodes.filter { isControl(it.config.getOrNull(SemanticsActions.OnClick)?.label) }
@@ -182,6 +200,13 @@ class TripLargeFontFitTest {
         for (q in listOf("w360dp-h720dp-xxhdpi", "w411dp-h914dp-xxhdpi"))
             for (fs in listOf(1.0f, 1.3f, 2.0f))
                 for (m in listOf(TripPreview.Mode.RECORDING, TripPreview.Mode.PAUSED)) check(q, fs, m, failures)
+        assertTrue(failures.distinct().joinToString("\n"), failures.isEmpty())
+    }
+
+    @Test fun `the replay hides the page it covers from TalkBack and its text fits at every font`() {
+        val failures = mutableListOf<String>()
+        for (q in listOf("w360dp-h720dp-xxhdpi", "w411dp-h914dp-xxhdpi"))
+            for (fs in listOf(1.0f, 1.3f, 2.0f)) check(q, fs, TripPreview.Mode.REPLAY, failures)
         assertTrue(failures.distinct().joinToString("\n"), failures.isEmpty())
     }
 }

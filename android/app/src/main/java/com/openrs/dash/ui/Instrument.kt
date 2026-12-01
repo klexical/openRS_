@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
@@ -551,10 +552,14 @@ internal data class Readout(
                                 val placeholder = r.value.startsWith("—")
                                 // 4 dp clear of the next column: a value as wide as its column met the next one
                                 // ("2140 psi728 ft" on PERF at 360 dp, font 2.0); a wider one wraps between words.
-                                // The last column has the panel's own margin.
+                                // The last column has the panel's own margin. A one-word value never breaks: it is
+                                // drawn smaller just enough to fit ("NORM|AL" in the replay at font 2.0, #293).
+                                val oneWord = r.value.none { it.isWhitespace() }
                                 DataNum(r.value, if (dense) 16.sp else 18.sp,
                                     if (placeholder) Dim else if (r.color == Color.Unspecified) Frost else r.color,
-                                    if (c < row.lastIndex) Modifier.padding(end = 4.dp) else Modifier)
+                                    (if (c < row.lastIndex) Modifier.padding(end = 4.dp) else Modifier)
+                                        .then(if (oneWord) Modifier.shrinkToFit() else Modifier),
+                                    textAlign = if (oneWord) TextAlign.Start else TextAlign.Center)
                                 r.sub?.let { MonoLabel(it, 9.sp, WarnInk, letterSpacing = 0.2.sp) }
                                 if (r.spark != null && !placeholder) {
                                     Spacer(Modifier.height(3.dp))
