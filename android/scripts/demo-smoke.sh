@@ -43,7 +43,7 @@
 # is removed. Every adb call runs under `timeout` with a step name. One line goes to $GITHUB_STEP_SUMMARY when set.
 # It reads the UI text tree, not pixels: a node shown in a dump can still be covered (.claude/rules/ui-compose.md).
 # SMOKE_ADB_LIMIT_S (60), SMOKE_SETTLE_S (10, after the cold start), SMOKE_STEP_S (3, after a tap or an intent) and
-# SMOKE_FRAME_S (6, after a pause request) and SMOKE_RETRY_S (10, between UI read tries) are for the tests
+# SMOKE_FRAME_S (6, after a pause request) and SMOKE_RETRY_S (10, the first wait between UI read tries) are for the tests
 # (scripts/test-demo-smoke.sh).
 set -euo pipefail
 PKG=com.openrs.dash.debug; ACTIVITY=com.openrs.dash.ui.MainActivity; COMPONENT="$PKG/$ACTIVITY"
@@ -57,9 +57,11 @@ FONT_PASSES="${SMOKE_FONT_PASSES-360:1.3 360:2.0 411:2.0}"   # the large-font pa
 FONT_PREVIEWS="recording paused replay"
 UI_DPI=""                          # set during a large-font pass: the UI reads then check the texts too
 FAULTS=0; FAULT_WHERE=""; FONT_READS=0; FONT_DONE=0
-# Six tries, 10 s apart: on the runner's API 36 image a read can find no tree for the app's window for a while after
-# the cold start, although the app is resumed and focused; a read that works takes up to about 40 s there
-DUMP_TRIES=6
+# Ten tries, the wait growing from RETRY_S to 3 × RETRY_S (10, 15, 20, 25, then 30 s; 220 s in all): on the runner's
+# API 36 image a read can find no tree for the app's window for a while after the cold start, although the app is
+# resumed and focused. A read that works took up to about 40 s there; with 6 tries 10 s apart, passing runs needed 5
+# and runs with no crash failed on the 6th
+DUMP_TRIES=10
 TABS="DRIVE PERF THERMAL TRIP GARAGE"
 SCENARIOS="idle driving warning loss cooldown launch"
 PREVIEWS="history selected recording paused summary compare replay export"
@@ -172,7 +174,7 @@ resumed() {
 # and on the runner's API 36 image it found none for over a minute after the cold start ("null root node"). The dump file is removed first, so a dump that found no idle state ("could
 # not get idle state", no file) reads as empty and is tried again, up to DUMP_TRIES times
 ui() {
-  local i st msg bytes
+  local i st msg bytes wait
   for i in $(seq 1 "$DUMP_TRIES"); do
     # The first line is uiautomator's own message, cut to letters, spaces and path characters ("UI hierchary dumped to:
     # …", "ERROR: could not get idle state."); the dump follows it
@@ -183,8 +185,9 @@ ui() {
     bytes=$(wc -c < "$WORK/dump.xml" | tr -d ' ')
     st=0; python3 -I "$DIR/demo-smoke-ui.py" "$WORK/dump.xml" "$PKG" $UI_DPI > "$WORK/facts" 2> "$WORK/ui-err" || st=$?
     if [ "$st" -eq 0 ] && [ "$(fact ours)" != 0 ]; then return 0; fi
-    echo "UI read $1, try $i of $DUMP_TRIES: uiautomator said '${msg:-nothing}'; $bytes bytes; $(tr -d '\n' < "$WORK/ui-err" | cut -c1-200); $(screen)"
-    [ "$i" -eq "$DUMP_TRIES" ] || pause "before UI read $((i + 1))" "$RETRY_S"
+    wait=$(( RETRY_S * (i + 1) / 2 )); [ "$wait" -le $(( 3 * RETRY_S )) ] || wait=$(( 3 * RETRY_S ))
+    echo "UI read $1, try $i of $DUMP_TRIES: uiautomator said '${msg:-nothing}'; $bytes bytes; $(tr -d '\n' < "$WORK/ui-err" | cut -c1-200); $(screen)$([ "$i" -eq "$DUMP_TRIES" ] || echo "; next try in $wait s")"
+    [ "$i" -eq "$DUMP_TRIES" ] || pause "before UI read $((i + 1))" "$wait"
   done
   if [ "$st" -ne 0 ]; then fail "$1: no readable UI dump in $DUMP_TRIES tries (uiautomator said '${msg:-nothing}'; $(tr -d '\n' < "$WORK/ui-err" | cut -c1-200))"; fi
   fail "$1: the UI dump holds no node of $PKG in $DUMP_TRIES tries (other packages: $(fact others))"
