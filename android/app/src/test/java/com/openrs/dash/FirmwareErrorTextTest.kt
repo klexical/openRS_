@@ -111,6 +111,23 @@ class FirmwareErrorTextTest {
         assertEquals("FAILED — ${FirmwareFailure.http(404)}", EscCommand.describe(EscStatus.OFF, outcome))
     }
 
+    // ── #640: an adapter whose Wi-Fi password or Bluetooth PIN is still a factory default refuses car commands ────
+
+    @Test fun `a locked adapter's drive mode refusal reads the owner's text, not a busy or success`() {
+        val body = "{\"ok\":false,\"locked\":true}"
+        val port = serveOnce("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n$body")
+        assertEquals(FirmwareFailure.driveModeFailed(FirmwareFailure.LINK_DEFAULTS), failedText(driveMode(wifi(port))))
+        assertTrue(events("DM_CMD").toString(), events("DM_CMD").any { it == "FAILED: ${FirmwareFailure.LINK_DEFAULTS}" })
+    }
+
+    @Test fun `a locked adapter's ESC refusal reads the owner's text`() {
+        val body = "{\"ok\":false,\"locked\":true}"
+        val port = serveOnce("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\n\r\n$body")
+        val vs = VehicleState(isConnected = true, escStatus = EscStatus.ON)   // synthetic: ESC Normal reported
+        val outcome = runBlocking { EscCommand.execute(wifi(port), EscStatus.OFF, { vs }, connectionId = { 1 }) }
+        assertEquals(EscCommand.Outcome.Failed(FirmwareFailure.LINK_DEFAULTS), outcome)
+    }
+
     // ── any sender: a foreign exception's message never reaches the screen or a log ────────────────────────────────
 
     private class Failing(val e: Throwable) : FirmwareCommandSender {

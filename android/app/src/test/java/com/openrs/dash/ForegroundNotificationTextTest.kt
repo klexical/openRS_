@@ -32,6 +32,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowNotificationManager
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -114,7 +117,13 @@ class ForegroundNotificationTextTest {
     private fun expected(phase: LinkPhase, bluetooth: Boolean) =
         LinkPresentation.notificationText(phase, bluetooth = bluetooth, drive = rec.driveState.value)
 
+    /**
+     * The service posts the text from its own collector, after the drive state changes; a type change seen by the caller's
+     * wait does not mean that post has run (#660). So wait for the expected text first: a text that never comes still fails
+     * below, with the text on show.
+     */
     private fun assertShows(step: String, phase: LinkPhase, bluetooth: Boolean = false) {
+        waitUntil { text() == expected(phase, bluetooth) }
         val n = shown()
         assertEquals("$step: notification text", expected(phase, bluetooth), text(n))
         val cancel = LinkPresentation.offersCancel(phase, rec.driveState.value.isRecording)
@@ -212,6 +221,37 @@ class ForegroundNotificationTextTest {
         assertShows("after the app is opened", LinkPhase.CONNECTED)
     }
 
+    /**
+     * #660: the drive collector posts the text and re-types the foreground in one transition, each reading the drive state
+     * on its own. When the state turns RECORDING between the two reads, the re-type defers location (the wait above passes)
+     * while the text posted still reads STARTING, and the RECORDING text follows from the collector's next turn. CI hit that
+     * window once under load. Here the STARTING post waits until the drive records, and the RECORDING post that follows is
+     * held back, so the stale moment always comes: the checks must wait for the notification itself, not for the type.
+     */
+    @Config(shadows = [SlowNotify::class])
+    @Test fun `a recording started behind - the text is checked once the recording one is posted (#660)`() {
+        AppVisibility.visible.value = false
+        promote(); publish(LinkPhase.CONNECTING); publish(LinkPhase.CONNECTED)
+        var heldBack = false
+        SlowNotify.before = { n ->
+            val t = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            when {
+                t.endsWith("STARTING") -> waitUntil { rec.driveState.value.isRecording }
+                t.endsWith("REC") && !heldBack -> { heldBack = true; Thread.sleep(1_000) }
+            }
+        }
+        try {
+            startRecording()
+            assertTrue("deferred while behind", waitUntil { fg.locationDeferred })
+            assertShows("recording, app behind", LinkPhase.CONNECTED)
+            AppVisibility.visible.value = true
+            assertTrue("location added on return (type $type)", waitUntil { type == CD_LOC })
+            assertShows("after the app is opened", LinkPhase.CONNECTED)
+        } finally {
+            SlowNotify.before = null
+        }
+    }
+
     @Test fun `a stop while connected offers no Cancel - checked before the text`() {
         AppVisibility.visible.value = true
         promote(); publish(LinkPhase.CONNECTING); publish(LinkPhase.CONNECTED)
@@ -233,5 +273,19 @@ class ForegroundNotificationTextTest {
         rec.pauseDrive()
         assertTrue("location dropped on pause (type $type)", waitUntil { type == CD })
         assertShows("pause while reconnecting", LinkPhase.RECONNECTING)
+    }
+}
+
+/** [ForegroundNotificationTextTest]'s timing hook (#660): runs [before] on the posting thread ahead of every notify. */
+@Implements(NotificationManager::class)
+class SlowNotify : ShadowNotificationManager() {
+    @Implementation
+    override fun notify(tag: String?, id: Int, notification: Notification) {
+        before?.invoke(notification)
+        super.notify(tag, id, notification)
+    }
+
+    companion object {
+        @Volatile var before: ((Notification) -> Unit)? = null
     }
 }

@@ -10,6 +10,8 @@
 
 static int failures = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } else printf("ok   %s\n", msg); } while (0)
+/** The adapter's link passwords were changed from the factory defaults (#640): car commands are accepted. */
+static bool links_changed(void) { return false; }
 
 // ── Fake clock, scheduled CAN frames, task queue ────────────────────────────
 static uint32_t now_ms;
@@ -57,7 +59,7 @@ static const uint8_t DRIFT[8]  = {0, 0, 0, 0, 0, 0, 0x20, 0};   // 0x1B0 nibble 
 /** Fresh session in Normal with a 0x305 template; runs one drive-mode request to [target]. Returns acceptance. */
 static bool run_request(uint8_t target, int ok_budget) {
     static int inited = 0;
-    if (!inited) { frs_init(); frs_set_can_tx_fn(tx); inited = 1; }
+    if (!inited) { frs_init(); frs_set_can_tx_fn(tx); frs_set_link_defaults_fn(links_changed); inited = 1; }
     now_ms = 0; n_sched = next_sched = 0; tx_attempts = 0; pending_fn = NULL;
     frs_parse_can_frame(FRS_CAN_ID_DRIVE_MODE_BTN, F305, 8);
     frs_parse_can_frame(FRS_CAN_ID_AWD_MSG, NORMAL, 8);

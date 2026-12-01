@@ -187,6 +187,7 @@ adb shell am start --activity-single-top -n com.openrs.dash.debug/com.openrs.das
 #   trippreview = history | selected | recording | paused | summary | compare | replay | export | off — TRIP with in-memory sample drives
 #          summary:N — sample drive N's summary (thermal records: 1 Custom · 2 STREET → RACE · 3 TRACK · 4 legacy · 5 none ·
 #          6 early record: START missing, END above the peak → "—")
+#          recording:N — a recording with N recent points at 1 Hz (recording:3600 = #520's hour-long drive)
 #          (demo/TripPreview.kt; negative ids, every write path no-ops for them; nothing reaches Room)
 # Smaller phone check: adb shell wm size 1080x2160 && adb shell wm density 480  (360×720 dp; `reset` both after)
 # Cold start with an extra: am start -S -n … --es demo idle   (without -S the intent is only brought to front)
@@ -195,7 +196,8 @@ adb shell am start --activity-single-top -n com.openrs.dash.debug/com.openrs.das
 In demo mode the header pill always says DEMO (`DEMO · RCN` during LOSS) — never drop the simulation label.
 
 On a pull request, the label `emulator-smoke` runs the same demo-mode walk on an API 36 emulator in GitHub Actions
-(`.github/workflows/emulator-smoke.yml`, `android/scripts/demo-smoke.sh`; `.claude/rules/build-release.md`).
+(`.github/workflows/emulator-smoke.yml`, `android/scripts/demo-smoke.sh`; `.claude/rules/build-release.md`), reports TRIP's
+frame timing against DRIVE's (#520) and keeps demo screenshots as a 7-day run artifact.
 
 Keys: `android/local.properties` (`MAPS_API_KEY`, `OPENWEATHER_API_KEY`) or the same names in the environment — optional for
 local builds (#235); `android/keystore.properties` for release signing.

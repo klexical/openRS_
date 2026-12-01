@@ -129,7 +129,9 @@ data/
                             No Room, GPS or recorder; wall clock passed in; tells ThermalReadinessSession through Thermal
   FuelEconomy.kt          — Real-time fuel economy: 60s rolling window, instant/avg, distance-to-empty
   FuelUsed.kt             — Fuel used from the gauge (#336): a figure only after a drop of 4 steps (0.4 % each); a start on
-                            the 100 % clamp moves to the first reading below it; the drive's figure and DRIVE's cell share it
+                            the 100 % clamp moves to the first reading below it; the drive's figure and DRIVE's cell share it.
+                            FuelSpan (#517): fuel used and the average over one span from the fuel start; the standstill
+                            rule is its KDoc and `FuelSpanTest`
   PerformanceTimer.kt     — 0-60 / 0-100 timer using CAN speed: IDLE → ARMED → RUNNING → FINISHED
   SessionDatabase.kt      — Room DB for session snapshots: SessionEntity, SnapshotEntity, SessionDao
   BoostSweepStats.kt      — Target-vs-actual boost delta analytics; rc.5 uses fresh-only samples;
@@ -254,9 +256,8 @@ ui/
                             & AWD, collapsible DETAIL (compact). Offline → "AWAITING CAN"
   Instrument.kt           — Design-pass building blocks: Level (NORMAL/COLD/WARN/CRIT/STALE/NONE), tempLevel(),
                             instrumentSurface() (white + hairline on DAY, no shadow), InstrumentLabel/InstrumentMeta
-                            (10 sp), InstrumentHero (caption + unit one line, 4 dp apart, #508), FitLabel / shrinkToFit (one-line
-                            label drawn smaller just enough to fit, never wrapped or cut; #293, #559),
-                            StatusCell, AlertChip, SplitRow, ThresholdBar (caution + redline zones) +
+                            (10 sp), InstrumentHero (caption, unit: one line, ≥ 4 dp, #508), FitLabel (one line, shrinks to
+                            fit, #293), StatusCell, AlertChip, SplitRow, ThresholdBar (caution + redline zones) +
                             ThresholdLegend, MiniReadout, Telltale, ReadoutGrid/Readout (grouped readings panel, dense +
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
@@ -321,7 +322,7 @@ ui/
                             vals — NOT lerp-computed. setThemeMode(ThemeMode) snapshots the active palette.
                             DAY: #EFF3F8 bg / #080D16 ink (18.5:1). NIGHT: near-black. ULTRA: saturated high-contrast.
                             Typography: Rajdhani (primary, incl. HeroNum/AggressiveNum), JetBrains Mono (labels).
-                            Old Orbitron/ShareTech/Barlow TTFs removed. pictureTextDensity: chart text ≤ font 1.3 (#559).
+                            Old Orbitron/ShareTech/Barlow TTFs removed. pictureTextDensity (#559).
   BleDevicePickerDialog.kt — BLE device picker: scan filtered to FFF0 / FEE0 / FFE0 (BleAdapterProfile.SCAN_SERVICES), RSSI bars
                             Runtime BLE permission request (BLUETOOTH_SCAN + BLUETOOTH_CONNECT on API 31+)
                             Unknown device hint: orange "not a known adapter" for non-WiCAN/MeatPi names

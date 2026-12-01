@@ -30,6 +30,12 @@ object FirmwareFailure {
     const val ADAPTER_ERROR = "The adapter reported an error"
     const val UNEXPECTED_REPLY = "Unexpected reply from the adapter"
     const val FAILED = "The command failed"
+    /**
+     * The adapter refuses car commands while its Wi-Fi password or Bluetooth PIN is still a factory default (#640, the
+     * owner's decision and wording): `+FRS:LOCKED` over the SLCAN link, `{"locked":true}` over REST.
+     */
+    const val LINK_DEFAULTS = "The adapter takes no drive-mode or ESC commands until its Wi-Fi password and " +
+        "Bluetooth PIN are changed from the defaults (adapter settings page)."
 
     /** A reply whose status was not 200: the code's three digits only, or [UNEXPECTED_REPLY] for a line with none. */
     fun http(code: Int?): String = code?.let { "The adapter refused the command (HTTP $it)" } ?: UNEXPECTED_REPLY
@@ -75,7 +81,7 @@ interface FirmwareCommandSender {
  * BLE firmware command sender — sends `AT+FRS` commands via the SLCAN transport.
  *
  * Commands are written to the same transport (BLE GATT, TCP, or WebSocket) that
- * carries SLCAN frames. Responses (`+FRS:OK`, `+FRS:BUSY`, `+FRS:ERROR,msg`) are
+ * carries SLCAN frames. Responses (`+FRS:OK`, `+FRS:BUSY`, `+FRS:LOCKED`, `+FRS:ERROR,msg`) are
  * routed to [SlcanConnection.commandResponseChannel] by the frame dispatch loop.
  */
 class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandSender {
@@ -123,6 +129,7 @@ class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandS
         return when {
             status == "OK" -> Result.success(Unit)
             status == "BUSY" || status.startsWith("BUSY,") -> Result.failure(BusyException())
+            status == "LOCKED" -> Result.failure(FirmwareCommandException(FirmwareFailure.LINK_DEFAULTS))
             status == "ERROR" || status.startsWith("ERROR,") ->
                 Result.failure(FirmwareCommandException(FirmwareFailure.ADAPTER_ERROR))
             else -> Result.failure(FirmwareCommandException(FirmwareFailure.UNEXPECTED_REPLY))
@@ -237,6 +244,8 @@ object FirmwareApi {
                         val body = WicanApi.readUpTo(reader, minOf(contentLength, WicanApi.MAX_REPLY_CHARS))
                         if (body.contains("\"busy\":true"))
                             return@withContext Result.failure(BusyException())
+                        if (body.contains("\"locked\":true"))   // #640: a link default is in place
+                            return@withContext Result.failure(FirmwareCommandException(FirmwareFailure.LINK_DEFAULTS))
                     }
                 }
 

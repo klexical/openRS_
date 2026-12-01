@@ -7,8 +7,10 @@ name: Emulator smoke
 # the newest run whose job did not skip (another label added makes a skipped run under the same check name).
 # The smoke (android/scripts/demo-smoke.sh) installs the build, cold-starts it into demo mode (no adapter), opens every
 # tab, runs every demo scenario and trip preview, and fails on a crash, ANR, verifier rejection or restart.
-# Uploads nothing: no screenshot, dump, log or APK leaves the runner. The run's log holds step names, counts and fixed
-# names only (demo-smoke.sh's header). No secret is read and the token is read-only, so a fork's pull request runs it the
+# It also reports TRIP's frame timing against DRIVE's (#520) in the step summary, a report that fails nothing.
+# Uploads only demo-mode screenshots (owner decision 2026-11-30): one PNG per tab, demo scenario and trip preview, as the
+# run artifact `emulator-screens`, kept 7 days. No dump, log or APK leaves the runner. The run's log holds step names,
+# counts, frame figures and fixed names only (demo-smoke.sh's header). No secret is read and the token is read-only, so a fork's pull request runs it the
 # same way; the debug build has no API keys.
 on:
   pull_request:
@@ -69,4 +71,16 @@ jobs:
         run: bash android/scripts/start-emulator.sh "system-images;android-36;google_apis;x86_64" 420
 
       - name: Demo-mode smoke
+        env:
+          SMOKE_SHOTS_DIR: ${{ runner.temp }}/emulator-screens
         run: bash android/scripts/demo-smoke.sh android/app/build/outputs/apk/debug
+
+      # Demo-mode screenshots only (owner decision 2026-11-30), also after a red smoke: what it showed before it stopped
+      - name: Upload the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screens
+          path: ${{ runner.temp }}/emulator-screens/*.png
+          retention-days: 7
+          if-no-files-found: ignore
