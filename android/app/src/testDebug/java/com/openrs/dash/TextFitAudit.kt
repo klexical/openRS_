@@ -38,7 +38,8 @@ internal object TextFitAudit {
     /** Characters a line may end on, or start with, inside a run of non-spaces: a normal wrap point. */
     private const val BREAKABLE = "-/·,.:;)(–—…"
 
-    fun audit(windows: List<View>): List<String> {
+    /** [skip]: subtrees left out, such as a page covered by another (its texts are in the unmerged tree but not shown). */
+    fun audit(windows: List<View>, skip: (SemanticsNode) -> Boolean = { false }): List<String> {
         val out = mutableListOf<String>()
         for (window in windows) {
             val root = composeRoot(window) ?: continue
@@ -48,7 +49,7 @@ internal object TextFitAudit {
                 val text = n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
                 val getLayout = n.config.getOrNull(SemanticsActions.GetTextLayoutResult)
                 // Measured-only copies (the header's worst-case pills) are never placed: nothing on screen
-                if (!n.layoutInfo.isPlaced) return
+                if (!n.layoutInfo.isPlaced || skip(n)) return
                 if (text != null && text.isNotBlank() && getLayout != null) {
                     val results = mutableListOf<TextLayoutResult>()
                     getLayout.action?.invoke(results)
