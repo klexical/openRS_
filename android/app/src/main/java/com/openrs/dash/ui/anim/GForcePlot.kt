@@ -51,10 +51,8 @@ internal fun gForcePlotSquare(
     topReserved: Float,
     bottomReserved: Float,
 ): GForcePlotSquare {
-    // OLD: centred in the space right of the scale numbers
-    val availW = width - scaleLabelWidth
-    val side = max(0f, min(availW, height - topReserved - bottomReserved))
-    return GForcePlotSquare(left = scaleLabelWidth + (availW - side) / 2f, top = topReserved, side = side)
+    val side = max(0f, min(width - 2f * scaleLabelWidth, height - topReserved - bottomReserved))
+    return GForcePlotSquare(left = (width - side) / 2f, top = topReserved, side = side)
 }
 
 /**
@@ -130,7 +128,7 @@ fun GForcePlot(
         // Row 4:          "BRAKE ↓"  ...  "PEAK LON X.XX"
         //
         // Left column:    Y scale numbers
-        // Right column:   (nothing, scale at bottom-right)
+        // Right column:   empty, as wide as the left one, so the square stays centred in the card
 
         val topLabelH = 18.dp.toPx()    // ACCEL / peak row
         val topGap = 4.dp.toPx()

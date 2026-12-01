@@ -14,8 +14,11 @@ import com.openrs.dash.ui.Dim
 import com.openrs.dash.ui.LocalThemeAccent
 import kotlin.math.abs
 
-/** Alpha of the arc's grey track (OLD: a faint track offline). */
-internal fun steeringArcTrackAlpha(isConnected: Boolean): Float = if (isConnected) 0.25f else 0.12f
+/**
+ * Alpha of the arc's grey track. Offline the arc draws nothing: an empty, unlabelled track read as a stray line under the
+ * G-force plot. Its space stays, so the readouts below never move.
+ */
+internal fun steeringArcTrackAlpha(isConnected: Boolean): Float = if (isConnected) 0.25f else 0f
 
 /**
  * Semicircle arc indicator showing current steering angle.
@@ -46,6 +49,7 @@ fun SteeringArc(
         val arcTopLeft = Offset(pad, pad)
 
         // Track arc: 180 degrees from left to right (startAngle=180, sweep=180)
+        if (!isConnected) return@Canvas
         val trackAlpha = steeringArcTrackAlpha(isConnected)
         drawArc(
             color = Dim.copy(alpha = trackAlpha),
