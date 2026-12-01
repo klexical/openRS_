@@ -50,7 +50,7 @@ function memoryStorage(): Storage {
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
   // a browser that has seen "What's new" (ticket 09): this file's tests seed earlier drives, which would open it
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -279,14 +279,14 @@ describe('#384 today\'s screens on the new storage', () => {
     await waitFor(() => expect(useStore.getState().activeSession).toBeNull())
   })
 
-  it('a drive that is selected but still opening never reads "No Session Selected" (Dashboard, Trip, Diagnostics)', async () => {
+  it('a drive that is selected but still opening never reads "No Session Selected" (Overview, More charts, Diagnostics)', async () => {
     const { useStore } = await modules()
-    const { DashboardPanel } = await import('./components/panels/DashboardPanel')
+    const { OverviewView } = await import('./components/drive/OverviewView')
     const { TripPanel } = await import('./components/panels/TripPanel')
     const { DiagnosticsPanel } = await import('./components/panels/DiagnosticsPanel')
     const { toDriveRecord } = await import('./lib/storage')
     useStore.setState({ drives: [toDriveRecord(session('a')), toDriveRecord(session('b'))], activeSessionId: 'b', activeSession: session('a') })
-    for (const Panel of [DashboardPanel, TripPanel, DiagnosticsPanel]) {
+    for (const Panel of [OverviewView, TripPanel, DiagnosticsPanel]) {
       const { container, unmount } = render(<Panel />)
       expect(container.textContent).not.toContain('No Session Selected')
       expect(container.textContent).not.toContain('Invented a')                  // nor the drive that was open before

@@ -46,6 +46,24 @@ export interface SessionMeta {
 
 // ── Trip ──
 
+/** One row of the app's knock table (openrs_knock_csv_v2); null = no reading in that cell. */
+export interface KnockEvent {
+  ts: number
+  /** Knock retard, degrees. */
+  krDeg: number
+  rpm: number | null
+  /** Boost, gauge psi, by [boostSource]; null when the app had no reading. */
+  boostPsi: number | null
+  iatC: number | null
+  throttlePct: number | null
+  gear: number | null
+  lat: number | null
+  lng: number | null
+  /** 1–4; 0 = a row from before the app recorded the cylinder (cylinder 1 only). */
+  cylinder: number | null
+  boostSource: BoostSource | null
+}
+
 export interface TripData {
   points: TripPoint[]
   summary: TripSummary
@@ -55,6 +73,12 @@ export interface TripData {
   thermalProgression?: ThermalProgression
   /** User-placed bookmarks during recording (from profile JSON). */
   bookmarks?: Bookmark[]
+  /**
+   * The drive's own knock table (#416 ticket 8), one entry per row. Absent: the import had no knock table for this drive
+   * (the app writes one only when it caught an event, and its knock reading is not yet confirmed on a car, #337), so
+   * knock was not checked; never read as "no knock".
+   */
+  knockEvents?: KnockEvent[]
   /** Aggression score 0–100 (from profile JSON). */
   aggressionScore?: number
   /** Pre-computed mode timeline segments (from profile JSON). */
@@ -74,7 +98,8 @@ export interface TripPoint {
   boostPsi: number | null
   /** Which measurement boostPsi is (lib/boost.ts); null / absent = source not recorded (older exports). */
   boostSource?: BoostSource | null
-  speedKph: number
+  /** km/h, or null when the point has no current speed reading (#515: an empty speed_kph — never 0 for "none"). */
+  speedKph: number | null
   coolantC: number
   oilTempC: number
   rduTempC: number
@@ -103,6 +128,18 @@ export interface TripPoint {
   brakePressure: number
   steeringAngle: number
   raceReady: boolean
+  /**
+   * Barometric pressure, kPa absolute (#416 ticket 6); null = no reading at this point. Absent on points stored before
+   * Sapphire read it: the drive then says it was not read, never "no reading".
+   */
+  baroKpa?: number | null
+  /**
+   * TIP actual and the PCM's boost target, kPa absolute, and wastegate duty, % (#416 ticket 7); null = no fresh reading at
+   * this point. Absent when the export has no such column, or the drive was stored before Sapphire read them.
+   */
+  tipActualKpa?: number | null
+  boostTargetKpa?: number | null
+  wgdcPct?: number | null
 }
 
 export interface TripSummary {
@@ -239,7 +276,10 @@ export interface Lap {
 
 export interface PerfRun {
   type: string        // "0-60" | "0-100"
+  /** The 0–60 mph time, whatever the type (#441). */
   timeMs: number
+  /** The 0–100 mph time, present when the run reached it (#441). */
+  timeTo100Ms?: number
   launchRpm?: number
   peakBoostPsi?: number
   densityAltFt?: number

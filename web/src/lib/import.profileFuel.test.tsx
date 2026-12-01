@@ -5,7 +5,7 @@ import { importZip } from './import'
 import { computeDeltas } from './compare'
 import { useStore } from '../store'
 import type { Session } from '../types/session'
-import { DashboardPanel } from '../components/panels/DashboardPanel'
+import { OverviewView } from '../components/drive/OverviewView'
 import { storeWithSessions } from '../test/storeState'
 
 // #443: the app stores no fuel-used figure for a drive whose level fell by fewer than four gauge steps (#336): the
@@ -18,9 +18,9 @@ vi.mock('./db', () => ({ deleteSession: vi.fn(), putSession: vi.fn() }))
 
 const HEADER = 'timestamp_ms,lat,lng,speed_kph,rpm,fuel_pct'
 const TS = '20200101_000000'
-// #336's idle run: 100, 99.6, 99.2, 98.8, 98.4 % — 1.6 % of the 52.3 L tank, 0.8368 L by the CSV alone
+// #336's idle run: 100, 99.6, 99.2, 98.8, 98.4 % — 1.6 % of the app's 49.8 L tank, 0.7968 L by the CSV alone (#523)
 const IDLE_LEVELS = [100, 99.6, 99.2, 98.8, 98.4]
-const CSV_FIGURE_L = (1.6 / 100) * 52.3
+const CSV_FIGURE_L = 0.7968
 
 const csv = (levels: number[], gps = true) => [HEADER, ...levels.map((fuel, i) =>
   `${1000 + i * 1000},${gps ? (10 + i * 0.001).toFixed(6) : ''},${gps ? '20.000000' : ''},40,3000,${fuel}`)].join('\n')
@@ -43,7 +43,7 @@ async function imported(csvText: string, profileJson?: string): Promise<Session>
 
 const dashboard = (s: Session) => {
   useStore.setState(storeWithSessions([s], s.id))
-  return render(<DashboardPanel />).container.textContent ?? ''
+  return render(<OverviewView />).container.textContent ?? ''
 }
 
 afterEach(() => cleanup())
@@ -61,9 +61,9 @@ describe('#443 fuel used: the drive JSON\'s figure, when it states one', () => {
     expect(s.avgFuelEconomy).toBe(0)
   })
 
-  it('Dashboard shows no Fuel Used or Economy card for it', async () => {
+  it('Overview shows no Fuel used or Economy figure for it', async () => {
     const text = dashboard({ ...(await imported(csv(IDLE_LEVELS), profile({ fuelUsedL: 0.0 }))), id: 'idle' })
-    expect(text).not.toContain('Fuel Used')
+    expect(text).not.toContain('Fuel used')
     expect(text).not.toContain('Economy')
   })
 

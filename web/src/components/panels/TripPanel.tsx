@@ -4,9 +4,8 @@ import { TRIP_WHOLE_DRIVE_ONLY } from '../../lib/rangeSummary'
 import { clampRange, commitRangeToAddress, driveSpanMs, setRange, useDriveRange, type TimeRange } from '../../lib/selection'
 import { EmptyState } from '../ui/EmptyState'
 import { SectionLabel } from '../ui/SectionLabel'
-import { ExportDropdown } from '../ui/ExportDropdown'
+import { TpmsSummaryCard } from '../ui/TpmsSummaryCard'
 import { TimeSeriesChart } from '../charts/TimeSeriesChart'
-import { GpsMap } from '../charts/GpsMap'
 import { ModeTimeline } from '../charts/ModeTimeline'
 import { GForceScatter } from '../charts/GForceScatter'
 import { TempStackChart } from '../charts/TempStackChart'
@@ -14,14 +13,19 @@ import { Histogram } from '../charts/Histogram'
 import { ThermalProgressionChart } from '../charts/ThermalProgressionChart'
 import { ThermalRecordCard } from '../ui/ThermalRecordCard'
 import { useUnitFormatters } from '../../lib/format'
-import { tripChartData } from '../../lib/readings'
-import {
-  BOOST_SERIES, boostLabel, primaryBoostSource, pressureChartRows, pressurePeaks, pressureSeries, pressureTitle,
-  pressureDecimals, sourceName, type BoostKey,
-} from '../../lib/boost'
-import { convertBoost, speedPeaks, tirePressDecimals, unitChartRows } from '../../lib/units'
+import { latestTpms, tripChartData as tripChartData } from '../../lib/readings'
+import { primaryBoostSource, pressureSeries, sourceName } from '../../lib/boost'
+import { convertBoost, tirePressDecimals, unitChartRows } from '../../lib/units'
+import { fmtDuration } from '../../lib/format'
 import { colors, chartColors } from '../../styles/tokens'
 
+/** Said under More charts' heading: what moved to Overview, and that the rest is waiting for slice 4. */
+export const MORE_CHARTS_NOTE = 'The route, speed, RPM, boost and the headline numbers are on Overview. These charts keep their older look until a later update gives them views of their own.'
+
+/**
+ * More charts (#416 ticket 6): Trip's charts that Overview did not take, the Dashboard's tyre-pressure card and observer's
+ * notes, until slice 4's Heat and chassis view replaces them (the owner's choice, 2026-11-29).
+ */
 export function TripPanel() {
   // ── Hooks (must run on every render path — keep above any early return) ──
   const { state, session } = useCurrentDrive()
@@ -39,13 +43,10 @@ export function TripPanel() {
   // #381: speeds, temperatures and tyre pressures in the selected units (a gap stays a gap); pressure rows below
   const rows = useMemo(() => unitChartRows(chartData, fmt.unitSystem, fmt.tirePressUnit),
     [chartData, fmt.unitSystem, fmt.tirePressUnit])
-  // #207: one line per boost measurement present (TIP / CAN 0x0F8 / source not recorded), never joined into one
+  // #207: the boost distribution reads one measurement
   const boostSource = useMemo(() => primaryBoostSource(points), [points])
-  const pressureRows = useMemo(() => pressureChartRows(chartData, fmt.boostUnit), [chartData, fmt.boostUnit])
-  const boostSeries = useMemo(() => BOOST_SERIES
-    .filter((s) => chartData.some((r) => r[s.key] != null))
-    .map((s, i) => ({ key: s.key, label: `${s.label} ${fmt.boostUnit}`, color: chartColors[(1 + i) % chartColors.length] })),
-  [chartData, fmt.boostUnit])
+  // TPMS: each corner's most recent valid reading, found independently (corners are polled out of phase, main e9cd565)
+  const tpmsData = useMemo(() => latestTpms(points), [points])
 
   // ── Early returns (after all hooks) ──
   if (opening) return <div aria-busy="true" />   // #384: the selected drive is still being read
@@ -96,21 +97,19 @@ export function TripPanel() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-2">
-      {/* Header with export */}
-      <div className="flex items-center justify-between mb-2">
-        <h2 className="text-sm font-display tracking-wide text-frost">{session.name}</h2>
-        <ExportDropdown session={session} />
+      {/* #416 ticket 6 (the owner's choice, 2026-11-29): Overview took the route, speed, RPM, boost and the headline
+          numbers; the rest stays here, in the older look, until slice 4 replaces it */}
+      <div className="mb-2">
+        <h2 className="text-sm font-display tracking-wide text-frost">More charts</h2>
+        <p className="text-xs font-mono text-mid">{MORE_CHARTS_NOTE}</p>
       </div>
-
-      <SectionLabel>Route</SectionLabel>
-      <GpsMap points={points} peakEvents={peakEvents} bookmarks={trip.bookmarks} />
 
       <SectionLabel>Drive Modes</SectionLabel>
       <ModeTimeline points={points} canonicalTimeline={trip.canonicalModeTimeline} />
 
       {/* Thermal Progression (T2B): a start, peak and end of the whole drive, left out while a range is set (#416 ticket 2),
           and Trip's own line says so */}
-      {range && trip.thermalProgression && <p className="text-xs font-mono text-mid px-1">{TRIP_WHOLE_DRIVE_ONLY}</p>}
+      {range && (trip.thermalProgression || tpmsData) && <p className="text-xs font-mono text-mid px-1">{TRIP_WHOLE_DRIVE_ONLY}</p>}
       {!range && trip.thermalProgression && (
         <>
           <SectionLabel>Thermal Progression</SectionLabel>
@@ -125,41 +124,6 @@ export function TripPanel() {
           <ThermalRecordCard record={thermalRecord} progression={trip.thermalProgression} />
         </>
       )}
-
-      <SectionLabel>RPM</SectionLabel>
-      <TimeSeriesChart
-        data={rows}
-        series={[{ key: 'rpm', label: 'RPM', color: colors.cyan }]}   // data: fixed, never the paint (#384 ticket 08)
-        xFormatter={fmtTime}
-        syncId={syncId}
-        {...rangeProps}
-        peakEvents={peakEvents}
-        peakFilter="rpm"
-      />
-
-      {/* #207: values, peak lines and labels in the selected unit; the title / legend name the measurement */}
-      <SectionLabel>{pressureTitle(boostSeries.map((s) => s.key as BoostKey))} ({fmt.boostUnit})</SectionLabel>
-      <TimeSeriesChart
-        data={pressureRows}
-        series={boostSeries}
-        xFormatter={fmtTime}
-        syncId={syncId}
-        {...rangeProps}
-        peakEvents={pressurePeaks(peakEvents, fmt.boostUnit)}
-        peakFilter="boost"
-        peakLabel={(p) => `▲ ${boostLabel(p.source)} ${p.value.toFixed(pressureDecimals(fmt.boostUnit))}`}
-      />
-
-      <SectionLabel>Speed ({fmt.speedUnit})</SectionLabel>
-      <TimeSeriesChart
-        data={rows}
-        series={[{ key: 'speedKph', label: 'Speed', color: chartColors[2] }]}
-        xFormatter={fmtTime}
-        syncId={syncId}
-        {...rangeProps}
-        peakEvents={speedPeaks(peakEvents, fmt.unitSystem)}
-        peakFilter="speed"
-      />
 
       {hasThrottle && (
         <>
@@ -270,6 +234,14 @@ export function TripPanel() {
         {...rangeProps}
       />
 
+      {/* TPMS (from the Dashboard): each corner's latest reading of the whole drive */}
+      {!range && tpmsData && (
+        <>
+          <SectionLabel>TPMS</SectionLabel>
+          <TpmsSummaryCard data={tpmsData} />
+        </>
+      )}
+
       {hasTpmsPress && (
         <>
           <SectionLabel>Tire Pressure ({fmt.tirePressUnit})</SectionLabel>
@@ -348,6 +320,39 @@ export function TripPanel() {
         xLabel={fmt.boostUnit}
         yLabel="Samples"
       />
+
+      {/* Observer's notes typed in the car (from the Dashboard) */}
+      {trip.bookmarks && trip.bookmarks.length > 0 && (
+        <>
+          <SectionLabel>Observer’s notes ({trip.bookmarks.length})</SectionLabel>
+          <div className="rounded-lg border border-brd bg-surf2 overflow-hidden">
+            <div className="max-h-[200px] overflow-y-auto">
+              <table className="w-full text-xs font-mono">
+                <thead className="sticky top-0 bg-surf3">
+                  <tr className="text-left text-dim uppercase tracking-wider">
+                    <th className="px-3 py-2">Drive time</th>
+                    <th className="px-3 py-2">Note (typed in the car)</th>
+                    <th className="px-3 py-2">Speed</th>
+                    <th className="px-3 py-2">RPM</th>
+                    <th className="px-3 py-2">Boost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {trip.bookmarks.map((bm, i) => (
+                    <tr key={i} className="border-t border-brd hover:bg-surf3/50">
+                      <td className="px-3 py-1.5 text-dim">{bm.relMs != null ? fmtDuration(bm.relMs) : '—'}</td>
+                      <td className="px-3 py-1.5" style={{ color: '#E040FB' }}>{bm.label || `#${i + 1} (no text)`}</td>
+                      <td className="px-3 py-1.5 text-frost">{fmt.speed(bm.speedKph)}</td>
+                      <td className="px-3 py-1.5 text-frost">{bm.rpm}</td>
+                      <td className="px-3 py-1.5 text-frost">{bm.boostPsi != null ? fmt.boost(bm.boostPsi) : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }

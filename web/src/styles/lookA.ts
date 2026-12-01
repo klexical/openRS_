@@ -1,5 +1,5 @@
 // Look A, the app's look (owner, 2026-11-14), in its three palettes (#384 ticket 08): Night, Day and Ultra. The new
-// screens (the list, Settings, the bars, the drive's frame) take every value here; the old Trip, Dashboard and
+// screens (the list, Settings, the bars, the drive's frame) take every value here; the old More charts and
 // Diagnostics views keep their layout and take only the palette's surfaces and text ([oldViewTokens]). Values: the
 // app's palettes (CLAUDE.md, Theme Colors) and the look A mock-up's borders. The accent is the paint ([paintAccent]),
 // never a data colour: chart, map and route colours stay fixed (tokens.ts).

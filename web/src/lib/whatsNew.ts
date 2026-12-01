@@ -5,9 +5,10 @@ import { storageCreatedNow, storageStatus } from './storage'
 
 /**
  * The update "What's new" speaks of: a new name here shows it once more to everyone who had Sapphire before. The dialog
- * shows this release's own changelog section (#416 ticket 4); it moves to a slice in that slice's last delivery (#416 ticket 4).
+ * shows this release's own changelog section (#416 ticket 4); it moves to a slice in that slice's last delivery (slice 3: #416
+ * ticket 9).
  */
-export const RELEASE = 'slice-2'
+export const RELEASE = 'slice-3'
 const SEEN_KEY = 'sapphire_whats_new_seen'
 
 function seen(): boolean {

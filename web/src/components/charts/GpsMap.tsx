@@ -27,6 +27,12 @@ interface GpsMapProps {
   peakEvents: PeakEvent[]
   bookmarks?: Bookmark[]
   height?: string
+  /**
+   * The drive page's selection (#416 ticket 5), in ms from the first point: the stretch inside [range] is drawn over the
+   * route in the palette's ink colour, and the [cursor] as a ring with a dot, so the route follows the strip and the charts.
+   */
+  range?: { from: number; to: number } | null
+  cursor?: number | null
 }
 
 // ── Color-segmented polyline builder ────────────────────────────────
@@ -111,7 +117,7 @@ function AttributionHeight({ onHeight }: { onHeight: (px: number) => void }) {
 
 // ── Main component ──────────────────────────────────────────────────
 
-export function GpsMap({ points, peakEvents, bookmarks, height = '55vh' }: GpsMapProps) {
+export function GpsMap({ points, peakEvents, bookmarks, height = '55vh', range = null, cursor = null }: GpsMapProps) {
   const [colorMode, setColorMode] = useState<ColorMode>('speed')
   const [attributionPx, setAttributionPx] = useState(18)          // one line until measured
   // #384 ticket 09: when the map server cannot be reached, the route is drawn on a plain background and says so. A tile
@@ -132,16 +138,18 @@ export function GpsMap({ points, peakEvents, bookmarks, height = '55vh' }: GpsMa
   // #207: the BOOST colour mode colours one measurement — named in the legend (TIP / BOOST 0x0F8 / source not recorded)
   const boostSourceName = useMemo(() => sourceName(primaryBoostSource(points)), [points])
 
-  // Detect pause points (>5s gap)
-  const pausePoints = useMemo(() => {
-    const pauses: { lat: number; lng: number; gapSec: number }[] = []
+  // Spacings over 5 s between points (#392). The points do not say why: the app records a point only when a position
+  // update arrives, so the same spacing follows a pause, a lost adapter connection or a missing fix. The marker says
+  // only that no points were recorded for that long.
+  const gapPoints = useMemo(() => {
+    const gaps: { lat: number; lng: number; gapSec: number }[] = []
     for (let i = 1; i < points.length; i++) {
       const gap = points[i].ts - points[i - 1].ts
       if (gap > 5000) {
-        pauses.push({ lat: points[i - 1].lat, lng: points[i - 1].lng, gapSec: gap / 1000 })
+        gaps.push({ lat: points[i - 1].lat, lng: points[i - 1].lng, gapSec: gap / 1000 })
       }
     }
-    return pauses
+    return gaps
   }, [points])
 
   const hasValidGps = points.some((p) => p.lat !== 0 && p.lng !== 0)
@@ -184,6 +192,8 @@ export function GpsMap({ points, peakEvents, bookmarks, height = '55vh' }: GpsMa
           />
         ))}
 
+        <SelectionOnRoute points={points} range={range} cursor={cursor} />
+
         {/* Start marker */}
         <CircleMarker
           center={[points[0].lat, points[0].lng]}
@@ -204,17 +214,17 @@ export function GpsMap({ points, peakEvents, bookmarks, height = '55vh' }: GpsMa
           </CircleMarker>
         )}
 
-        {/* Pause markers */}
-        {pausePoints.map((p, i) => (
+        {/* Recording-gap markers: no cause named (#392) */}
+        {gapPoints.map((p, i) => (
           <CircleMarker
-            key={`pause-${i}`}
+            key={`gap-${i}`}
             center={[p.lat, p.lng]}
             radius={5}
             pathOptions={{ color: colors.warn, fillColor: colors.warn, fillOpacity: 0.9, weight: 1 }}
           >
             <Popup>
               <span style={{ fontFamily: 'JetBrains Mono', fontSize: 12 }}>
-                Paused — {p.gapSec.toFixed(0)}s
+                No points recorded — {p.gapSec.toFixed(0)} s
               </span>
             </Popup>
           </CircleMarker>
@@ -353,5 +363,38 @@ export function GpsMap({ points, peakEvents, bookmarks, height = '55vh' }: GpsMa
         ))}
       </div>
     </div>
+  )
+}
+
+/** The page's range as a highlighted stretch of the route and its cursor as a ring with a dot (#416 ticket 5). */
+function SelectionOnRoute({ points, range, cursor }: { points: TripPoint[]; range: { from: number; to: number } | null; cursor: number | null }) {
+  const t0 = points[0]?.ts ?? 0
+  const stretch = useMemo(() => (range
+    ? points.filter((p) => p.ts - t0 >= range.from && p.ts - t0 <= range.to && (p.lat !== 0 || p.lng !== 0)).map((p) => [p.lat, p.lng] as [number, number])
+    : []), [points, range, t0])
+  const at = useMemo(() => {
+    if (cursor === null) return null
+    let best: TripPoint | null = null
+    for (const p of points) {
+      if (p.lat === 0 && p.lng === 0) continue
+      if (!best || Math.abs(p.ts - t0 - cursor) < Math.abs(best.ts - t0 - cursor)) best = p
+    }
+    return best
+  }, [points, cursor, t0])
+  // Leaflet draws SVG attributes, which take a colour value, not var(): the palette's ink and background, read once a
+  // render (the page sets them on .look-a)
+  const box = typeof document !== 'undefined' ? document.querySelector('.look-a') : null
+  const ink = (box && getComputedStyle(box).getPropertyValue('--a-ink').trim()) || '#E8F4FF'
+  const ground = (box && getComputedStyle(box).getPropertyValue('--a-bg').trim()) || '#05070A'
+  return (
+    <>
+      {stretch.length > 1 && (
+        <Polyline positions={stretch} pathOptions={{ color: ink, weight: 7, opacity: 0.45, lineCap: 'round', lineJoin: 'round' }} />
+      )}
+      {at && (
+        <CircleMarker center={[at.lat, at.lng]} radius={8}
+          pathOptions={{ color: ink, weight: 3, fillColor: ground, fillOpacity: 1 }} />
+      )}
+    </>
   )
 }

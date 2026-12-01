@@ -67,7 +67,7 @@ async function boot(hash = '') {
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
   // a browser that has seen "What's new" (ticket 09): this file's tests seed earlier drives, which would open it
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
 })
 afterEach(() => {
@@ -271,7 +271,7 @@ describe('#384 ticket 08: the paint and the warning colour meet AA on Day; the o
     for (const s of DAY_SURFACES) expect(contrastRatio(text, lookVar(s)), `warning text on ${s}`).toBeGreaterThanOrEqual(4.5)
   })
 
-  it('the old Trip, Dashboard and Diagnostics views take the palette: their surface and text colours follow it', async () => {
+  it('a drive\'s views (Overview, More charts, Diagnostics) take the palette: their surface and text colours follow it', async () => {
     const d = device('dark')
     const { useStore } = await boot()
     await waitFor(() => expect(useStore.getState().drivesLoaded).toBe(true))   // a first visit: Match device once known (G2)
@@ -296,7 +296,7 @@ describe('#384 ticket 08: the paint colours buttons, tabs and highlights only; d
     return values.some((v) => v?.includes('--color-accent')) || [...el.classList].some((c) => /(^|:)(text|bg|fill|stroke)-accent\b/.test(c))
   }).map((el) => `${el.tagName.toLowerCase()} "${(el.textContent ?? '').trim().slice(0, 30)}"`)
 
-  it('a drive\'s Dashboard and Trip draw no figure, line or bar in the paint (Race Red chosen)', async () => {
+  it('a drive\'s Overview and More charts draw no figure, line or bar in the paint (Race Red chosen)', async () => {
     device('dark')
     vi.resetModules()
     const storage = await import('./lib/storage')
@@ -312,9 +312,9 @@ describe('#384 ticket 08: the paint colours buttons, tabs and highlights only; d
     storage.closeStorage()
     localStorage.setItem('sapphire_settings', JSON.stringify({ themeId: 'red' }))
     await boot('#/drive/d')
-    expect(await screen.findByText('Avg RPM', {}, { timeout: 3000 })).toBeInTheDocument()       // the Dashboard is drawn
+    expect(await screen.findByText('Average RPM', {}, { timeout: 3000 })).toBeInTheDocument()   // Overview is drawn
     expect(paintedData()).toEqual([])
-    fireEvent.click(screen.getByRole('button', { name: 'Trip' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More charts' }))
     expect(await screen.findByText('RPM Distribution', {}, { timeout: 3000 })).toBeInTheDocument()
     await waitFor(() => expect(document.querySelectorAll('.old-view .recharts-line-curve, .old-view .recharts-bar-rectangle').length).toBeGreaterThan(0))
     expect(paintedData()).toEqual([])

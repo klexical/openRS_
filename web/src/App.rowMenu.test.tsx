@@ -56,7 +56,7 @@ function memoryStorage(): Storage {
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
   // a browser that has seen "What's new" (ticket 09): this file's tests seed earlier drives, which would open it
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/') })
@@ -99,7 +99,7 @@ describe('#384 ticket 05: one menu per row', () => {
     fireEvent.click(menuButton(root, 'A scan at the kerb'))
     expect(within(screen.getByRole('menu', { name: 'Actions for A scan at the kerb' })).queryByRole('menuitem', { name: 'Export trip CSV' })).toBeNull()
     expect(screen.getAllByRole('menu')).toHaveLength(1)                  // one menu open at a time
-  })
+  }, 15_000)                                                             // under 1 s alone, past 5 s under load (#422)
 
   it('works by keyboard alone: arrows move, Escape closes and returns to the button, Enter chooses', async () => {
     const { root } = await start()

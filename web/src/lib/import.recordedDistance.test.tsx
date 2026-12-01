@@ -4,7 +4,7 @@ import JSZip from 'jszip'
 import { importZip, importBatchZip } from './import'
 import { useStore } from '../store'
 import type { Session, TripSummary } from '../types/session'
-import { DashboardPanel } from '../components/panels/DashboardPanel'
+import { OverviewView } from '../components/drive/OverviewView'
 import { DrivesPage } from '../components/drives/DrivesPage'
 import { ComparePanel } from '../components/panels/ComparePanel'
 import { storeWithSessions } from '../test/storeState'
@@ -163,20 +163,20 @@ describe('#284 display: an estimate says so, a recorded distance does not', () =
 
   const dashboard = (s: Session) => {
     useStore.setState(storeWithSessions([s], s.id))
-    return render(<DashboardPanel />).container.textContent ?? ''
+    return render(<OverviewView />).container.textContent ?? ''
   }
 
-  it('Dashboard: the Distance card names an estimate', () => {
+  it('Overview: the Distance card names an estimate', () => {
     expect(dashboard(estimate)).toMatch(/Distance3\.1 kmEstimate from GPS points/)
   })
 
-  it('Dashboard: a recorded distance has no note', () => {
+  it('Overview: a recorded distance has no note', () => {
     const text = dashboard(recorded)
     expect(text).toMatch(/Distance0\.9 kmDuration/)
     expect(text).not.toMatch(/Estimate from GPS points/)
   })
 
-  it('Dashboard: a session imported before the fix reads as an estimate', () => {
+  it('Overview: a session imported before the fix reads as an estimate', () => {
     expect(dashboard(legacy)).toMatch(/Distance3\.1 kmEstimate from GPS points/)
   })
 

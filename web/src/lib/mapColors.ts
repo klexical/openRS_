@@ -24,6 +24,7 @@ export const colorModes: { id: ColorMode; label: string }[] = [
 export function pointColor(point: TripPoint, mode: ColorMode, boostSource: BoostSource | null = null): string {
   switch (mode) {
     case 'speed':
+      if (point.speedKph == null) return colors.dim // no speed reading (#515) — never drawn as standing
       if (point.speedKph < 60) return colors.ok
       if (point.speedKph < 100) return colors.cyan
       if (point.speedKph < 140) return colors.warn
@@ -31,10 +32,11 @@ export function pointColor(point: TripPoint, mode: ColorMode, boostSource: Boost
 
     case 'mode': {
       const m = point.driveMode.toLowerCase()
+      if (m === 'normal') return colors.cyan
       if (m === 'sport') return colors.warn
       if (m === 'track') return colors.ok
       if (m === 'drift') return colors.orange
-      return colors.cyan // Normal
+      return colors.dim // "--": the app did not know the mode yet (#516) — never drawn as Normal
     }
 
     case 'boost': {
@@ -82,6 +84,7 @@ export function colorLegend(mode: ColorMode, boostUnit: BoostUnit = 'PSI'): { la
         { label: 'Sport', color: colors.warn },
         { label: 'Track', color: colors.ok },
         { label: 'Drift', color: colors.orange },
+        { label: '-- not known yet', color: colors.dim },   // the app's "--": mode not reported yet (#516)
       ]
     case 'boost': {
       // Band edges are 8 / 16 psi — labelled in the selected unit (#207)

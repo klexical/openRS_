@@ -3,9 +3,9 @@ import {
   ResponsiveContainer, ScatterChart, Scatter, XAxis, YAxis, Tooltip,
   CartesianGrid, ZAxis, Cell,
 } from 'recharts'
-import { colors, modeColors } from '../../styles/tokens'
+import { colors } from '../../styles/tokens'
 import type { TripPoint } from '../../types/session'
-import { gForceSamples } from '../../lib/gforce'
+import { gForceSamples, modeDotColor, modeLegend } from '../../lib/gforce'
 
 type ColorBy = 'speed' | 'mode'
 
@@ -16,14 +16,9 @@ const speedBands: { min: number; max: number; color: string; label: string }[] =
   { min: 140, max: Infinity, color: colors.orange, label: '140+' },
 ]
 
-function dotColor(point: { speedKph: number; driveMode: string }, colorBy: ColorBy): string {
-  if (colorBy === 'mode') {
-    const m = point.driveMode.toLowerCase()
-    if (m === 'sport') return modeColors.sport
-    if (m === 'track') return modeColors.track
-    if (m === 'drift') return modeColors.drift
-    return modeColors.normal
-  }
+function dotColor(point: { speedKph: number | null; driveMode: string }, colorBy: ColorBy): string {
+  if (colorBy === 'mode') return modeDotColor(point.driveMode)
+  if (point.speedKph == null) return colors.dim // no speed reading (#515)
   for (const b of speedBands) {
     if (point.speedKph < b.max) return b.color
   }
@@ -41,12 +36,7 @@ export function GForceScatter({ points }: Props) {
 
   const legend = colorBy === 'speed'
     ? speedBands.map((b) => ({ label: b.label, color: b.color }))
-    : [
-        { label: 'Normal', color: modeColors.normal },
-        { label: 'Sport', color: modeColors.sport },
-        { label: 'Track', color: modeColors.track },
-        { label: 'Drift', color: modeColors.drift },
-      ]
+    : modeLegend
 
   const handleToggle = useCallback(() => {
     setColorBy((c) => (c === 'speed' ? 'mode' : 'speed'))

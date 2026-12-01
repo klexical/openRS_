@@ -93,7 +93,7 @@ function observePoints() {
 beforeEach(() => {
   vi.stubGlobal('localStorage', memoryStorage())
   // a browser that has seen "What's new" (ticket 09): this file's tests seed earlier drives, which would open it
-  localStorage.setItem('sapphire_whats_new_seen', 'slice-2')
+  localStorage.setItem('sapphire_whats_new_seen', 'slice-3')
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
   pointReads.length = 0
 })
@@ -234,7 +234,7 @@ describe('#384 ticket 03: places and addresses', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
   })
 
-  it("opening a row goes to the drive's address and shows it, with its Dashboard, Trip and Diagnostics reached from the drive", async () => {
+  it("opening a row goes to the drive's address and shows it, with its Overview, Engine, More charts and Diagnostics reached from the drive", async () => {
     await seed([{ id: 'a', name: 'Evening loop', start: new Date(2096, 10, 12, 18, 42) }])
     const { App, useStore } = await boot()
     render(<App />)
@@ -243,7 +243,7 @@ describe('#384 ticket 03: places and addresses', () => {
     await act(async () => { window.location.hash = link.getAttribute('href')! })
     expect(await screen.findByRole('heading', { level: 1, name: 'Evening loop' })).toBeInTheDocument()
     const views = screen.getByRole('navigation', { name: 'Views of this drive' })
-    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Dashboard', 'Trip', 'Diagnostics'])
+    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'More charts', 'Diagnostics'])
     await waitFor(() => expect(useStore.getState().activeSession?.id).toBe('a'))
     // back to the list: the drive's points are let go
     await act(async () => { window.location.hash = '#/' })

@@ -191,7 +191,23 @@ describe('importZip', () => {
 
     const file = await buildZipFile({ 'drive_fuel.csv': csv })
     const session = await importZip(file)
-    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(2.092, 2)
+    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(1.992, 3)   // 4 % of the app's 49.8 L tank
+  })
+
+  // #523: a drive CSV without its profile (a diagnostic export) is worked out with the app's tank size, 49.8 L
+  // (DriveState.TANK_L), not 52.3 L; rows before the fuel frame arrived have an empty fuel_pct and are no reading
+  it('fuel used from the CSV alone: empty fuel rows ignored, the app\'s 49.8 L tank', async () => {
+    const csv = [
+      ANDROID_CSV_HEADER,
+      makeAndroidCsvRow(1000000, { fuel_pct: '' }),
+      makeAndroidCsvRow(1001000, { fuel_pct: '' }),
+      makeAndroidCsvRow(1002000, { fuel_pct: 80 }),
+      makeAndroidCsvRow(1003000, { fuel_pct: 78 }),
+      makeAndroidCsvRow(1004000, { fuel_pct: 76 }),
+    ].join('\n')
+
+    const session = await importZip(await buildZipFile({ 'drive_fuel_late.csv': csv }))
+    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(1.992, 3)
   })
 
   it('handles sentinel values for temperatures', async () => {
@@ -707,6 +723,21 @@ describe('diagnostic parser bug fixes (T6G)', () => {
     expect(fps[0].ts).toBe(1000)
     expect(fps[0].fps).toBe(45)
     expect(fps[1].ts).toBe(2000)
+  })
+
+  it('T0B2: an fpsTimeline whose points carry heap fields (#510) imports as before', async () => {
+    const csv = [CSV_HEADER, makeCsvRow(1000000)].join('\n')
+    const heap = { heapUsedKb: 150000, heapTotalKb: 200000, heapMaxKb: 262144, nativeHeapKb: 40000 }
+    const file = await buildZipFile({
+      'drive_test.csv': csv,
+      'diagnostic_detail_test.json': makeDiagJson({
+        fpsTimeline: [{ relMs: 1000, fps: 45, ...heap }, { relMs: 2000, fps: 50 }],
+      }),
+    })
+    const session = await importZip(file)
+
+    expect(session.diagnostics!.fpsTimeline).toEqual([{ ts: 1000, fps: 45 }, { ts: 2000, fps: 50 }])
+    expect(session.diagnostics!.canInventory).toHaveLength(2)
   })
 
   it('T0C: parses decodeTrace with id key', async () => {

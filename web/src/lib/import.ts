@@ -1,6 +1,6 @@
 import JSZip from 'jszip'
 import type {
-  Session, SessionMeta, TripData, TripPoint, TripSummary, PeakEvent,
+  Session, SessionMeta, TripData, TripPoint, TripSummary, PeakEvent, KnockEvent,
   DiagnosticData, DtcEntry, CanFrame, FpsSample, SessionEvent, DecodeEntry, ProbeResult,
   DriveProfile, Bookmark, ThermalProgression, ModeTimelineEntry, NrcSuppression,
   FreezeFrameEntry,
@@ -105,12 +105,13 @@ export async function importBatchZip(file: File): Promise<Session[]> {
 /**
  * Import an export ZIP already read into memory (#384 ticket 06): every drive of a batch export (all of them, or the
  * first malformed one throws), else the one drive or session-only entry. The import action reads the ZIP itself, so
- * it can report reading and parsing as separate stages.
+ * it can report reading and parsing as separate stages. [notes] gets one line per part of the ZIP that was skipped
+ * (#266: a damaged diagnostic detail file), for the import's outcome; nothing of it is stored.
  */
-export async function importLoadedZip(zip: JSZip, filename: string): Promise<Session[]> {
+export async function importLoadedZip(zip: JSZip, filename: string, notes: string[] = []): Promise<Session[]> {
   const manifest = await readManifest(zip)
-  if (countDriveCsvs(zip, manifest) > 1) return importBatchZipInner(zip, manifest, filename)
-  return [await importSingleDrive(zip, manifest, filename)]
+  if (countDriveCsvs(zip, manifest) > 1) return importBatchZipInner(zip, manifest, filename, notes)
+  return [await importSingleDrive(zip, manifest, filename, notes)]
 }
 
 /** Drive CSVs in the ZIP — from the manifest when it lists any, else by filename (a list this Sapphire can't read loses no drive). */
@@ -123,8 +124,9 @@ function countDriveCsvs(zip: JSZip, manifest: ExportManifest | null): number {
   return driveCsvFiles(zip, manifest).length
 }
 
-async function importBatchZipInner(zip: JSZip, manifest: ExportManifest | null, filename: string): Promise<Session[]> {
+async function importBatchZipInner(zip: JSZip, manifest: ExportManifest | null, filename: string, notes: string[] = []): Promise<Session[]> {
   const csvFiles = driveCsvFiles(zip, manifest)
+  const detail = await readDetailFile(zip, manifest)   // read once (#266): every drive shares it
 
   const sessions: Session[] = []
   for (const csvFile of csvFiles) {
@@ -136,12 +138,13 @@ async function importBatchZipInner(zip: JSZip, manifest: ExportManifest | null, 
     if (profileFile) {
       await mergeProfileJson(zip, profileFile, trip)
     }
+    await mergeKnockTable(zip, csvFile, trip)
 
     // DTC data (shared across batch — use first found)
     const dtcResults = await parseDtcData(zip, manifest)
     const dtcScan = dtcTextFile(zip, manifest) !== undefined   // a text-only scan states no status
-    const diagnostics = await parseDiagnosticData(zip, dtcResults, manifest)
-    const meta = await parseMeta(zip, filename, manifest)
+    const diagnostics = parseDiagnosticData(detail, dtcResults, notes)
+    const meta = await parseMeta(zip, filename, manifest, detail)
     const name = buildSessionName(meta, trip, csvFile)
 
     const tags: string[] = []
@@ -205,7 +208,45 @@ function findProfileFor(zip: JSZip, manifest: ExportManifest | null, csvFile: st
   return csvId && profileId && csvId !== profileId ? null : candidates[0]
 }
 
-async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, filename: string): Promise<Session> {
+/**
+ * The drive's own knock table (#416 ticket 8): `drive_knock_<ts>.csv` beside `drive_<ts>.csv`, or
+ * `drive_<id>_<ts>_knock.csv` beside `drive_<id>_<ts>.csv` in a batch export, by that exact name only. The app writes it
+ * only when it caught an event; the session knock log (`drive_knock_session_*`) covers the connection, not the drive, and
+ * is never taken. No table: [TripData.knockEvents] stays absent (not read), never an empty list.
+ */
+async function mergeKnockTable(zip: JSZip, csvFile: string, trip: TripData): Promise<void> {
+  const name = baseName(csvFile), dir = dirName(csvFile)
+  const batch = name.match(BATCH_CSV), single = name.match(SINGLE_CSV)
+  const expected = batch ? `${dir}drive_${batch[1]}_${batch[2]}_knock.csv` : single ? `${dir}drive_knock_${single[1]}.csv` : null
+  const file = expected ? zip.files[expected] : undefined
+  if (!file || file.dir) return
+  const lines = (await file.async('string')).replace(/^\uFEFF/, '').split('\n').map((l) => l.replace(/\r$/, ''))
+    .filter((l) => l.trim() !== '' && !l.startsWith('#'))
+  if (lines.length === 0) return
+  const headers = lines[0].split(',').map((h) => h.trim())
+  const num = (v: string | undefined): number | null => {
+    const t = (v ?? '').trim()
+    const n = t === '' ? NaN : parseFloat(t)
+    return Number.isFinite(n) ? n : null
+  }
+  const events: KnockEvent[] = []
+  for (const line of lines.slice(1)) {
+    const cells = line.split(',')
+    const row: Record<string, string> = {}
+    headers.forEach((h, i) => { row[h] = cells[i] ?? '' })
+    const ts = num(row['timestamp_ms']), krDeg = num(row['kr_deg'])
+    if (ts === null || krDeg === null) continue
+    const source = (row['boost_source'] ?? '').trim()
+    events.push({
+      ts, krDeg, rpm: num(row['rpm']), boostPsi: num(row['boost_psi']), iatC: num(row['iat_c']), throttlePct: num(row['throttle_pct']),
+      gear: num(row['gear_est']), lat: num(row['lat']), lng: num(row['lng']), cylinder: num(row['cylinder']),
+      boostSource: source === '' || source === 'NONE' ? null : parseBoostSource(source),
+    })
+  }
+  trip.knockEvents = events
+}
+
+async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, filename: string, notes: string[] = []): Promise<Session> {
   const id = crypto.randomUUID()
   const trip = await parseTripData(zip, manifest)
 
@@ -216,6 +257,7 @@ async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, fi
     if (profileFile) {
       await mergeProfileJson(zip, profileFile, trip)
     }
+    await mergeKnockTable(zip, csvFiles[0], trip)
   }
 
   // Prefer DTC JSON over TXT when available
@@ -224,9 +266,10 @@ async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, fi
   // #384: a scan with no codes is not "no scan", and only a scan marked COMPLETE lets "no codes" mean none
   const dtcScan = dtcJson !== null || dtcTextFile(zip, manifest) !== undefined
   const dtcScanStatus = dtcJson?.status ?? null
-  const diagnostics = await parseDiagnosticData(zip, dtcResults, manifest)
-  const dtcScanFinishedAtMs = (await detailScanFinishedAtMs(zip, manifest)) ?? dtcJson?.finishedAtMs
-  const meta = await parseMeta(zip, filename, manifest)
+  const detail = await readDetailFile(zip, manifest)
+  const diagnostics = parseDiagnosticData(detail, dtcResults, notes)
+  const dtcScanFinishedAtMs = detailScanFinishedAtMs(detail) ?? dtcJson?.finishedAtMs
+  const meta = await parseMeta(zip, filename, manifest, detail)
   const name = buildSessionName(meta, trip, filename)
 
   const tags: string[] = []
@@ -247,6 +290,9 @@ const REQUIRED_COLUMN_GROUPS: { name: string; aliases: string[] }[] = [
   { name: 'timestamp', aliases: ['timestamp_ms', 'timestamp', 'ts'] },
   { name: 'rpm', aliases: ['rpm'] },
 ]
+
+/** A decimal digit of any script other than 0-9 (Arabic-Indic, Persian, Devanagari, …). */
+const NON_LATIN_DIGIT = /(?![0-9])\p{Nd}/u
 
 async function parseTripData(zip: JSZip, manifest: ExportManifest | null): Promise<TripData | null> {
   const csvFile = driveCsvFiles(zip, manifest)[0]
@@ -298,6 +344,17 @@ async function parseTripDataFromCsv(zip: JSZip, csvFile: string): Promise<TripDa
       )
     }
     const row = Object.fromEntries(headers.map((h, j) => [h, vals[j]?.trim() ?? '']))
+    // openRS_ before v2.2.7-rc.7 formatted most numbers with the phone's locale: a phone writing Arabic-Indic or
+    // Persian digits gave cells parseFloat reads as no number, while time and rpm stayed Latin and pass the checks
+    // below — the drive would import with every formatted column empty, so the file is refused (#396)
+    const nonLatin = headers.find((h) => NON_LATIN_DIGIT.test(row[h]))
+    if (nonLatin !== undefined) {
+      throw new ImportError(
+        `CSV ${csvFile} row ${lineNo}: ${nonLatin} holds digits other than 0-9. ` +
+        'The file is damaged — exports from openRS_ before v2.2.7-rc.7 on phones that write numbers in another ' +
+        'script are affected. Export the drive again with v2.2.7-rc.7 or later.',
+      )
+    }
     for (const key of [tsKey, 'rpm']) {
       if (!/^-?\d+(\.\d+)?$/.test(row[key])) {
         throw new ImportError(`CSV ${csvFile} row ${lineNo}: ${key} "${row[key]}" is not a number.`)
@@ -329,6 +386,17 @@ function parseBoost(row: Record<string, string>): { boostPsi: number | null; boo
   return { boostPsi: psi, boostSource: parseBoostSource(rawSource) }
 }
 
+/**
+ * Speed cell (#515). From #515 the app writes an empty speed_kph for a point recorded while no current 0x130 speed frame
+ * had arrived: that is no reading, never 0 km/h. A genuine 0.00 (the car standing) stays 0. A drive CSV without a speed
+ * column reads as no speed on every point.
+ */
+function parseSpeed(row: Record<string, string>): number | null {
+  const raw = (row['speedKph'] ?? row['speed_kph'] ?? '').trim()
+  const kph = raw === '' ? NaN : parseFloat(raw)
+  return Number.isFinite(kph) ? kph : null
+}
+
 function parseTripRow(row: Record<string, string>): TripPoint {
   return {
     ts: parseFloat(row['timestamp_ms'] || row['timestamp'] || row['ts'] || '0'),
@@ -336,7 +404,7 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     lng: parseFloat(row['lng'] || row['lon'] || '0'),
     rpm: parseFloat(row['rpm'] || '0'),
     ...parseBoost(row),
-    speedKph: parseFloat(row['speedKph'] || row['speed_kph'] || '0'),
+    speedKph: parseSpeed(row),
     coolantC: parseFloat(row['coolantC'] || row['coolant_c'] || '-99'),
     oilTempC: parseFloat(row['oilTempC'] || row['oil_c'] || row['oil_temp_c'] || '-99'),
     rduTempC: parseFloat(row['rduTempC'] || row['rdu_c'] || row['rdu_temp_c'] || '-99'),
@@ -365,7 +433,37 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     brakePressure: parseFloat(row['brakePressure'] || row['brake_pressure'] || '0'),      // T1A
     steeringAngle: parseFloat(row['steeringAngle'] || row['steering_angle'] || '0'),      // T1A
     raceReady: (row['raceReady'] || row['race_ready'] || 'false') === 'true',             // T1A
+    baroKpa: parseBaro(row),                                                              // #416 ticket 6
+    ...parseBoostControl(row),                                                            // #416 ticket 7
   }
+}
+
+/**
+ * TIP actual and the boost target (kPa absolute) and wastegate duty (%), each polled on its own (#416 ticket 7). The app
+ * writes 0.00 kPa (from #523, an empty cell) when it had no fresh decode at the point, and WGDC -1 (or empty); those are
+ * no reading (null), and a WGDC of 0 is a reading. A column the export does not have is left out of the point, so Engine
+ * can say the export does not carry it rather than that it read nothing.
+ */
+function parseBoostControl(row: Record<string, string>): Pick<TripPoint, 'tipActualKpa' | 'boostTargetKpa' | 'wgdcPct'> {
+  const out: Pick<TripPoint, 'tipActualKpa' | 'boostTargetKpa' | 'wgdcPct'> = {}
+  const read = (key: string, valid: (v: number) => boolean): number | null | undefined => {
+    if (!(key in row)) return undefined
+    const raw = (row[key] ?? '').trim()
+    const v = raw === '' ? NaN : parseFloat(raw)
+    return Number.isFinite(v) && valid(v) ? v : null
+  }
+  const tip = read('tip_actual_kpa', (v) => v > 0), target = read('boost_target_kpa', (v) => v > 0), wgdc = read('wgdc_pct', (v) => v >= 0)
+  if (tip !== undefined) out.tipActualKpa = tip
+  if (target !== undefined) out.boostTargetKpa = target
+  if (wgdc !== undefined) out.wgdcPct = wgdc
+  return out
+}
+
+/** baro_kpa, absolute kPa: an empty cell or no such column is no reading (null), never 0 (#416 ticket 6). */
+function parseBaro(row: Record<string, string>): number | null {
+  const raw = (row['baro_kpa'] ?? row['baroKpa'] ?? '').trim()
+  const v = raw === '' ? NaN : parseFloat(raw)
+  return Number.isFinite(v) ? v : null
 }
 
 // ── Profile JSON parsing (T1D) ──
@@ -449,6 +547,8 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
       trip.perfRuns = data.perfRuns.map((r: Record<string, unknown>) => ({
         type: String(r.type || ''),
         timeMs: Number(r.timeMs || 0),
+        // #441: the 0–100 time is its own field; timeMs is always the 0–60 time
+        timeTo100Ms: r.timeTo100Ms != null ? Number(r.timeTo100Ms) : undefined,
         launchRpm: r.launchRpm != null ? Number(r.launchRpm) : undefined,
         peakBoostPsi: r.peakBoostPsi != null ? Number(r.peakBoostPsi) : undefined,
         densityAltFt: r.densityAltFt != null ? Number(r.densityAltFt) : undefined,
@@ -544,7 +644,9 @@ function computeSummary(points: TripPoint[]): TripSummary {
   }
 
   const rpmArr = points.map((p) => p.rpm)
-  const speedArr = points.map((p) => p.speedKph)
+  // #515: points with no speed reading take no part in the average, the top speed or the speed peak
+  const speedPts = points.filter((p) => p.speedKph != null)
+  const speedArr = speedPts.map((p) => p.speedKph!)
   const latGArr = points.map((p) => Math.abs(p.latG))
   const longGArr = points.map((p) => Math.abs(p.longG))
   const coolantArr = points.map((p) => p.coolantC).filter((v) => v > -90)
@@ -583,7 +685,7 @@ function computeSummary(points: TripPoint[]): TripSummary {
     if (!peakBoost || (source && (!peakBoost.source || best.boostPsi! > peakBoost.psi)) ||
         (!source && !peakBoost.source && best.boostPsi! > peakBoost.psi)) peakBoost = { psi: best.boostPsi!, source }
   }
-  addPeak('speed', speedArr, points)
+  if (speedArr.length > 0) addPeak('speed', speedArr, speedPts)
   addPeak('latG', latGArr.map((_, i) => Math.abs(points[i].latG)), points)
 
   return {
@@ -597,7 +699,7 @@ function computeSummary(points: TripPoint[]): TripSummary {
     peakBoostSource: peakBoost?.source ?? null,
     peakLatG: Math.max(...latGArr),
     peakLongG: Math.max(...longGArr),
-    peakSpeedKph: Math.max(...speedArr),
+    peakSpeedKph: speedArr.length > 0 ? Math.max(...speedArr) : 0,
     peakCoolantC: coolantArr.length > 0 ? Math.max(...coolantArr) : -99,
     peakOilTempC: oilArr.length > 0 ? Math.max(...oilArr) : -99,
     avgRpm: avg(rpmArr),
@@ -621,7 +723,8 @@ function avg(arr: number[]): number {
 }
 
 
-const FOCUS_RS_TANK_LITRES = 52.3
+// The app's tank size (DriveState.TANK_L, FuelEconomy.TANK_CAPACITY_L), so a CSV-only figure matches the app's (#523)
+const FOCUS_RS_TANK_LITRES = 49.8
 
 function computeFuelUsedL(points: TripPoint[]): number {
   const validFuel = points.map((p) => p.fuelPct).filter((v) => v >= 0)
@@ -727,21 +830,59 @@ function diagnosticDetailFile(zip: JSZip, manifest: ExportManifest | null): stri
     ?? Object.keys(zip.files).find((f) => f.startsWith('diagnostic_detail_') && f.endsWith('.json'))
 }
 
-async function parseDiagnosticData(zip: JSZip, dtcResults: DtcEntry[], manifest: ExportManifest | null): Promise<DiagnosticData | null> {
-  const jsonFile = diagnosticDetailFile(zip, manifest)
-  if (!jsonFile) {
-    if (dtcResults.length > 0) {
-      // fault codes only: no session log in this import (#384: recording gaps are then not checked)
-      return { canInventory: [], fpsTimeline: [], sessionEvents: [], decodeTrace: [], probeResults: [], dtcResults, sessionLog: false }
-    }
-    return null
+/** The import's note for a diagnostic detail file it skipped (#266; owner, 2026-11-23). Text users see. */
+export function skippedDetailNote(jsonFile: string): string {
+  return `${jsonFile} could not be read (damaged or missing) and was skipped: this import has no session log.`
+}
+
+/**
+ * The import's diagnostic detail file, read once (#266). [data] is its root when it can be read: JSON, an object, and
+ * every part the parsers read reads; else null (absent, damaged, or named by the manifest but not in the ZIP). A
+ * skipped file feeds nothing: not the diagnostics, not the scan's finish time, not the export schema version.
+ */
+interface DetailFile {
+  /** The file's name in the ZIP; absent when the import names none. */
+  file?: string
+  data: Record<string, unknown> | null
+}
+
+async function readDetailFile(zip: JSZip, manifest: ExportManifest | null): Promise<DetailFile> {
+  const file = diagnosticDetailFile(zip, manifest)
+  if (!file) return { data: null }
+  try {
+    const entry = zip.files[file]
+    if (!entry || entry.dir) return { file, data: null }
+    const data: unknown = JSON.parse(await entry.async('string'))
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return { file, data: null }
+    const root = data as Record<string, unknown>
+    diagnosticsFrom(root, [])   // a part the parsers cannot read throws here: the file is skipped as a whole
+    return { file, data: root }
+  } catch {
+    return { file, data: null }
   }
+}
 
-  const raw = await zip.files[jsonFile].async('string')
-  const data = JSON.parse(raw)
+/**
+ * The import's diagnostics. A detail file that cannot be read is skipped as a whole, with one note in [notes]: the
+ * drive and the fault codes still load, as an import with no session log (#266; owner, 2026-11-23).
+ */
+function parseDiagnosticData(detail: DetailFile, dtcResults: DtcEntry[], notes: string[] = []): DiagnosticData | null {
+  if (detail.data) return diagnosticsFrom(detail.data, dtcResults)
+  if (detail.file) {
+    const note = skippedDetailNote(detail.file)
+    if (!notes.includes(note)) notes.push(note)   // a batch gives each drive the shared detail file: one note
+  }
+  if (dtcResults.length > 0) {
+    // fault codes only: no session log in this import (#384: recording gaps are then not checked)
+    return { canInventory: [], fpsTimeline: [], sessionEvents: [], decodeTrace: [], probeResults: [], dtcResults, sessionLog: false }
+  }
+  return null
+}
 
+function diagnosticsFrom(data: Record<string, unknown>, dtcResults: DtcEntry[]): DiagnosticData {
   // #384: the session's length (part of a drive-less session's proof), when the detail states it
-  const durationMs = typeof data?.meta?.sessionDurationMs === 'number' ? data.meta.sessionDurationMs : undefined
+  const meta = data.meta as { sessionDurationMs?: unknown } | null | undefined
+  const durationMs = typeof meta?.sessionDurationMs === 'number' ? meta.sessionDurationMs : undefined
   return {
     canInventory: parseCanInventory(data),
     fpsTimeline: parseFpsTimeline(data),
@@ -757,17 +898,11 @@ async function parseDiagnosticData(zip: JSZip, dtcResults: DtcEntry[], manifest:
 
 /**
  * When the fault-code scan finished, from the detail JSON's own `dtcScan` block (#384). Absent when the detail states
- * none ({"status":"NONE"}, no scan this session) or there is no detail file.
+ * none ({"status":"NONE"}, no scan this session), or there is no detail file, or it was skipped (#266).
  */
-async function detailScanFinishedAtMs(zip: JSZip, manifest: ExportManifest | null): Promise<number | undefined> {
-  const jsonFile = diagnosticDetailFile(zip, manifest)
-  if (!jsonFile || !zip.files[jsonFile]) return undefined
-  try {
-    const v = JSON.parse(await zip.files[jsonFile].async('string'))?.dtcScan?.finishedAtMs
-    return typeof v === 'number' && Number.isFinite(v) ? v : undefined
-  } catch {
-    return undefined
-  }
+function detailScanFinishedAtMs(detail: DetailFile): number | undefined {
+  const v = (detail.data?.dtcScan as { finishedAtMs?: unknown } | null | undefined)?.finishedAtMs
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
 }
 
 // T0A: Fixed — Android uses "canFrameInventory" object keyed by CAN ID, not an array
@@ -889,22 +1024,19 @@ function parseNrcSuppression(data: Record<string, unknown>): NrcSuppression[] | 
 
 // ── Meta (T1G: manifest metadata) ──
 
-/** The export's contract version: the manifest's, else the detail JSON's. Undefined = none stated; never blocks an import. */
-async function readExportSchemaVersion(zip: JSZip, manifest: ExportManifest | null): Promise<number | undefined> {
+/**
+ * The export's contract version: the manifest's, else the detail JSON's (none from a skipped detail file, #266).
+ * Undefined = none stated; never blocks an import.
+ */
+async function readExportSchemaVersion(zip: JSZip, detail: DetailFile): Promise<number | undefined> {
   const fromManifest = parseExportSchemaVersion((await readManifestObject(zip))?.exportSchemaVersion)
   if (fromManifest !== undefined) return fromManifest
-  const jsonFile = diagnosticDetailFile(zip, manifest)
-  if (!jsonFile || !zip.files[jsonFile]) return undefined
-  try {
-    return parseExportSchemaVersion(JSON.parse(await zip.files[jsonFile].async('string'))?.exportSchemaVersion)
-  } catch {
-    return undefined
-  }
+  return parseExportSchemaVersion(detail.data?.exportSchemaVersion)
 }
 
-async function parseMeta(zip: JSZip, filename: string, manifest: ExportManifest | null): Promise<SessionMeta> {
+async function parseMeta(zip: JSZip, filename: string, manifest: ExportManifest | null, detail: DetailFile): Promise<SessionMeta> {
   const meta = await parseExportMeta(zip, filename, manifest)
-  const exportSchemaVersion = await readExportSchemaVersion(zip, manifest)
+  const exportSchemaVersion = await readExportSchemaVersion(zip, detail)
   // No key at all without a version: a legacy export's session stays as it was
   return exportSchemaVersion === undefined ? meta : { ...meta, exportSchemaVersion }
 }

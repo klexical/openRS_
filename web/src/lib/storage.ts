@@ -11,6 +11,7 @@
 import { openDB, type IDBPDatabase, type IDBPTransaction } from 'idb'
 import { sha256Hex } from './sha256'
 import type { DiagnosticData, DtcEntry, Session, TripData, TripSummary } from '../types/session'
+import type { ThermalRecord } from './thermalRecord'
 
 /**
  * What a warning cause found for one drive. "not-checked": the import holds nothing to check it with (no fault-code scan,
@@ -21,10 +22,20 @@ export type CauseState = 'found' | 'none' | 'not-checked'
 export interface WarningCauses {
   faultCodes: CauseState
   recordingGaps: CauseState
-  /** Not checked in this delivery: their parsing waits for a real rc.8 drive export (owner, 2026-11-14). */
-  knockEvents: 'not-checked'
-  criticalTemperatures: 'not-checked'
+  /**
+   * Found when the drive's own knock table has a row with retard; otherwise not checked, never none: the app writes the
+   * table only when it caught an event, and its knock reading is not yet confirmed on a car (#337; owner, 2026-11-29).
+   */
+  knockEvents: 'found' | 'not-checked'
+  /**
+   * From the drive's thermal record (#416 ticket 8): a sensor's peak at its critical limit is found. "none" speaks only
+   * for the sensors the record holds: a record of oil and coolant alone gives none without saying anything of the others.
+   */
+  criticalTemperatures: CauseState
 }
+
+/** The rule the stored [WarningCauses] were worked out by; a record below it is filled in by [fillWarnings]. */
+export const WARNINGS_VERSION = 2
 
 /** The small record per drive (or drive-less session): everything but the points and the diagnostic log. */
 export type DriveRecord = Omit<Session, 'trip' | 'diagnostics'> & {
@@ -43,6 +54,8 @@ export type DriveRecord = Omit<Session, 'trip' | 'diagnostics'> & {
   bestLapMs?: number | null
   hasWarnings: boolean
   warnings: WarningCauses
+  /** [WARNINGS_VERSION] when the causes were worked out; absent = stored before knock and temperatures were causes. */
+  warningsVersion?: number
   /** SHA-256 (hex) of the drive's points, computed once when stored; see [contentHash]. */
   contentHash: string
   /** A session with no drive: what can prove it is the same as another one (see [sameSession]); absent for a drive. */
@@ -94,7 +107,7 @@ export const DIAGNOSTICS = 'diagnostics'
 export const OLD_SESSIONS = 'sessions'
 export const ALL = [DRIVES, POINTS, DIAGNOSTICS]
 /** Keys this module adds to a drive record; stripped again when a session is rebuilt. */
-const DERIVED = ['driveStart', 'summary', 'pointCount', 'hasDrive', 'hasSession', 'hasLaps', 'bestLapMs', 'hasWarnings', 'warnings',
+const DERIVED = ['driveStart', 'summary', 'pointCount', 'hasDrive', 'hasSession', 'hasLaps', 'bestLapMs', 'hasWarnings', 'warnings', 'warningsVersion',
   'contentHash', 'sessionProof'] as const
 
 /**
@@ -226,7 +239,7 @@ function derive(s: Session, trip: TripData | null, diagnostics: DiagnosticData |
   const stated = Date.parse(s.meta?.sessionStart ?? '')
   const driveStart = points.length > 0 && Number.isFinite(points[0].ts) ? points[0].ts
     : Number.isFinite(stated) ? stated : s.importedAt
-  const warnings = warningCauses(s, diagnostics)
+  const warnings = warningCauses(s, trip, diagnostics)
   return {
     driveStart,
     summary: trip?.summary ?? null,
@@ -235,8 +248,9 @@ function derive(s: Session, trip: TripData | null, diagnostics: DiagnosticData |
     hasSession: diagnostics !== null,
     hasLaps: (trip?.laps?.length ?? 0) > 0,
     bestLapMs: bestLap(trip),
-    hasWarnings: warnings.faultCodes === 'found' || warnings.recordingGaps === 'found',
+    hasWarnings: Object.values(warnings).includes('found'),
     warnings,
+    warningsVersion: WARNINGS_VERSION,
     contentHash: contentHash(s),
     ...(points.length === 0 ? { sessionProof: sessionProof(s, diagnostics) } : {}),
   }
@@ -284,7 +298,7 @@ export function faultCodeRaisesMarker(entry: DtcEntry): boolean {
 /** The app's REC_GAP message names its reason first ("DISCONNECTED gap 12.0 s (…)"); only a link loss counts (GLOSSARY). */
 const DISCONNECTED_GAP = /\bDISCONNECTED gap\b/
 
-function warningCauses(s: Session, diagnostics: DiagnosticData | null): WarningCauses {
+function warningCauses(s: Session, trip: TripData | null, diagnostics: DiagnosticData | null): WarningCauses {
   const codes = diagnostics?.dtcResults ?? []
   // Owner, 2026-11-14: found = an active or pending code, whatever the scan's status; none = only a scan marked COMPLETE
   // with no such code; anything else (another status, no status, a text-only scan, no scan, a version-1 record) is
@@ -294,7 +308,22 @@ function warningCauses(s: Session, diagnostics: DiagnosticData | null): WarningC
   const recordingGaps: CauseState = !hasSessionLog(diagnostics) ? 'not-checked'
     : diagnostics!.sessionEvents.some((e) => String(e.type).toUpperCase() === 'REC_GAP' && DISCONNECTED_GAP.test(e.message))
       ? 'found' : 'none'
-  return { faultCodes, recordingGaps, knockEvents: 'not-checked', criticalTemperatures: 'not-checked' }
+  const knockEvents = (trip?.knockEvents ?? []).some((e) => e.krDeg > 0) ? 'found' : 'not-checked'
+  return { faultCodes, recordingGaps, knockEvents, criticalTemperatures: criticalTemperatures(trip?.profile?.thermalRecord) }
+}
+
+/**
+ * Critical temperatures from the thermal record (#416 ticket 8): the app judged each sensor's peak against the limits saved
+ * with the drive. Found = a peak at its critical level; none = every sensor in the record judged, and none critical; not
+ * checked = no record, an unreadable one, a drive-end (legacy) one with no peaks, or a sensor it did not judge.
+ * A sensor missing from the record is not counted either way: none is judged over the sensors present, so a record of
+ * oil and coolant alone gives none (#667 review; storage.warningCauses.test.ts, "every sensor judged", holds it).
+ */
+function criticalTemperatures(record: ThermalRecord | undefined): CauseState {
+  if (!record || record.basis !== 'profile') return 'not-checked'
+  const levels = Object.values(record.sensors).map((x) => x?.peakLevel ?? null)
+  if (levels.includes('CRIT')) return 'found'
+  return levels.length > 0 && levels.every((l) => l !== null) ? 'none' : 'not-checked'
 }
 
 /**
@@ -530,6 +559,32 @@ export async function fillBestLap(session: Session): Promise<DriveRecord | null>
   const next = split(rebuildSession(stored, session.trip, session.diagnostics)).drive
   try {
     await tx.store.put(next)
+  } catch (err) {
+    try { tx.abort() } catch { /* already ended */ }
+    await tx.done.catch(() => {})
+    throw err
+  }
+  await tx.done
+  return next
+}
+
+/**
+ * Work out a stored drive's warning causes again by today's rule (#416 ticket 8), from its stored points and log: for a
+ * drive stored before [WARNINGS_VERSION]. As [fillBestLap]: one write of the small record, rebuilt from the record itself
+ * so the owner's edits are kept, and only while it is still below the version. Returns the new record, or null when
+ * nothing was written.
+ */
+export async function fillWarnings(id: string): Promise<DriveRecord | null> {
+  const db = await getDb()
+  const tx = db.transaction(ALL, 'readwrite')
+  const drives = tx.objectStore(DRIVES)
+  const stored = (await drives.get(id)) as DriveRecord | undefined
+  if (!stored || (stored.warningsVersion ?? 0) >= WARNINGS_VERSION) { await tx.done; return null }
+  const trip = ((await tx.objectStore(POINTS).get(id)) as { trip: TripData | null } | undefined)?.trip ?? null
+  const diagnostics = ((await tx.objectStore(DIAGNOSTICS).get(id)) as { diagnostics: DiagnosticData | null } | undefined)?.diagnostics ?? null
+  const next = split(rebuildSession(stored, trip, diagnostics)).drive
+  try {
+    await drives.put(next)
   } catch (err) {
     try { tx.abort() } catch { /* already ended */ }
     await tx.done.catch(() => {})
