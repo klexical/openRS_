@@ -1,338 +1,276 @@
 package com.openrs.dash.ui.anim
 
-import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openrs.dash.data.GReach
 import com.openrs.dash.ui.Dim
 import com.openrs.dash.ui.Frost
-import com.openrs.dash.ui.textMutedAlpha
 import com.openrs.dash.ui.JetBrainsMonoFamily
 import com.openrs.dash.ui.LocalThemeAccent
-import kotlin.math.abs
+import com.openrs.dash.ui.textMutedAlpha
 import kotlin.math.ceil
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-/** Rounds up to the nearest 0.25 increment, minimum 0.5. */
-private fun ceilToQuarter(v: Float): Float =
-    max(0.5f, ceil(v * 4f) / 4f)
+/** One lit cell of a direction wedge spans this much combined g. */
+internal const val G_CELL = 0.125f
 
-/** The plot square inside the canvas: its side and top-left corner, in px. */
-internal data class GForcePlotSquare(val left: Float, val top: Float, val side: Float)
+/** Degrees one direction sector covers on the chart. */
+internal const val G_SECTOR_DEG = 360f / GReach.SECTORS
 
 /**
- * Where the square plot goes. The square is centred horizontally in the canvas, so the chart sits in the middle of its
- * card; the Y scale numbers ([scaleLabelWidth], text + gap) hang into the margin on the left, and the same margin is kept
- * on the right. Before this the square was centred in the space right of the scale numbers, which put it off-centre.
+ * The g at the chart's outer ring: the session's largest combined g rounded up to the next 0.25, never under 0.50. The
+ * chart starts small so gentle driving still fills it, and steps out when a peak passes the ring; it takes no grip limit
+ * for the car, which has no sourced figure.
  */
-internal fun gForcePlotSquare(
-    width: Float,
-    height: Float,
-    scaleLabelWidth: Float,
-    topReserved: Float,
-    bottomReserved: Float,
-): GForcePlotSquare {
-    val side = max(0f, min(width - 2f * scaleLabelWidth, height - topReserved - bottomReserved))
-    return GForcePlotSquare(left = (width - side) / 2f, top = topReserved, side = side)
-}
+internal fun gForceScale(peakCombinedG: Float): Float =
+    max(0.5f, ceil(peakCombinedG * 4f - 1e-4f) / 4f)
+
+/** The chart's circle inside its canvas, px. */
+internal data class GForceCircle(val cx: Float, val cy: Float, val radius: Float)
+
+/** The circle is centred in the canvas; [labelBand] is kept clear above and below it for ACCEL / BRAKE. */
+internal fun gForceCircle(width: Float, height: Float, labelBand: Float): GForceCircle =
+    GForceCircle(width / 2f, height / 2f, max(0f, min(width, height) / 2f - labelBand))
 
 /**
- * 2D G-force scatter plot with rectangular grid, corner brackets, auto-scaling axes,
- * peak labels, and age-graded dot trail.
+ * Canvas angle (degrees clockwise from 3 o'clock, y down) where [sector]'s wedge starts; it sweeps [G_SECTOR_DEG] from
+ * there. The wedge is centred on the direction [GReach.sectorOf] gives that sector: 0 left, 6 brake (down), 12 right,
+ * 18 accel (up).
+ */
+internal fun gSectorStartAngle(sector: Int): Float = 180f - sector * G_SECTOR_DEG - G_SECTOR_DEG / 2f
+
+/**
+ * The round G-force chart: rings every 0.25 g out to [gForceScale], one wedge per direction lit cell by cell as far as the
+ * session has reached ([reach]), the live dot with its short trail, and ACCEL / BRAKE at the top and bottom.
  *
- * X axis = lateral G (positive = right), Y axis = longitudinal G (positive = accel).
+ * X = lateral g (positive right), Y = longitudinal g (positive accel, up). [review] brightens the wedges and marks the
+ * peak along each half-axis and the largest combined reading; the trail then shows as dots. Disconnected, only the dimmed
+ * rings and an "awaiting data" line draw, so a parked chart never reads as a live trace.
  */
 @Composable
 fun GForcePlot(
     lateralG: Float,
     longitudinalG: Float,
     trail: List<Pair<Float, Float>>,
-    peakLatG: Float,
-    peakLonG: Float,
+    reach: GReach,
+    review: Boolean,
     modifier: Modifier = Modifier,
-    dotColor: Color = LocalThemeAccent.current,
-    // When false, the plot fades to a dimmed skeleton + centred "awaiting data"
-    // hint, so a parked-at-zero plot doesn't read as a real live trace.
-    isConnected: Boolean = true
+    isConnected: Boolean = true,
 ) {
-    val skeletonAlpha = if (isConnected) 1f else 0.45f
     val accent = LocalThemeAccent.current
     val textMeasurer = rememberTextMeasurer()
-
-    // Styles keyed on Dim (brightness-scaled) so they refresh on theme/brightness change.
-    // peakStyle has no theme-dependent color and is reused across all instances.
-    val axisTitleStyle = remember(Dim) {
-        TextStyle(
-            fontFamily = JetBrainsMonoFamily,
-            fontSize = 10.sp,
-            color = Dim,
-            fontWeight = FontWeight.Normal,
-            textAlign = TextAlign.Center
-        )
-    }
-    val scaleStyle = remember(Dim) {
-        TextStyle(
-            fontFamily = JetBrainsMonoFamily,
-            fontSize = 9.sp,
-            color = Dim.copy(alpha = textMutedAlpha(0.8f)),
-            fontWeight = FontWeight.Normal
-        )
-    }
-    val peakStyle = remember(Frost) {
-        TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Frost, fontWeight = FontWeight.Medium)
+    val ink = Frost
+    val dim = Dim
+    val mutedDim = dim.copy(alpha = textMutedAlpha(0.8f))
+    val axisStyle = remember(dim) { TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = dim) }
+    val ringStyle = remember(mutedDim) { TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 9.sp, color = mutedDim) }
+    val markStyle = remember(ink) {
+        TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = ink, fontWeight = FontWeight.Bold)
     }
 
-    var trailStarted by remember { mutableStateOf(false) }
-    LaunchedEffect(trail) { if (trail.isNotEmpty()) trailStarted = true }
-    val trailEntrance by animateFloatAsState(
-        targetValue = if (trailStarted) 1f else 0f,
-        animationSpec = tween(600, easing = EaseOut),
-        label = "trailFade"
-    )
+    val target = gForceScale(if (isConnected) reach.peakCombined else 0f)
+    val scale by animateFloatAsState(target, tween(300), label = "gScale")
+    // The outer ring flashes when the scale steps out, so a ring that moved is noticed
+    val flash = remember { Animatable(0f) }
+    val lastTarget = remember { mutableFloatStateOf(target) }
+    LaunchedEffect(target) {
+        val grew = target > lastTarget.floatValue
+        lastTarget.floatValue = target
+        if (grew) { flash.snapTo(1f); flash.animateTo(0f, tween(1200)) }
+    }
 
     Canvas(modifier) {
-        // ── Auto-scale ─────────────────────────────────────────────
-        val maxFromData = max(
-            max(abs(peakLatG), abs(peakLonG)),
-            max(abs(lateralG), abs(longitudinalG))
-        )
-        var trailMax = 0f
-        for ((tLat, tLon) in trail) {
-            trailMax = max(trailMax, max(abs(tLat), abs(tLon)))
+        val c = gForceCircle(size.width, size.height, labelBand = 18.dp.toPx())
+        val r = c.radius
+        if (r <= 0f) return@Canvas
+        val centre = Offset(c.cx, c.cy)
+        val skeleton = if (isConnected) 1f else 0.45f
+        fun px(g: Float) = g / scale * r
+        fun at(lat: Float, lon: Float): Offset {
+            // A reading past the ring (the scale is still stepping out) is drawn on the ring, in its own direction
+            val over = hypot(lat, lon) / scale
+            val k = if (over > 1f) 1f / over else 1f
+            return Offset(c.cx + px(lat) * k, c.cy - px(lon) * k)
         }
-        val maxG = ceilToQuarter(max(maxFromData, trailMax))
 
-        // ── Layout ─────────────────────────────────────────────────
-        // Row 1 (top):    "ACCEL ↑" (top of the Y axis)  ...  "PEAK LAT X.XX"
-        // Row 2:          scale + plot area
-        // Row 3 (bottom): X scale numbers with "LATERAL G" centred between them
-        // Row 4:          "BRAKE ↓"  ...  "PEAK LON X.XX"
-        //
-        // Left column:    Y scale numbers
-        // Right column:   empty, as wide as the left one, so the square stays centred in the card
-
-        val topLabelH = 18.dp.toPx()    // ACCEL / peak row
-        val topGap = 4.dp.toPx()
-        val botScaleH = 14.dp.toPx()    // scale numbers below plot
-        val botLabelH = 18.dp.toPx()    // BRAKE / LATERAL G / peak row
-
-        // Y scale numbers sit left of the plot; the square itself is centred in the canvas.
-        val posLabel = "%.2f".format(maxG)
-        val negLabel = "-%.2f".format(maxG)
-        val labelGap = 4.dp.toPx()
-        val leftScaleW = textMeasurer.measure(negLabel, scaleStyle).size.width + labelGap
-        val square = gForcePlotSquare(
-            width = size.width,
-            height = size.height,
-            scaleLabelWidth = leftScaleW,
-            topReserved = topLabelH + topGap,
-            bottomReserved = botScaleH + botLabelH,
-        )
-        val side = square.side
-        val plotLeft = square.left
-        val plotTop = square.top
-        val plotRight = plotLeft + side
-        val plotBottom = plotTop + side
-        val plotW = side
-        val plotH = side
-        val cx = plotLeft + plotW / 2f
-        val cy = plotTop + plotH / 2f
-        val scaleX = (plotW / 2f) / maxG
-        val scaleY = (plotH / 2f) / maxG
-
-        // ── Grid lines (dense, ~8-10 divisions per axis) ──────────
-        val gridColor = Dim.copy(alpha = 0.30f * skeletonAlpha)
-        val gridStroke = 0.5.dp.toPx()
-        // Target ~8-10 lines per half-axis: pick step so totalLines ≈ 8
-        val step = when {
-            maxG <= 0.5f  -> 0.1f
-            maxG <= 1.0f  -> 0.125f
-            maxG <= 1.5f  -> 0.25f
-            else          -> 0.25f
-        }
-        var g = -maxG + step
-        while (g < maxG - 0.001f) {
-            if (abs(g) > 0.001f) {  // skip center (drawn as crosshair)
-                val gx = cx + g * scaleX
-                if (gx in plotLeft..plotRight) {
-                    drawLine(gridColor, Offset(gx, plotTop), Offset(gx, plotBottom), gridStroke)
-                }
-                val gy = cy - g * scaleY
-                if (gy in plotTop..plotBottom) {
-                    drawLine(gridColor, Offset(plotLeft, gy), Offset(plotRight, gy), gridStroke)
+        // ── Rings, cross, rim ticks ────────────────────────────────
+        var ring = 0.25f
+        while (ring <= target + 0.001f) {
+            val rr = px(ring)
+            if (rr <= r + 1f) {
+                val outer = rr > r - 1f
+                drawCircle(dim.copy(alpha = (if (outer) 0.45f else 0.18f) * skeleton), rr, centre, style = Stroke(1.dp.toPx()))
+                if (rr > 26.dp.toPx()) {
+                    val m = textMeasurer.measure("%.2f".format(ring), ringStyle)
+                    drawText(m, topLeft = Offset(c.cx - m.size.width - 4.dp.toPx(), c.cy + rr - m.size.height - 2.dp.toPx()),
+                        alpha = skeleton)
                 }
             }
-            g += step
+            ring += 0.25f
+        }
+        drawCircle(dim.copy(alpha = 0.45f * skeleton), r, centre, style = Stroke(1.2.dp.toPx()))
+        val cross = dim.copy(alpha = 0.28f * skeleton)
+        drawLine(cross, Offset(c.cx - r, c.cy), Offset(c.cx + r, c.cy), 1.dp.toPx())
+        drawLine(cross, Offset(c.cx, c.cy - r), Offset(c.cx, c.cy + r), 1.dp.toPx())
+        for (i in 0 until 36) {
+            if (i % 9 == 0) continue
+            val a = Math.toRadians(i * 10.0)
+            val len = (if (i % 3 == 0) 6 else 3).dp.toPx()
+            val dir = Offset(kotlin.math.cos(a).toFloat(), kotlin.math.sin(a).toFloat())
+            drawLine(dim.copy(alpha = 0.4f * skeleton), centre + dir * r, centre + dir * (r - len), 1.dp.toPx())
+        }
+        if (flash.value > 0f) {
+            drawCircle(accent.copy(alpha = flash.value), r, centre, style = Stroke((1.5f + flash.value * 4f).dp.toPx()))
         }
 
-        // ── Plot border (outer edge lines) ────────────────────────
-        val borderColor = Dim.copy(alpha = 0.30f * skeletonAlpha)
-        val borderStroke = 1.dp.toPx()
-        drawLine(borderColor, Offset(plotLeft, plotTop), Offset(plotRight, plotTop), borderStroke)       // top
-        drawLine(borderColor, Offset(plotLeft, plotBottom), Offset(plotRight, plotBottom), borderStroke)  // bottom
-        drawLine(borderColor, Offset(plotLeft, plotTop), Offset(plotLeft, plotBottom), borderStroke)      // left
-        drawLine(borderColor, Offset(plotRight, plotTop), Offset(plotRight, plotBottom), borderStroke)    // right
+        // ── ACCEL / BRAKE ──────────────────────────────────────────
+        val accelM = textMeasurer.measure("ACCEL ↑", axisStyle)
+        drawText(accelM, topLeft = Offset(c.cx - accelM.size.width / 2f, c.cy - r - accelM.size.height - 3.dp.toPx()))
+        val brakeM = textMeasurer.measure("BRAKE ↓", axisStyle)
+        drawText(brakeM, topLeft = Offset(c.cx - brakeM.size.width / 2f, c.cy + r + 3.dp.toPx()))
 
-        // ── Center crosshair ──────────────────────────────────────
-        val crossColor = Dim.copy(alpha = 0.50f * skeletonAlpha)
-        val crossStroke = 2.5.dp.toPx()
-        drawLine(crossColor, Offset(cx, plotTop), Offset(cx, plotBottom), crossStroke)
-        drawLine(crossColor, Offset(plotLeft, cy), Offset(plotRight, cy), crossStroke)
-
-        // ── Corner brackets ───────────────────────────────────────
-        // rc.2: neutral (not accent) so brackets read as structural, not an "error state"
-        // on any of the 6 paints. Uses Dim rather than accent for cross-paint consistency.
-        val bracketColor = Dim.copy(alpha = 0.55f * skeletonAlpha)
-        val bracketStroke = 1.5.dp.toPx()
-        val arm = 12.dp.toPx()
-        // Top-left
-        drawLine(bracketColor, Offset(plotLeft, plotTop), Offset(plotLeft + arm, plotTop), bracketStroke, cap = StrokeCap.Round)
-        drawLine(bracketColor, Offset(plotLeft, plotTop), Offset(plotLeft, plotTop + arm), bracketStroke, cap = StrokeCap.Round)
-        // Top-right
-        drawLine(bracketColor, Offset(plotRight, plotTop), Offset(plotRight - arm, plotTop), bracketStroke, cap = StrokeCap.Round)
-        drawLine(bracketColor, Offset(plotRight, plotTop), Offset(plotRight, plotTop + arm), bracketStroke, cap = StrokeCap.Round)
-        // Bottom-left
-        drawLine(bracketColor, Offset(plotLeft, plotBottom), Offset(plotLeft + arm, plotBottom), bracketStroke, cap = StrokeCap.Round)
-        drawLine(bracketColor, Offset(plotLeft, plotBottom), Offset(plotLeft, plotBottom - arm), bracketStroke, cap = StrokeCap.Round)
-        // Bottom-right
-        drawLine(bracketColor, Offset(plotRight, plotBottom), Offset(plotRight - arm, plotBottom), bracketStroke, cap = StrokeCap.Round)
-        drawLine(bracketColor, Offset(plotRight, plotBottom), Offset(plotRight, plotBottom - arm), bracketStroke, cap = StrokeCap.Round)
-
-        // ── Y-axis scale numbers (left of plot) ───────────────────
-        val topScaleM = textMeasurer.measure(posLabel, scaleStyle)
-        drawText(topScaleM, topLeft = Offset(
-            plotLeft - topScaleM.size.width - 4.dp.toPx(),
-            plotTop - topScaleM.size.height / 2f
-        ))
-        val botScaleM = textMeasurer.measure(negLabel, scaleStyle)
-        drawText(botScaleM, topLeft = Offset(
-            plotLeft - botScaleM.size.width - 4.dp.toPx(),
-            plotBottom - botScaleM.size.height / 2f
-        ))
-
-        // ── X-axis scale numbers (below plot) ─────────────────────
-        val leftXM = textMeasurer.measure(negLabel, scaleStyle)
-        drawText(leftXM, topLeft = Offset(
-            plotLeft,
-            plotBottom + 3.dp.toPx()
-        ))
-        val rightXM = textMeasurer.measure(posLabel, scaleStyle)
-        drawText(rightXM, topLeft = Offset(
-            plotRight - rightXM.size.width,
-            plotBottom + 3.dp.toPx()
-        ))
-
-        // ── Axis titles + peaks. X = lateral, Y = longitudinal (the old layout labelled them the
-        // other way round: "LAT G" beside the vertical axis, "ACCEL / BRAKE G" under the horizontal).
-        val accelM = textMeasurer.measure("ACCEL \u2191", axisTitleStyle)
-        drawText(accelM, topLeft = Offset(plotLeft, 0f))
-        val rowY = plotBottom + botScaleH + 2.dp.toPx()
-        val brakeM = textMeasurer.measure("BRAKE \u2193", axisTitleStyle)
-        drawText(brakeM, topLeft = Offset(plotLeft, rowY))
-        val latTitleM = textMeasurer.measure("LATERAL G", axisTitleStyle)
-        drawText(latTitleM, topLeft = Offset(cx - latTitleM.size.width / 2f, plotBottom + 3.dp.toPx()))
-        if (peakLatG > 0f) {
-            val m = textMeasurer.measure("PEAK LAT %.2f".format(peakLatG), peakStyle)
-            drawText(m, topLeft = Offset(plotRight - m.size.width, 0f))
-        }
-        if (peakLonG > 0f) {
-            val m = textMeasurer.measure("PEAK LON %.2f".format(peakLonG), peakStyle)
-            drawText(m, topLeft = Offset(plotRight - m.size.width, rowY))
-        }
-
-        // ── Awaiting-data hint — center of plot when disconnected ──
         if (!isConnected) {
-            val hintStyle = TextStyle(
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 10.sp,
-                color = Dim.copy(alpha = textMutedAlpha(0.7f)),
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center
+            val hint = textMeasurer.measure(
+                "— AWAITING DATA —",
+                TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = dim.copy(alpha = textMutedAlpha(0.7f)),
+                    fontWeight = FontWeight.Medium),
             )
-            val hintM = textMeasurer.measure("— AWAITING DATA —", hintStyle)
-            drawText(
-                hintM,
-                topLeft = Offset(cx - hintM.size.width / 2f, cy - hintM.size.height / 2f)
-            )
+            drawText(hint, topLeft = Offset(c.cx - hint.size.width / 2f, c.cy - hint.size.height - 6.dp.toPx()))
             return@Canvas
         }
 
-        // ── Trail dots ────────────────────────────────────────────
-        val trailSize = trail.size
-        if (trailSize > 0) {
-            val minDotR = 2.dp.toPx()
-            val maxDotR = 3.5.dp.toPx()
-            val haloThreshold = trailSize * 0.7f
-            for (i in trail.indices) {
-                val (tLat, tLon) = trail[i]
-                val ageFrac = i.toFloat() / trailSize
+        // ── Direction wedges: lit cells out to the session's reach ──
+        val liveR = hypot(lateralG, longitudinalG)
+        val liveSector = if (!review && liveR >= GReach.REST_G) GReach.sectorOf(lateralG, longitudinalG) else -1
+        for (s in 0 until GReach.SECTORS) {
+            val reached = min(reach.sectors[s], scale)
+            if (reached >= GReach.REST_G) {
+                drawWedgeCells(c, s, reached, scale, accent, lo = 0.08f, hi = if (review) 0.6f else 0.42f)
+                drawWedgeEdge(c, s, px(reached), accent.copy(alpha = if (review) 1f else 0.7f))
+            }
+            if (s == liveSector) drawWedgeCells(c, s, min(liveR, scale), scale, accent, lo = 0.35f, hi = 0.55f)
+        }
 
-                val dotAlpha = (0.15f + ageFrac * 0.65f) * trailEntrance
-                val dotR = minDotR + ageFrac * (maxDotR - minDotR)
-
-                // Age gradient only (accent → ink). The V5 direction tints (orange / blue / green /
-                // red) were decoration in alarm colours, against the design-pass colour rule.
-                val blendedColor = androidx.compose.ui.graphics.lerp(
-                    dotColor.copy(alpha = dotAlpha),
-                    Frost.copy(alpha = dotAlpha),
-                    ageFrac
+        // ── Trail ──────────────────────────────────────────────────
+        if (review) {
+            for ((tLat, tLon) in trail) drawCircle(ink.copy(alpha = 0.3f), 1.2.dp.toPx(), at(tLat, tLon))
+        } else {
+            val recent = trail.takeLast(TRAIL_LIVE)
+            for (i in 1 until recent.size) {
+                val age = i.toFloat() / recent.size
+                drawLine(
+                    ink.copy(alpha = age * age * 0.7f), at(recent[i - 1].first, recent[i - 1].second),
+                    at(recent[i].first, recent[i].second), (1f + age * 2f).dp.toPx(), cap = StrokeCap.Round,
                 )
-
-                val tx = cx + tLat * scaleX
-                val ty = cy - tLon * scaleY
-
-                if (tx < plotLeft || tx > plotRight || ty < plotTop || ty > plotBottom) continue
-
-                if (i >= haloThreshold) {
-                    val haloR = dotR * 2.5f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            listOf(blendedColor.copy(alpha = dotAlpha * 0.3f), Color.Transparent),
-                            center = Offset(tx, ty),
-                            radius = haloR
-                        ),
-                        radius = haloR,
-                        center = Offset(tx, ty)
-                    )
-                }
-
-                drawCircle(blendedColor, radius = dotR, center = Offset(tx, ty))
             }
         }
 
-        // ── Live dot with glow ────────────────────────────────────
-        val dotX = (cx + lateralG * scaleX).coerceIn(plotLeft, plotRight)
-        val dotY = (cy - longitudinalG * scaleY).coerceIn(plotTop, plotBottom)
-
+        // ── Live dot ───────────────────────────────────────────────
+        val dot = at(lateralG, longitudinalG)
+        val glow = (if (review) 10 else 18).dp.toPx()
         drawCircle(
-            brush = Brush.radialGradient(
-                listOf(accent.copy(alpha = 0.25f), Color.Transparent),
-                center = Offset(dotX, dotY),
-                radius = 12.dp.toPx()
-            ),
-            radius = 12.dp.toPx(),
-            center = Offset(dotX, dotY)
+            Brush.radialGradient(listOf(accent.copy(alpha = if (review) 0.3f else 0.55f), Color.Transparent), dot, glow),
+            glow, dot,
         )
-        drawCircle(Frost, radius = 5.dp.toPx(), center = Offset(dotX, dotY))
-        drawCircle(Color.White.copy(alpha = 0.6f), radius = 2.dp.toPx(), center = Offset(dotX, dotY))
+        drawCircle(if (review) accent.copy(alpha = 0.8f) else ink, (if (review) 3 else 6).dp.toPx(), dot)
+
+        // ── Review: the peak along each half-axis and the largest combined reading ──
+        if (review) {
+            val gap = 6.dp.toPx()
+            fun mark(lat: Float, lon: Float, label: String, place: (Offset, Size) -> Offset) {
+                val p = at(lat, lon)
+                drawCircle(ink, 3.dp.toPx(), p)
+                val m = textMeasurer.measure(label, markStyle)
+                drawText(m, topLeft = place(p, Size(m.size.width.toFloat(), m.size.height.toFloat())))
+            }
+            if (reach.peakAccel >= GReach.REST_G) mark(0f, reach.peakAccel, "%.2f".format(reach.peakAccel)) { p, t ->
+                Offset(p.x + gap, p.y - t.height / 2f)
+            }
+            if (reach.peakBrake >= GReach.REST_G) mark(0f, -reach.peakBrake, "%.2f".format(reach.peakBrake)) { p, t ->
+                Offset(p.x + gap, p.y - t.height / 2f)
+            }
+            if (reach.peakLeft >= GReach.REST_G) mark(-reach.peakLeft, 0f, "%.2f".format(reach.peakLeft)) { p, _ ->
+                Offset(p.x + 2.dp.toPx(), p.y + gap)
+            }
+            if (reach.peakRight >= GReach.REST_G) mark(reach.peakRight, 0f, "%.2f".format(reach.peakRight)) { p, t ->
+                Offset(p.x - t.width - 2.dp.toPx(), p.y + gap)
+            }
+            if (reach.peakCombined >= GReach.REST_G) {
+                val p = at(reach.bestLat, reach.bestLon)
+                drawCircle(ink, 6.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
+                val m = textMeasurer.measure("BEST %.2f G".format(reach.peakCombined), markStyle)
+                val x = if (p.x < c.cx) p.x + 10.dp.toPx() else p.x - 10.dp.toPx() - m.size.width
+                drawText(m, topLeft = Offset(x, p.y - m.size.height - 5.dp.toPx()))
+            }
+        }
+
+        if (flash.value > 0f) drawScaleNote(textMeasurer, c, target, accent.copy(alpha = min(1f, flash.value * 1.6f)))
     }
+}
+
+/** How many of the newest trail samples the live view joins into its tail (10 per second). */
+private const val TRAIL_LIVE = 45
+
+/** One wedge's lit cells from the centre out to [reachedG]; a cell is [G_CELL] deep, brighter further out. */
+private fun DrawScope.drawWedgeCells(
+    c: GForceCircle, sector: Int, reachedG: Float, scale: Float, color: Color, lo: Float, hi: Float,
+) {
+    val gapPx = 1.5.dp.toPx()
+    val gapDeg = 0.9f
+    var inner = 0f
+    while (inner < reachedG - 0.005f) {
+        val outer = min(inner + G_CELL, reachedG)
+        val r0 = inner / scale * c.radius
+        val r1 = outer / scale * c.radius
+        val thick = r1 - r0 - gapPx
+        if (thick > 0.5f) {
+            val mid = (r0 + r1) / 2f
+            drawArc(
+                color = color.copy(alpha = lo + (hi - lo) * (mid / c.radius).coerceIn(0f, 1f)),
+                startAngle = gSectorStartAngle(sector) + gapDeg, sweepAngle = G_SECTOR_DEG - 2 * gapDeg, useCenter = false,
+                topLeft = Offset(c.cx - mid, c.cy - mid), size = Size(mid * 2f, mid * 2f), style = Stroke(thick),
+            )
+        }
+        inner += G_CELL
+    }
+}
+
+/** The bright outer edge of a wedge, at the furthest reach. */
+private fun DrawScope.drawWedgeEdge(c: GForceCircle, sector: Int, radius: Float, color: Color) {
+    drawArc(
+        color = color, startAngle = gSectorStartAngle(sector) + 0.9f, sweepAngle = G_SECTOR_DEG - 1.8f, useCenter = false,
+        topLeft = Offset(c.cx - radius, c.cy - radius), size = Size(radius * 2f, radius * 2f), style = Stroke(2.dp.toPx()),
+    )
+}
+
+private fun DrawScope.drawScaleNote(textMeasurer: TextMeasurer, c: GForceCircle, scale: Float, color: Color) {
+    val m = textMeasurer.measure(
+        "SCALE %.2f G".format(scale),
+        TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 9.sp, color = color, fontWeight = FontWeight.Bold),
+    )
+    drawText(m, topLeft = Offset(c.cx - m.size.width / 2f, c.cy - c.radius + 8.dp.toPx()))
 }

@@ -435,6 +435,8 @@ data class SessionMarks(
     val tireStartRF: Double = -1.0,
     val tireStartLR: Double = -1.0,
     val tireStartRR: Double = -1.0,
+    /** How far the G-force chart has been pushed in each direction (PERF). */
+    val gReach: GReach = GReach(),
 ) {
     /** These marks after [vs]'s readings; this same instance when none moves. */
     fun updatedFrom(vs: VehicleState): SessionMarks {
@@ -454,6 +456,7 @@ data class SessionMarks(
             tireStartRF = start(tireStartRF, vs.tirePressRF),
             tireStartLR = start(tireStartLR, vs.tirePressLR),
             tireStartRR = start(tireStartRR, vs.tirePressRR),
+            gReach = gReach.updatedFrom(vs.lateralG, vs.longitudinalG, vs.yawRate, vs.steeringAngle),
         )
         return if (next == this) this else next
     }
