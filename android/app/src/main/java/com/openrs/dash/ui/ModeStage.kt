@@ -52,9 +52,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -73,6 +77,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.can.DriveCommandResult
@@ -135,6 +140,7 @@ private fun animationsOff(ctx: Context): Boolean = try {
  *
  * Commands: one tap sends one request (#252). A landing elsewhere asks the driver here ("Car is in X. You asked for
  * Y.") and only the driver's tap sends again. Closing the stage during a wait ends it with no question and no verdict.
+ * A swipe up with nothing left to scroll calls [onClose] ([StageSwipeUp]), as Back and the header control do.
  * ESC is always read from the car (0x1C0): nothing here assumes what a mode does to ESC.
  */
 @Composable
@@ -144,6 +150,7 @@ internal fun ModeStage(
     firmwareApi: FirmwareCommandSender?,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
+    onClose: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -278,8 +285,23 @@ internal fun ModeStage(
         accent = legibleAccent(accent, false),
     )
 
+    // Swipe up to close: the upward drag the stage's scrolling leaves over, from a gesture that scrolled nothing
+    val close = rememberUpdatedState(onClose)
+    val swipeUpPx = with(LocalDensity.current) { ModeStageRules.SWIPE_UP_CLOSE_DP.dp.toPx() }
+    val swipeUp = remember(swipeUpPx) {
+        val rule = StageSwipeUp(swipeUpPx)
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && rule.drag(consumed.y, available.y)) close.value()
+                return Offset.Zero
+            }
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity { rule.end(); return Velocity.Zero }
+        }
+    }
+
     // Taps that land on no control stop here: the page under the stage never sees them
-    Box(modifier.fillMaxSize().background(Bg).pointerInput(Unit) { detectTapGestures { } }.testTag("modeStage")) {
+    Box(modifier.fillMaxSize().background(Bg).pointerInput(Unit) { detectTapGestures { } }.nestedScroll(swipeUp)
+        .testTag("modeStage")) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val viewport = maxHeight
             val bottomPad = navBarClearance() + 10.dp
