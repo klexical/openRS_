@@ -9,8 +9,10 @@
 # line naming a key and redact key-shaped values. A fake adb answers from generated dumps (system bar nodes included, as
 # `uiautomator dump` gives every window) and records the order of calls; each of the four log checks fails alone, a
 # failed log or UI read prints none of what it read, and the end's resumed-activity check and a What's New that stays
-# are caught. Also checks demo-smoke-ui.py on its own, and the workflow's shape (label-only start, read-only token, no
-# secret, no upload, no credentials kept, its steps in order).
+# are caught. The frame timing (#520) resets and reads gfxinfo on DRIVE and on TRIP's 3,600-point recording and never
+# fails the run; SMOKE_SHOTS_DIR takes one PNG per tab, scenario and preview and refuses a non-PNG. Also checks
+# demo-smoke-ui.py on its own, and the workflow's shape (label-only start, read-only token, no secret, only the
+# screenshots uploaded for 7 days, no credentials kept, its steps in order).
 # Run from anywhere: bash android/scripts/test-demo-smoke.sh
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -121,6 +123,18 @@ case "$*" in
                               echo "UIA:UI hierchary dumped to: /data/local/tmp/demo-smoke.xml"
                               # FAKE_CTRL_CHAR=1: a node's text carries a control character, as a Compose text can
                               if [ -n "${FAKE_CTRL_CHAR-}" ]; then dump | sed "s/text=\"12:00\"/text=\"12$(printf '\001')00\"/"; else dump; fi ;;
+  "shell dumpsys gfxinfo com.openrs.dash.debug reset") echo "reset" >> "$S/gfx" ;;
+  "shell dumpsys gfxinfo com.openrs.dash.debug")
+                              echo "read" >> "$S/gfx"
+                              if [ -n "${FAKE_GFX_OLD-}" ]; then echo "Graphics info for pid 4242 [com.openrs.dash.debug]"; exit 0; fi
+                              printf 'Applications Graphics Acceleration Info:\r\nUptime: 1 Realtime: 1\r\n\r\n** Graphics info for pid 4242 [com.openrs.dash.debug] **\r\n\r\n'
+                              printf 'Stats since: 1ns\r\nTotal frames rendered: 200\r\nJanky frames: 60 (30.00%%)\r\n'
+                              printf '50th percentile: %sms\r\n90th percentile: 40ms\r\n95th percentile: 48ms\r\n99th percentile: 81ms\r\n' "${FAKE_P50:-14}"
+                              printf 'HISTOGRAM: 5ms=10 14ms=100 32ms=40 34ms=20 40ms=20 81ms=10\r\n'
+                              printf 'HISTOGRAM: 1ms=999 50ms=999\r\n' ;;
+  "exec-out screencap -p")    n=$(count shot)
+                              if [ "${FAKE_BAD_SHOT-}" = "$n" ]; then printf 'not a png'
+                              else printf '\211PNG\r\n\032\nfake image %s' "$n"; fi ;;
   "shell input tap "*)        set -- $*; x=$4; y=$5; echo "$x $y" >> "$S/taps"
                               if [ "$y" -ge 2252 ] && [ "$y" -le 2348 ]; then
                                 t=${TABS[$((x / 216))]}; [ "${FAKE_NO_SELECT-}" = "$t" ] || echo "$t" > "$S/tab"
@@ -141,7 +155,7 @@ run_case() {
   local args=(); [ "$arg" = - ] || args=("$arg")
   env -i PATH="$WORK/bin:$PATH" HOME="$HOME" FAKE_DIR="$WORK" TMPDIR="$WORK/tmp" FAKE_APK="$APK" GITHUB_STEP_SUMMARY="$WORK/summary" \
     FAKE_MAPS_VALUE="$MAPS_VALUE" FAKE_HEX_VALUE="$HEX_VALUE" \
-    SMOKE_SETTLE_S=0 SMOKE_STEP_S=0 SMOKE_FRAME_S=0 SMOKE_RETRY_S=0 SMOKE_ADB_LIMIT_S=5 "$@" bash "$SCRIPT" "${args[@]}" > "$WORK/out" 2>&1
+    SMOKE_SETTLE_S=0 SMOKE_STEP_S=0 SMOKE_FRAME_S=0 SMOKE_FRAMES_S=0 SMOKE_RETRY_S=0 SMOKE_ADB_LIMIT_S=5 "$@" bash "$SCRIPT" "${args[@]}" > "$WORK/out" 2>&1
   GOT=$?
   ran=$((ran + 1)); CASE="$name"
   if [ "$GOT" -ne "$want" ]; then
@@ -172,17 +186,57 @@ if run_case "a clean run passes: every tab, scenario and trip preview, one proce
   [ -n "$c" ] && [ -n "$s" ] && [ -n "$i" ] && [ "$i" -lt "$c" ] && [ "$c" -lt "$s" ] || why+="install ($i), log clear ($c), cold start ($s) out of order; "
   grep -q -F -- "--es demo driving" "$WORK/calls" || why+="the cold start does not enter demo; "
   [ ! -f "$WORK/state/started-before-clear" ] || why+="started before the log clear; "
-  want="at:2.5 idle driving warning loss cooldown launch history selected recording paused summary compare replay export off at:2.5"
+  want="at:2.5 idle driving warning loss cooldown launch history selected recording paused summary compare replay export off driving recording:3600 off at:2.5"
   [ "$(tr '\n' ' ' < "$WORK/state/extras" | sed 's/ $//')" = "$want" ] || why+="extras sent: $(tr '\n' ' ' < "$WORK/state/extras"); "
-  # the five tab centres, then DRIVE and TRIP again from the same dump
-  [ "$(tr '\n' ' ' < "$WORK/state/taps" | sed 's/ $//')" = "108 2300 324 2300 540 2300 756 2300 972 2300 108 2300 756 2300" ] \
+  # the five tab centres, then DRIVE and TRIP again from the same dump, then DRIVE and TRIP for the frame timing
+  [ "$(tr '\n' ' ' < "$WORK/state/taps" | sed 's/ $//')" = "108 2300 324 2300 540 2300 756 2300 972 2300 108 2300 756 2300 108 2300 756 2300" ] \
     || why+="taps: $(tr '\n' ' ' < "$WORK/state/taps"); "
   # every UI read is taken while demo is paused: no dump between a live scenario or trip preview and the next at:2.5
   live=$(awk '/--es demo at:/ { live = 0; next } /--es (demo|trippreview) / { live = 1; next } live && /uiautomator dump/ { n++ } END { print n + 0 }' "$WORK/calls")
   [ "$live" = 0 ] || why+="$live UI reads while demo runs live; "
   grep -q "Emulator smoke passed: 5 tabs, 6 demo scenarios, 8 trip previews" "$WORK/summary" || why+="no summary line; "
   [ -z "$(ls -A "$WORK/tmp")" ] || why+="the temporary folder is left behind; "
+  # frame timing (#520): reset, then read, once on DRIVE and once on TRIP; the app's histogram only (34 + 40 + 81 ms)
+  [ "$(tr '\n' ' ' < "$WORK/state/gfx" | sed 's/ $//')" = "reset read reset read" ] || why+="gfxinfo calls: $(tr '\n' ' ' < "$WORK/state/gfx"); "
+  has "Frames on DRIVE (demo driving): 200 in 0 s; janky 60; over 32 ms 50 (25%); 50th 14 ms, 90th 40 ms, 99th 81 ms" || why+="no DRIVE frames line; "
+  has "Frames on TRIP (a 3600-point recording): 200 in 0 s" || why+="no TRIP frames line; "
+  grep -q -F "| on TRIP (a 3600-point recording) | 200 | 60 | 50 (25%) | 14 / 40 / 81 ms |" "$WORK/summary" || why+="no TRIP summary row; "
+  has "::notice::Frame timing: comparable: DRIVE's median frame is 14 ms" || why+="no comparable verdict; "
+  r=$(first_of "gfxinfo com.openrs.dash.debug reset"); t=$(grep -n -F -- "recording:3600" "$WORK/calls" | head -n 1 | cut -d: -f1)
+  [ -n "$t" ] && [ "$(grep -n -F "gfxinfo com.openrs.dash.debug reset" "$WORK/calls" | sed -n 2p | cut -d: -f1)" -gt "$t" ] || why+="TRIP's frames are not reset after the 3600-point recording is sent; "
+  [ ! -f "$WORK/state/shot" ] || why+="screenshots taken without SMOKE_SHOTS_DIR; "
+  ! has "Screenshots:" || why+="a screenshot line without SMOKE_SHOTS_DIR; "
   ! has "<node" || why+="the output carries dump text; "
+  [ -z "$why" ] && pass || bad "$why"
+fi
+
+# ── Screenshots (owner decision 2026-11-30: demo only, a 7-day run artifact) ──
+mkdir -p "$WORK/shots"
+if run_case "with SMOKE_SHOTS_DIR: one PNG per tab, scenario, trip preview and the frame check's TRIP" 0 "$APK" SMOKE_SHOTS_DIR="$WORK/shots"; then
+  why=""; n=$(find "$WORK/shots" -name '*.png' | wc -l | tr -d ' ')
+  [ "$n" = 20 ] || why+="$n PNG files, expected 20 (5 tabs, 6 scenarios, 8 previews, 1 frame check); "
+  for f in 01-tab-DRIVE.png 05-tab-GARAGE.png 06-demo-idle.png 12-trip-history.png 19-trip-export.png 20-trip-recording-3600.png; do
+    [ -f "$WORK/shots/$f" ] || why+="no $f; "
+  done
+  has "Screenshots: 20 PNG files for the run's artifact" || why+="no screenshot count; "
+  ! has "fake image" || why+="the output carries screenshot bytes; "
+  [ -z "$why" ] && pass || bad "$why"
+fi
+rm -rf "$WORK/shots"; mkdir -p "$WORK/shots"
+run_case "a screenshot that is not a PNG fails, naming it" 1 "$APK" SMOKE_SHOTS_DIR="$WORK/shots" FAKE_BAD_SHOT=3 \
+  && expect "::error::the screenshot tab-THERMAL is not a PNG"
+mkdir -p "$WORK/full"; : > "$WORK/full/old.png"
+run_case "SMOKE_SHOTS_DIR must be an empty folder" 1 "$APK" SMOKE_SHOTS_DIR="$WORK/full" \
+  && expect "is not an empty folder"
+run_case "frame timing never fails the smoke: an unreadable gfxinfo is a warning" 0 "$APK" FAKE_GFX_OLD=1 \
+  && expect "::warning::frame timing on DRIVE (demo driving): no 'Total frames rendered'" "Emulator smoke OK" \
+     "::notice::Frame timing: no verdict: DRIVE's frame figures could not be read"
+# PR #683's first run: every frame on both tabs took 400 ms and more on GitHub's runner
+if run_case "a runner too slow to draw DRIVE in 32 ms gives no #520 verdict, and passes" 0 "$APK" FAKE_P50=420; then
+  why=""
+  has "::notice::Frame timing: no verdict on #520: this emulator is too slow to judge (DRIVE's own median frame is 420 ms, over 32 ms)" || why+="no too-slow verdict; "
+  grep -q -F "**Frame timing:** no verdict on #520: this emulator is too slow to judge" "$WORK/summary" || why+="no too-slow line in the summary; "
+  ! has "comparable" || why+="says comparable; "
   [ -z "$why" ] && pass || bad "$why"
 fi
 
@@ -405,7 +459,8 @@ tabflags=TRIP:1----:s:1
 tabtree=TRIP:1----/-/0/1/same'
 
 # ── The workflow's own claims (.github/workflows/emulator-smoke.yml): only the label starts it, read-only token, no
-#    secret, nothing uploaded, no credentials left in the checkout, the nightly's emulator start, then this smoke ──
+#    secret, only the screenshots uploaded (7 days), no credentials left in the checkout, the nightly's emulator start,
+#    then this smoke ──
 WF="$DIR/../../.github/workflows/emulator-smoke.yml"
 ran=$((ran + 1))
 if ! command -v ruby >/dev/null 2>&1; then echo "FAIL the workflow's shape — ruby not found"; failures=$((failures + 1))
@@ -425,7 +480,19 @@ else
     w << "names a secret" if text.include?("secrets.")
     w << "declares an environment" if j.key?("environment")
     st = j["steps"] || []
-    w << "uploads an artifact" if st.any? { |x| x["uses"].to_s.start_with?("actions/upload-artifact") }
+    # The one upload: demo screenshots only, 7 days (owner decision 2026-11-30), from the folder the smoke writes them to
+    ups = st.select { |x| x["uses"].to_s.start_with?("actions/upload-artifact") }
+    shots = "${{ runner.temp }}/emulator-screens"
+    smoke = st.find { |x| x["run"].to_s.include?("demo-smoke.sh android/") } || {}
+    w << "the smoke step env #{smoke["env"].inspect}" unless smoke["env"] == { "SMOKE_SHOTS_DIR" => shots }
+    if ups.size != 1 then w << "#{ups.size} upload steps"
+    else
+      u = ups[0]; uw = u["with"] || {}
+      w << "upload #{uw.inspect}" unless uw == { "name" => "emulator-screens", "path" => "#{shots}/*.png",
+                                               "retention-days" => 7, "if-no-files-found" => "ignore" }
+      w << "upload condition #{u["if"].inspect}" unless u["if"] == "${{ !cancelled() }}"
+      w << "the upload is not the last step" unless st.last.equal?(u)
+    end
     co = st.find { |x| x["uses"].to_s.start_with?("actions/checkout@") }
     w << "checkout keeps credentials" unless co && co.dig("with", "persist-credentials") == false
     runs = st.map { |x| x["run"].to_s.strip }
@@ -434,9 +501,9 @@ else
              "bash android/scripts/demo-smoke.sh android/app/build/outputs/apk/debug"]
     idx = order.map { |c| runs.index { |r| r.lines.map(&:strip).include?(c) } }
     w << "steps out of order or missing: #{order.zip(idx).inspect}" unless idx.none?(&:nil?) && idx == idx.sort
-    w << "the smoke is not the last step" unless runs.last == order.last
+    w << "the smoke is not the last run step" unless runs.reject(&:empty?).last == order.last
     puts w.join("; ")' "$WF" 2>&1)
-  if [ -z "$why" ]; then echo "PASS the workflow's shape: label-only start, read-only, no secret, no upload, its steps in order"
+  if [ -z "$why" ]; then echo "PASS the workflow's shape: label-only start, read-only, no secret, only the screenshots uploaded, its steps in order"
   else echo "FAIL the workflow's shape — $why"; failures=$((failures + 1)); fi
 fi
 

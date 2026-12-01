@@ -30,7 +30,9 @@ import kotlin.math.sin
  * `summary:N` opens sample drive N's summary (1 Custom · 2 STREET → RACE · 3 TRACK · 4 legacy record · 5 none ·
  * 6 early record: missing START, END read at stop above the saved peak · 7 a 60 s gap at 1 Hz · 8 a 40 min drive at 1 Hz
  * with a 90 s gap — #285's chart time axis and line breaks). `replay:N` opens sample drive N in REPLAY (plain `replay` =
- * drive 1). Send `off` between two values: the page reacts to a change of mode only.
+ * drive 1). `recording:N` (N in 2..7200) records N recent points at 1 Hz — `recording:3600` is #520's hour-long drive, the
+ * TRIP frame check of the emulator smoke (scripts/demo-smoke.sh). Send `off` between two values: the page reacts to a
+ * change of mode only.
  */
 object TripPreview {
     val AVAILABLE: Boolean = BuildConfig.DEBUG
@@ -54,10 +56,19 @@ object TripPreview {
     @Volatile var longRecording = false
         private set
 
+    /** `recording:N` — the recording's recent points (1 Hz when set, #520); null = the usual 160 points 5 s apart. */
+    @Volatile var recordingPoints: Int? = null
+        private set
+
     /** Parses the intent extra; returns false for an unknown value. */
     fun apply(arg: String): Boolean {
         longRecording = arg == "recording:long"
+        recordingPoints = null
         if (longRecording) { set(Mode.RECORDING); return true }
+        if (arg.startsWith("recording:")) {
+            recordingPoints = arg.substringAfter(':').toIntOrNull()?.takeIf { it in 2..MAX_RECORDING_POINTS } ?: return false
+            set(Mode.RECORDING); return true
+        }
         if (arg.startsWith("summary:")) {
             val n = arg.substringAfter(':').toLongOrNull()?.takeIf { it in 1..SAMPLE_DRIVES } ?: return false
             summaryDriveId = -n; set(Mode.SUMMARY); return true
@@ -78,6 +89,9 @@ object TripPreview {
     // ── Sample data ─────────────────────────────────────────────────────────
 
     private const val DAY_MS = 86_400_000L
+
+    /** Two hours at 1 Hz: the recorder's recent points never hold more than an hour (#520), so twice that is plenty. */
+    const val MAX_RECORDING_POINTS = 7200
     private const val SAMPLE_DRIVES = 8L
     private const val HOME_LAT = 37.4220
     private const val HOME_LNG = -122.0841
@@ -187,12 +201,12 @@ object TripPreview {
 
     /** A loop around the emulator's default location; speed / rpm / boost follow the lap. */
     fun points(driveId: Long, count: Int = 240, startTime: Long = System.currentTimeMillis() - 30 * 60_000L,
-               startFuelPct: Double = 72.0, fuelUsedPct: Double = 6.0): List<DrivePointEntity> {
+               startFuelPct: Double = 72.0, fuelUsedPct: Double = 6.0, oneHz: Boolean = false): List<DrivePointEntity> {
         if (driveId == -5L) return emptyList()                       // the "no GPS" sample
         val scale = 1.0 + (-driveId % 3) * 0.25
         val gap = GAPS[driveId]
         val n = gap?.first ?: count
-        val stepMs = if (gap != null) 1_000L else 5_000L
+        val stepMs = if (gap != null || oneHz) 1_000L else 5_000L
         return List(n) { i ->
             val t = i.toDouble() / n
             val a = 2 * PI * t
@@ -230,8 +244,9 @@ object TripPreview {
 
     /** Recording in progress (or paused) — 18 minutes in, partway round the loop. */
     fun driveState(paused: Boolean, now: Long = System.currentTimeMillis()): DriveState {
-        val start = now - (if (longRecording) 134 else 18) * 60_000L
-        val pts = points(-100, count = 160, startTime = start, startFuelPct = 66.0, fuelUsedPct = 4.0)
+        val many = recordingPoints
+        val start = now - (if (longRecording) 134 * 60_000L else maxOf(18 * 60_000L, (many ?: 0) * 1_000L))
+        val pts = points(-100, count = many ?: 160, startTime = start, startFuelPct = 66.0, fuelUsedPct = 4.0, oneHz = many != null)
         val last = pts.last()
         return DriveState(
             phase = DrivePhase.of(true, paused), driveId = -100,
