@@ -49,8 +49,8 @@ fun SteeringArc(
         val arcTopLeft = Offset(pad, pad)
 
         // Track arc: 180 degrees from left to right (startAngle=180, sweep=180)
-        if (!isConnected) return@Canvas
         val trackAlpha = steeringArcTrackAlpha(isConnected)
+        if (trackAlpha <= 0f) return@Canvas   // offline: nothing drawn, space kept
         drawArc(
             color = Dim.copy(alpha = trackAlpha),
             startAngle = 180f,
@@ -60,8 +60,6 @@ fun SteeringArc(
             size = arcSize,
             style = Stroke(width = trackStroke, cap = StrokeCap.Round)
         )
-
-        if (!isConnected) return@Canvas
 
         // Indicator position: map angle to 0-180 arc sweep
         // -maxAngle → 0° (left), 0 → 90° (center/top), +maxAngle → 180° (right)
