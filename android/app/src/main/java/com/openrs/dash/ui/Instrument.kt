@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,8 +31,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -38,11 +44,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.ui.anim.Sparkline
+import kotlin.math.roundToInt
 import com.openrs.dash.ui.anim.cardGlow
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -205,15 +213,7 @@ fun Modifier.instrumentSurface(level: Level = Level.NORMAL, radius: Dp = Tokens.
             .instrumentSurface(level, Tokens.HeroRadius)
             .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // 12 dp: inside the caption's line height, so the value box doesn't move
-                if (icon != null) { TelemetryIcon(icon, iconTone, 14.dp); Spacer(Modifier.width(4.dp)) }
-                InstrumentLabel(if (hold) "PEAK" else label, color = if (hold) accent else Dim)
-            }
-            InstrumentMeta(unit)
-        }
+        HeroCaption(if (hold) "PEAK" else label, if (hold) accent else Dim, unit, icon, iconTone)
         Box(Modifier.fillMaxWidth().height(valueBox), contentAlignment = Alignment.BottomCenter) {
             DriveNum(if (hold && peakHoldValue != null) peakHoldValue else value,
                 valueSize, valueColor, Modifier.fillMaxWidth())
@@ -223,7 +223,95 @@ fun Modifier.instrumentSurface(level: Level = Level.NORMAL, radius: Dp = Tokens.
             Sparkline(spark, sparkColor, Modifier.fillMaxWidth().height(18.dp), strokeWidth = 1.5.dp, fillAlpha = 0.12f)
         } else Spacer(Modifier.height(18.dp))
         Spacer(Modifier.height(6.dp))
-        InstrumentMeta(peak ?: "", Modifier.fillMaxWidth())
+        FitLabel(peak ?: "", 10.sp, letterSpacing = 0.2.sp, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** Least space between a hero's caption and its unit (#508: "ENGINERPM" at 360 dp, font 1.3). */
+internal val HERO_CAPTION_GAP = 4.dp
+
+/**
+ * How far a one-line label must shrink to fit: 1 when [needPx] fits in [roomPx], else just under the ratio (3 % spare
+ * for rounding, as [DriveNum]). Never above 1: the user's font size is the ceiling, never a target to grow to (#293).
+ */
+internal fun shrinkToFit(needPx: Float, roomPx: Float): Float =
+    if (roomPx.isInfinite() || needPx <= roomPx || needPx <= 0f) 1f else (roomPx / needPx * 0.97f).coerceIn(0f, 1f)
+
+/**
+ * A hero's caption row: caption (and its symbol) left, unit right, on one line with at least [HERO_CAPTION_GAP] between
+ * them. Where both don't fit at the user's font size (360 dp at font 1.3, any phone at 2.0), caption and unit are drawn
+ * smaller together, just enough, never wrapped or cut (#293, #508). The row keeps their full line height, so the three
+ * heroes' value boxes stay level. A plain layout, not BoxWithConstraints: the hero row sizes by intrinsics.
+ */
+@Composable private fun HeroCaption(caption: String, captionColor: Color, unit: String, icon: RsIcon?, iconTone: IconTone) =
+    Layout(
+        content = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 12 dp: inside the caption's line height, so the value box doesn't move
+                if (icon != null) { TelemetryIcon(icon, iconTone, 14.dp); Spacer(Modifier.width(4.dp)) }
+                InstrumentLabel(caption, color = captionColor)
+            }
+            InstrumentMeta(unit)
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val loose = Constraints(maxHeight = constraints.maxHeight)
+        val cap = measurables[0].measure(loose)
+        val unitP = measurables[1].measure(loose)
+        val gap = HERO_CAPTION_GAP.roundToPx()
+        val room = constraints.maxWidth
+        val scale = if (room == Constraints.Infinity) 1f
+            else shrinkToFit((cap.width + unitP.width).toFloat(), (room - gap).toFloat())
+        val width = if (room == Constraints.Infinity) cap.width + gap + unitP.width else room
+        val height = maxOf(cap.height, unitP.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            fun Placeable.at(x: Int) {
+                val y = (height - this.height) / 2
+                if (scale == 1f) place(x, y)
+                else placeWithLayer(x, y) { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0.5f) }
+            }
+            cap.at(0)
+            unitP.at(width - (unitP.width * scale).roundToInt())
+        }
+    }
+
+/**
+ * A one-line label (JetBrains Mono, as [MonoLabel]) that never wraps or cuts: at the user's font size where it fits,
+ * else drawn smaller, just enough to fit the width it is given (#293: "THROTTLE", "PEAK 4339" and the tab names at
+ * font 2.0). With [fitHeight] it also fits the height it is given, on the font's own line height rather than the
+ * theme's body line height (the tab bar's fixed 48 dp).
+ */
+@Composable fun FitLabel(
+    text: String,
+    fontSize: TextUnit,
+    color: Color = Dim,
+    fontWeight: FontWeight = FontWeight.Normal,
+    letterSpacing: TextUnit = 0.2.sp,
+    modifier: Modifier = Modifier,
+    fitHeight: Boolean = false,
+) = Text(
+    text, color = textColor(color), fontSize = fontSize, fontFamily = JetBrainsMonoFamily, fontWeight = fontWeight,
+    letterSpacing = letterSpacing, maxLines = 1, softWrap = false,
+    style = if (fitHeight) LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified) else LocalTextStyle.current,
+    modifier = modifier.shrinkToFit(fitHeight),
+)
+
+/**
+ * Measures the element at its own size and, where that is wider (or, with [fitHeight], taller) than the room, draws it
+ * scaled down just enough ([shrinkToFit]) from its start edge. Reports the drawn size, so its bounds are what shows.
+ */
+internal fun Modifier.shrinkToFit(fitHeight: Boolean = false): Modifier = layout { measurable, constraints ->
+    val p = measurable.measure(Constraints(maxHeight = if (fitHeight) Constraints.Infinity else constraints.maxHeight))
+    val sw = if (constraints.hasBoundedWidth) shrinkToFit(p.width.toFloat(), constraints.maxWidth.toFloat()) else 1f
+    val sh = if (fitHeight && constraints.hasBoundedHeight) shrinkToFit(p.height.toFloat(), constraints.maxHeight.toFloat()) else 1f
+    val scale = minOf(sw, sh)
+    val w = (p.width * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
+    val h = (if (fitHeight) (p.height * scale).roundToInt() else p.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+    layout(w, h) {
+        if (scale == 1f) p.place(0, (h - p.height) / 2)
+        else p.placeWithLayer(0, ((h - p.height * scale) / 2).roundToInt()) {
+            scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0f)
+        }
     }
 }
 

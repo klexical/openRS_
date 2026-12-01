@@ -60,6 +60,9 @@ import androidx.compose.ui.draw.alpha
 // BOTTOM NAV BAR — 5 tabs with vector icons, frosted glass background
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Height left for a tab name: the bar less its 4 dp top padding, the 24 dp icon and the 1 dp spacer. */
+private val NAV_LABEL_ROOM = Tokens.NavBarHeight - 4.dp - 24.dp - 1.dp
+
 /**
  * One "Precision" icon family for all five tabs (openRS_icons_round03): three alpha layers cut from the
  * supplied artwork — [whole] glyph, its white [base] strokes and its blue [accent] details — on one 104 px canvas
@@ -230,8 +233,11 @@ fun BottomNavBar(
                             }
                         }
                         Spacer(Modifier.height(1.dp))
-                        // 9 sp (was 7): the tab names must read at arm's length on a mounted phone.
-                        MonoLabel(item.label, 9.sp, tint, if (isActive) FontWeight.Bold else FontWeight.Normal, letterSpacing = 0.2.sp)
+                        // 9 sp (was 7): the tab names must read at arm's length on a mounted phone. The name has the bar's
+                        // height left under the icon and its tab's width: at large font sizes it shrinks to fit them
+                        // rather than running under the bar's edge or past its tab (#293)
+                        FitLabel(item.label, 9.sp, tint, if (isActive) FontWeight.Bold else FontWeight.Normal,
+                            letterSpacing = 0.2.sp, modifier = Modifier.height(NAV_LABEL_ROOM), fitHeight = true)
                     }
                 }
             }
