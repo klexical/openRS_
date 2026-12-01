@@ -91,6 +91,8 @@ paths:
     asked for Sport.") and only the driver's tap sends again. The question comes only at the window's end (Track via
     Sport must not raise it); closing the Mode stage (or changing tab) during the wait ends it with no question and no
     verdict.
+  - A request with no answer in time (`FirmwareFailure.NO_REPLY`) is watched like an accepted one and never sent
+    again (#694): the write went out and the adapter may carry it out. Every other failure ends at once.
   - A confirmation states the car's mode after the request, not that the app caused it: a manual selection looks
     identical, and the mode button's 0x305 bit (byte 4, mask 0x04, seen set for one press only, parked, #304) does not
     show who caused a change, so `driveModeButtonPressed` proves nothing
