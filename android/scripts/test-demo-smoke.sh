@@ -351,6 +351,17 @@ run_case "a native fatal signal of the app in the log fails" 1 "$APK" FAKE_FATAL
   && expect "::error::on DRIVE: Verifier rejected 0, FATAL EXCEPTION 0, ANR in com.openrs.dash.debug 0, Fatal signal (com.openrs.dash.debug) 1"
 run_case "another app's fatal signal does not count" 0 "$APK" FAKE_FATAL_AT=2 \
     "FAKE_BAD_LINE=F libc: Fatal signal 6 (SIGABRT), code -1 in tid 900 (binder), pid 900 (com.android.phone)" && pass
+run_case "another app's fatal exception does not count (Play services)" 0 "$APK" FAKE_FATAL_AT=2 \
+    "FAKE_BAD_LINE=$(printf '%s\n' '12-01 17:40:01.000  1335  1400 E AndroidRuntime: FATAL EXCEPTION: lowpool[3]' \
+      '12-01 17:40:01.000  1335  1400 E AndroidRuntime: Process: com.google.android.gms, PID: 1335')" \
+  && expect "Emulator smoke OK"
+run_case "a fatal exception in one of the app's own processes counts" 1 "$APK" FAKE_FATAL_AT=2 \
+    "FAKE_BAD_LINE=$(printf '%s\n' '12-01 17:40:01.000  4300  4300 E AndroidRuntime: FATAL EXCEPTION: main' \
+      '12-01 17:40:01.000  4300  4300 E AndroidRuntime: Process: com.openrs.dash.debug:hud, PID: 4300')" \
+  && expect "::error::on DRIVE: Verifier rejected 0, FATAL EXCEPTION 1, ANR in com.openrs.dash.debug 0"
+run_case "a fatal exception with no process line counts" 1 "$APK" FAKE_FATAL_AT=2 \
+    "FAKE_BAD_LINE=E AndroidRuntime: FATAL EXCEPTION: main" \
+  && expect "::error::on DRIVE: Verifier rejected 0, FATAL EXCEPTION 1, ANR in com.openrs.dash.debug 0"
 # A failed call that printed raw output: the device log and the UI dump are never printed
 if run_case "a failed log read prints none of the log" 1 "$APK" FAKE_FAIL=logcat-d; then
   has "::error::reading the log after the cold start: adb logcat -d failed (exit 1" && ! has "RAW-LOG-TEXT" && pass || bad "the log's text was printed, or no error"

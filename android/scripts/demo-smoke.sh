@@ -150,12 +150,27 @@ alive() {
   [ -n "$OUT" ] || fail "$PKG is gone $1 (process $PID1 at the start)"
   [ "$OUT" = "$PID1" ] || fail "$PKG restarted $1: process $PID1 at the start, $OUT now"
 }
-# log_check <where>: the log since the cold start has no verifier rejection, fatal exception, ANR or native fatal signal
+# app_fatals: the Java crashes of the app in the log on stdin. A FATAL EXCEPTION counts unless the AndroidRuntime
+# "Process:" line within the next 3 lines names another package: Google Play services crashed on the runner's image with
+# the app running (two in one run). The app's own processes ($PKG or $PKG:<name>) and a crash with no process line count.
+app_fatals() {
+  awk -v pkg="$PKG" '
+    function settle(own) { if (pending) { n += own; pending = 0 } }
+    /FATAL EXCEPTION/ { settle(1); pending = 1; left = 3; next }
+    pending && /AndroidRuntime: Process: / {
+      name = $0; sub(/.*AndroidRuntime: Process: /, "", name); sub(/,.*/, "", name)
+      settle(name == pkg || index(name, pkg ":") == 1); next
+    }
+    pending { if (--left == 0) settle(1) }
+    END { settle(1); print n + 0 }'
+}
+# log_check <where>: the log since the cold start has no verifier rejection, fatal exception of the app, ANR or native
+# fatal signal
 log_check() {
   local v f a s
   call --private "reading the log $1" logcat -d
   v=$(grep -c 'Verifier rejected' <<<"$OUT" || true)
-  f=$(grep -c 'FATAL EXCEPTION' <<<"$OUT" || true)
+  f=$(app_fatals <<<"$OUT")
   a=$(grep -c "ANR in $PKG" <<<"$OUT" || true)
   s=$(grep 'Fatal signal' <<<"$OUT" | grep -c "$PKG" || true)
   [ "$v$f$a$s" = 0000 ] || fail "$1: Verifier rejected $v, FATAL EXCEPTION $f, ANR in $PKG $a, Fatal signal ($PKG) $s"
