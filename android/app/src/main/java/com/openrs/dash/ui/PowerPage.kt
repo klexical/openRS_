@@ -152,7 +152,8 @@ import kotlin.math.roundToInt
                 Column(Modifier.weight(1f)) {
                     InstrumentLabel(label)
                     Row(verticalAlignment = Alignment.Bottom) {
-                        DataNum(value, 24.sp, if (hasAfr) Frost else Dim)
+                        // Value and unit on one line, drawn smaller where the column is too narrow (font 2.0 cut "λ")
+                        DataNum(value, 24.sp, if (hasAfr) Frost else Dim, Modifier.weight(1f, fill = false).shrinkToFit())
                         if (hasAfr) { Spacer(Modifier.width(3.dp)); InstrumentMeta(unit, Modifier.padding(bottom = 3.dp)) }
                     }
                 }

@@ -231,3 +231,39 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// ── Robolectric's Android jars, fetched by Gradle ───────────
+// Robolectric downloads the Android framework jar of each SDK a test runs on (android-all-instrumented) from inside the
+// test JVM, with no retry; on CI that download failed under load and turned whole classes red (MavenArtifactFetcher). Gradle
+// resolves them here instead (its own retries and cache, which CI keeps), copies them to one folder, and the tests run
+// Robolectric offline from it. One line per SDK a test runs on: robolectric.properties (35) and every @Config(sdk = …);
+// a test on an SDK missing here fails with Robolectric's "Unable to locate dependency". Versions: Robolectric 4.14.1's
+// DefaultSdkProvider, so they change with the Robolectric version above.
+// One configuration per jar: in a single one Gradle would resolve the three versions of one module to the newest.
+val robolectricAndroidAll = mapOf(
+    32 to "12.1-robolectric-8229987-i7",
+    33 to "13-robolectric-9030017-i7",
+    35 to "15-robolectric-12650502-i7",
+).map { (sdk, version) ->
+    configurations.create("robolectricAndroidAll$sdk") { isTransitive = false }.also {
+        dependencies.add(it.name, "org.robolectric:android-all-instrumented:$version")
+    }
+}
+val robolectricJars = tasks.register<Sync>("robolectricJars") {
+    from(robolectricAndroidAll)
+    into(layout.buildDirectory.dir("robolectric-jars"))
+}
+
+/** Points Robolectric at the synced folder; the jars are an input by content, so the path never breaks the build cache. */
+class RobolectricOffline(
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) val jars: Provider<Directory>,
+) : CommandLineArgumentProvider {
+    override fun asArguments() = listOf(
+        "-Drobolectric.offline=true",
+        "-Drobolectric.dependency.dir=${jars.get().asFile.absolutePath}",
+    )
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(robolectricJars)
+    jvmArgumentProviders.add(RobolectricOffline(robolectricJars.flatMap { layout.buildDirectory.dir("robolectric-jars") }))
+}

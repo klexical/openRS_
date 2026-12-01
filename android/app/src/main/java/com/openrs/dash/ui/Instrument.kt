@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,16 +31,27 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.ui.anim.Sparkline
+import kotlin.math.roundToInt
 import com.openrs.dash.ui.anim.cardGlow
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -151,15 +164,15 @@ fun Modifier.instrumentSurface(level: Level = Level.NORMAL, radius: Dp = Tokens.
 }
 
 /** Card / section caption — one size and tracking everywhere on the instrument screens. */
-@Composable fun InstrumentLabel(text: String, modifier: Modifier = Modifier, color: Color = Dim) =
-    MonoLabel(text, 10.sp, color, letterSpacing = 0.5.sp, modifier = modifier)
+@Composable fun InstrumentLabel(text: String, modifier: Modifier = Modifier, color: Color = Dim, fit: Boolean = false) =
+    MonoLabel(text, 10.sp, color, letterSpacing = 0.5.sp, modifier = modifier, fit = fit)
 
 /**
  * Supporting text (PEAK, LIMIT, units, torque detail). Same family as the captions, tighter
  * tracking and full-strength Dim — the old 8–9 sp, alpha-muted lines were unreadable at arm's length.
  */
-@Composable fun InstrumentMeta(text: String, modifier: Modifier = Modifier, color: Color = Dim) =
-    MonoLabel(text, 10.sp, color, letterSpacing = 0.2.sp, modifier = modifier)
+@Composable fun InstrumentMeta(text: String, modifier: Modifier = Modifier, color: Color = Dim, fit: Boolean = false) =
+    MonoLabel(text, 10.sp, color, letterSpacing = 0.2.sp, modifier = modifier, fit = fit)
 
 /** Telltale glyph (res/drawable/ic_tt_*) tinted to its state. */
 @Composable fun Telltale(@DrawableRes icon: Int, tint: Color, size: Dp = 14.dp, contentDescription: String? = null) =
@@ -201,25 +214,109 @@ fun Modifier.instrumentSurface(level: Level = Level.NORMAL, radius: Dp = Tokens.
             .instrumentSurface(level, Tokens.HeroRadius)
             .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // 12 dp: inside the caption's line height, so the value box doesn't move
-                if (icon != null) { TelemetryIcon(icon, iconTone, 14.dp); Spacer(Modifier.width(4.dp)) }
-                InstrumentLabel(if (hold) "PEAK" else label, color = if (hold) accent else Dim)
-            }
-            InstrumentMeta(unit)
-        }
+        HeroCaption(if (hold) "PEAK" else label, if (hold) accent else Dim, unit, icon, iconTone)
         Box(Modifier.fillMaxWidth().height(valueBox), contentAlignment = Alignment.BottomCenter) {
-            DriveNum(if (hold && peakHoldValue != null) peakHoldValue else value,
-                valueSize, valueColor, Modifier.fillMaxWidth())
+            // Never taller than its box: at font 2.0 the phone's size made the digits taller than the 46 dp box, which cut
+            // them ("24.5", "4339" at 360 dp). Below that the size is the phone's, as before.
+            val shownSize = with(LocalDensity.current) {
+                if (valueSize.toPx() <= valueBox.toPx()) valueSize else (valueBox.toPx() * 0.9f).toSp()
+            }
+            DriveNum(if (hold && peakHoldValue != null) peakHoldValue else value, shownSize, valueColor, Modifier.fillMaxWidth())
         }
         Spacer(Modifier.height(8.dp))
         if (spark != null && spark.size >= 2) {
             Sparkline(spark, sparkColor, Modifier.fillMaxWidth().height(18.dp), strokeWidth = 1.5.dp, fillAlpha = 0.12f)
         } else Spacer(Modifier.height(18.dp))
         Spacer(Modifier.height(6.dp))
-        InstrumentMeta(peak ?: "", Modifier.fillMaxWidth())
+        FitLabel(peak ?: "", 10.sp, letterSpacing = 0.2.sp, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/** Least space between a hero's caption and its unit (#508: "ENGINERPM" at 360 dp, font 1.3). */
+internal val HERO_CAPTION_GAP = 4.dp
+
+/**
+ * How far a one-line label must shrink to fit: 1 when [needPx] fits in [roomPx], else just under the ratio (3 % spare
+ * for rounding, as [DriveNum]). Never above 1: the user's font size is the ceiling, never a target to grow to (#293).
+ */
+internal fun shrinkToFit(needPx: Float, roomPx: Float): Float =
+    if (roomPx.isInfinite() || needPx <= roomPx || needPx <= 0f) 1f else (roomPx / needPx * 0.97f).coerceIn(0f, 1f)
+
+/**
+ * A hero's caption row: caption (and its symbol) left, unit right, on one line with at least [HERO_CAPTION_GAP] between
+ * them. Where both don't fit at the user's font size (360 dp at font 1.3, any phone at 2.0), caption and unit are drawn
+ * smaller together, just enough, never wrapped or cut (#293, #508). The row keeps their full line height, so the three
+ * heroes' value boxes stay level. A plain layout, not BoxWithConstraints: the hero row sizes by intrinsics.
+ */
+@Composable private fun HeroCaption(caption: String, captionColor: Color, unit: String, icon: RsIcon?, iconTone: IconTone) =
+    Layout(
+        content = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 12 dp: inside the caption's line height, so the value box doesn't move
+                if (icon != null) { TelemetryIcon(icon, iconTone, 14.dp); Spacer(Modifier.width(4.dp)) }
+                InstrumentLabel(caption, color = captionColor)
+            }
+            InstrumentMeta(unit)
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val loose = Constraints(maxHeight = constraints.maxHeight)
+        val cap = measurables[0].measure(loose)
+        val unitP = measurables[1].measure(loose)
+        val gap = HERO_CAPTION_GAP.roundToPx()
+        val room = constraints.maxWidth
+        val scale = if (room == Constraints.Infinity) 1f
+            else shrinkToFit((cap.width + unitP.width).toFloat(), (room - gap).toFloat())
+        val width = if (room == Constraints.Infinity) cap.width + gap + unitP.width else room
+        val height = maxOf(cap.height, unitP.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            fun Placeable.at(x: Int) {
+                val y = (height - this.height) / 2
+                if (scale == 1f) place(x, y)
+                else placeWithLayer(x, y) { scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0.5f) }
+            }
+            cap.at(0)
+            unitP.at(width - (unitP.width * scale).roundToInt())
+        }
+    }
+
+/**
+ * A one-line label (JetBrains Mono, as [MonoLabel]) that never wraps or cuts: at the user's font size where it fits,
+ * else drawn smaller, just enough to fit the width it is given (#293: "THROTTLE", "PEAK 4339" and the tab names at
+ * font 2.0). With [fitHeight] it also fits the height it is given, on the font's own line height rather than the
+ * theme's body line height (the tab bar's fixed 48 dp).
+ */
+@Composable fun FitLabel(
+    text: String,
+    fontSize: TextUnit,
+    color: Color = Dim,
+    fontWeight: FontWeight = FontWeight.Normal,
+    letterSpacing: TextUnit = 0.2.sp,
+    modifier: Modifier = Modifier,
+    fitHeight: Boolean = false,
+) = Text(
+    text, color = textColor(color), fontSize = fontSize, fontFamily = JetBrainsMonoFamily, fontWeight = fontWeight,
+    letterSpacing = letterSpacing, maxLines = 1, softWrap = false,
+    style = if (fitHeight) LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified) else LocalTextStyle.current,
+    modifier = modifier.shrinkToFit(fitHeight),
+)
+
+/**
+ * Measures the element at its own size and, where that is wider (or, with [fitHeight], taller) than the room, draws it
+ * scaled down just enough ([shrinkToFit]) from its start edge. Reports the drawn size, so its bounds are what shows.
+ */
+internal fun Modifier.shrinkToFit(fitHeight: Boolean = false): Modifier = layout { measurable, constraints ->
+    val p = measurable.measure(Constraints(maxHeight = if (fitHeight) Constraints.Infinity else constraints.maxHeight))
+    val sw = if (constraints.hasBoundedWidth) shrinkToFit(p.width.toFloat(), constraints.maxWidth.toFloat()) else 1f
+    val sh = if (fitHeight && constraints.hasBoundedHeight) shrinkToFit(p.height.toFloat(), constraints.maxHeight.toFloat()) else 1f
+    val scale = minOf(sw, sh)
+    val w = (p.width * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
+    val h = (if (fitHeight) (p.height * scale).roundToInt() else p.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+    layout(w, h) {
+        if (scale == 1f) p.place(0, (h - p.height) / 2)
+        else p.placeWithLayer(0, ((h - p.height * scale) / 2).roundToInt()) {
+            scaleX = scale; scaleY = scale; transformOrigin = TransformOrigin(0f, 0f)
+        }
     }
 }
 
@@ -322,22 +419,42 @@ internal fun alertChipInk(level: Level, day: Boolean): Color =
  * as a generic key under a group of bars that each have their own limits.
  */
 @Composable fun ThresholdLegend(warn: String?, crit: String?, modifier: Modifier = Modifier) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    // Each key whole; a key that doesn't fit beside the others goes to the next line (at 360 dp, font 2.0 "CRIT 239°F"
+    // was squeezed to one letter per line)
+    androidx.compose.foundation.layout.FlowRow(
+        modifier, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
         if (warn == null) {
-            Box(Modifier.size(5.dp).background(Frost.copy(alpha = 0.8f), androidx.compose.foundation.shape.CircleShape))
-            Spacer(Modifier.width(5.dp))
-            InstrumentMeta("PEAK")
-            Spacer(Modifier.width(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(5.dp).background(Frost.copy(alpha = 0.8f), androidx.compose.foundation.shape.CircleShape))
+                Spacer(Modifier.width(5.dp))
+                InstrumentMeta("PEAK")
+            }
         }
-        Box(Modifier.size(width = 2.dp, height = 10.dp).background(Warn.copy(alpha = 0.85f)))
-        Spacer(Modifier.width(5.dp))
-        InstrumentMeta(if (warn != null) "WARN $warn" else "WARN")
-        Spacer(Modifier.width(12.dp))
-        Box(Modifier.size(width = 3.dp, height = 12.dp).background(Orange))
-        Spacer(Modifier.width(5.dp))
-        InstrumentMeta(if (crit != null) "CRIT $crit" else "CRIT")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 2.dp, height = 10.dp).background(Warn.copy(alpha = 0.85f)))
+            Spacer(Modifier.width(5.dp))
+            InstrumentMeta(if (warn != null) "WARN $warn" else "WARN", fit = true)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 3.dp, height = 12.dp).background(Orange))
+            Spacer(Modifier.width(5.dp))
+            InstrumentMeta(if (crit != null) "CRIT $crit" else "CRIT", fit = true)
+        }
     }
 }
+
+/**
+ * A caption at the start and a note at the end of one line, as a Row with a weighted spacer between them; where both
+ * don't fit side by side (large font sizes) the note goes to the next line, whole, instead of the two running together
+ * ("WHEEL SPEEDS (mph)SHOW SLIP Δ", "LOW ALERT < 30.0 psiTPMS just now" at 360 dp, font 2.0).
+ */
+@Composable fun SplitRow(modifier: Modifier = Modifier, start: @Composable () -> Unit, end: @Composable () -> Unit) =
+    androidx.compose.foundation.layout.FlowRow(
+        modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) { start(); end() }
 
 /** Centred caption + value used in the DRIVE chassis panel readout row. */
 @Composable fun MiniReadout(label: String, value: String, modifier: Modifier = Modifier, valueColor: Color = Frost) {
@@ -362,6 +479,45 @@ internal data class Readout(
 )
 
 /**
+ * A [ReadoutGrid] caption, at least 4 dp clear of the next column (#593: "FUEL USED" met "ECONOMY" on TRIP at 360 dp,
+ * font 1.3). A caption that fits its column, on one line or wrapped between words, is [InstrumentLabel] as before. Only a
+ * word wider than the column steps down in size, never smaller than it draws at the phone's default font size (nor
+ * below half its size), and then to leave at least 12 dp to the next column: a shrunk caption filling its column read as one phrase with its neighbour
+ * ("VCT INTAKE VCT EXHAUST" on PERF at font 1.3). Never clipped: a capped single line would cut it silently.
+ */
+@Composable private fun ReadoutLabel(text: String) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(end = 4.dp)) {
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        // Material's Text style underneath, as InstrumentLabel draws it: the same line height and font padding
+        val base = androidx.compose.material3.LocalTextStyle.current.merge(
+            fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, letterSpacing = 0.5.sp,
+        )
+        fun width(s: String, scale: Float) = measurer.measure(
+            s, base.copy(fontSize = base.fontSize * scale, letterSpacing = base.letterSpacing * scale),
+            maxLines = 1, softWrap = false,
+        ).size.width
+        val words = text.split(' ').filter { it.isNotEmpty() }
+        // A blank caption has no word: it fits as it is
+        fun widest(scale: Float) = words.maxOfOrNull { width(it, scale) } ?: 0
+        if (widest(1f) <= constraints.maxWidth) {
+            InstrumentLabel(text)
+        } else {
+            // The widest word fits with 8 dp more room (12 dp to the next column). Width is close to linear in size:
+            // start from the ratio, then step down until it fits or reaches the floor.
+            val d = LocalDensity.current
+            val room = constraints.maxWidth - with(d) { 8.dp.roundToPx() }
+            val floor = (1f / d.fontScale).coerceIn(0.5f, 1f)
+            var scale = (room.toFloat() / widest(1f)).coerceIn(floor, 1f)
+            while (scale > floor && widest(scale) > room) scale = (scale - 0.02f).coerceAtLeast(floor)
+            androidx.compose.material3.Text(
+                text, color = textColor(Dim), fontFamily = JetBrainsMonoFamily,
+                fontSize = base.fontSize * scale, letterSpacing = base.letterSpacing * scale,
+            )
+        }
+    }
+}
+
+/**
  * A section's readings as one instrument panel (was one card per value). Rows of equal-width
  * columns; null = empty slot. [captions] inserts a sub-heading before the given row index.
  * [dense] (TRIP's live panel under the map) tightens spacing and the value size, not the captions;
@@ -378,24 +534,42 @@ internal data class Readout(
     ) {
         rows.forEachIndexed { i, row ->
             captions[i]?.let { InstrumentLabel(it, color = Mid) }
-            Row(Modifier.fillMaxWidth()) {
-                row.forEach { r ->
-                    Column(Modifier.weight(1f)) {
-                        if (r != null) {
-                            val placeholder = r.value.startsWith("—")
-                            InstrumentLabel(r.label)
-                            Spacer(Modifier.height(2.dp))
-                            DataNum(r.value, if (dense) 16.sp else 18.sp,
-                                if (placeholder) Dim else if (r.color == Color.Unspecified) Frost else r.color)
-                            r.sub?.let { MonoLabel(it, 9.sp, WarnInk, letterSpacing = 0.2.sp) }
-                            if (r.spark != null && !placeholder) {
-                                Spacer(Modifier.height(3.dp))
-                                com.openrs.dash.ui.anim.Sparkline(
-                                    data = r.spark,
-                                    lineColor = if (r.color == Color.Unspecified || r.color == Frost) accentMid() else r.color,
-                                    modifier = Modifier.fillMaxWidth().padding(end = 10.dp).height(16.dp),
-                                    strokeWidth = 1.dp, fillAlpha = 0.12f
-                                )
+            // Captions in a row of their own, so the values start level when one caption wraps (#593: FUEL USED at 1.3).
+            // TalkBack still reads each caption with its value: the traversal indexes put them back in pairs.
+            Column(Modifier.semantics { isTraversalGroup = true }) {
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEachIndexed { c, r ->
+                        Box(Modifier.weight(1f).semantics { isTraversalGroup = true; traversalIndex = 2f * c }) {
+                            if (r != null) ReadoutLabel(r.label)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEachIndexed { c, r ->
+                        Column(Modifier.weight(1f).semantics { isTraversalGroup = true; traversalIndex = 2f * c + 1 }) {
+                            if (r != null) {
+                                val placeholder = r.value.startsWith("—")
+                                // 4 dp clear of the next column: a value as wide as its column met the next one
+                                // ("2140 psi728 ft" on PERF at 360 dp, font 2.0); a wider one wraps between words.
+                                // The last column has the panel's own margin. A one-word value never breaks: it is
+                                // drawn smaller just enough to fit ("NORM|AL" in the replay at font 2.0, #293).
+                                val oneWord = r.value.none { it.isWhitespace() }
+                                DataNum(r.value, if (dense) 16.sp else 18.sp,
+                                    if (placeholder) Dim else if (r.color == Color.Unspecified) Frost else r.color,
+                                    (if (c < row.lastIndex) Modifier.padding(end = 4.dp) else Modifier)
+                                        .then(if (oneWord) Modifier.shrinkToFit() else Modifier),
+                                    textAlign = if (oneWord) TextAlign.Start else TextAlign.Center)
+                                r.sub?.let { MonoLabel(it, 9.sp, WarnInk, letterSpacing = 0.2.sp) }
+                                if (r.spark != null && !placeholder) {
+                                    Spacer(Modifier.height(3.dp))
+                                    com.openrs.dash.ui.anim.Sparkline(
+                                        data = r.spark,
+                                        lineColor = if (r.color == Color.Unspecified || r.color == Frost) accentMid() else r.color,
+                                        modifier = Modifier.fillMaxWidth().padding(end = 10.dp).height(16.dp),
+                                        strokeWidth = 1.dp, fillAlpha = 0.12f
+                                    )
+                                }
                             }
                         }
                     }

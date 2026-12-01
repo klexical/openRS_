@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -135,6 +136,8 @@ fun SettingsDialog(
     onExitDemo: () -> Unit = {},
     /** Open on CONNECTION — from the dashboard's "select a Bluetooth device" prompt (#234). */
     openConnection: Boolean = false,
+    /** The ABOUT strip's version; a parameter so the screenshot test draws a fixed one (#594). */
+    versionLabel: String = com.openrs.dash.update.BuildInfo.settingsLabel,
 ) {
     val ctx = LocalContext.current
     val accent = LocalThemeAccent.current
@@ -435,33 +438,37 @@ fun SettingsDialog(
             UnitSearch.TPMS,
         ) {
             SettingsSection("TPMS THRESHOLDS") {
-                SettingsRow("Low (critical)") {
+                // At large font sizes the 90 dp field cut its own value ("30.C") and left its label a column too narrow
+                // for "(over-inflated)": the field goes under its label, as wide as its value needs
+                val stackTpms = LocalDensity.current.fontScale > 1.5f
+                val tpmsFieldWidth = if (stackTpms) 140.dp else 90.dp
+                SettingsRow("Low (critical)", stacked = stackTpms) {
                     OutlinedTextField(
                         value = tireLow.text, onValueChange = { tireLow = tireLow.edit(it); error = null },
                         label = { Text(tyreUnitText(tireUnit), fontFamily = ShareTechMono, fontSize = 10.sp) },
-                        singleLine = true, modifier = Modifier.width(90.dp),
+                        singleLine = true, modifier = Modifier.width(tpmsFieldWidth),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = outlinedFieldColors(),
                         textStyle = androidx.compose.ui.text.TextStyle(
                             fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost),
                     )
                 }
-                SettingsRow("Warn (getting low)") {
+                SettingsRow("Warn (getting low)", stacked = stackTpms) {
                     OutlinedTextField(
                         value = tireWarn.text, onValueChange = { tireWarn = tireWarn.edit(it); error = null },
                         label = { Text(tyreUnitText(tireUnit), fontFamily = ShareTechMono, fontSize = 10.sp) },
-                        singleLine = true, modifier = Modifier.width(90.dp),
+                        singleLine = true, modifier = Modifier.width(tpmsFieldWidth),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = outlinedFieldColors(),
                         textStyle = androidx.compose.ui.text.TextStyle(
                             fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost),
                     )
                 }
-                SettingsRow("High (over-inflated)") {
+                SettingsRow("High (over-inflated)", stacked = stackTpms) {
                     OutlinedTextField(
                         value = tireHigh.text, onValueChange = { tireHigh = tireHigh.edit(it); error = null },
                         label = { Text(tyreUnitText(tireUnit), fontFamily = ShareTechMono, fontSize = 10.sp) },
-                        singleLine = true, modifier = Modifier.width(90.dp),
+                        singleLine = true, modifier = Modifier.width(tpmsFieldWidth),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         colors = outlinedFieldColors(),
                         textStyle = androidx.compose.ui.text.TextStyle(
@@ -1002,6 +1009,7 @@ fun SettingsDialog(
                     onToggle = { aboutExpanded = !aboutExpanded },
                     updateChannel = updateChannel,
                     onChannelChange = { updateChannel = it },
+                    versionLabel = versionLabel,
                 )
 
                 // Search bar
@@ -1106,7 +1114,8 @@ fun SettingsDialog(
                     border = androidx.compose.foundation.BorderStroke(1.dp, Brd),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Mid),
                 ) {
-                    Text("CANCEL", fontFamily = ShareTechMono, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("CANCEL", Modifier.shrinkToFit(), fontFamily = ShareTechMono, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false)   // one line at any font size, drawn smaller to fit
                 }
                 TextButton(
                     onClick = {
@@ -1158,7 +1167,8 @@ fun SettingsDialog(
                     contentPadding = ActionPadding,
                     colors = ButtonDefaults.textButtonColors(contentColor = Mid),
                 ) {
-                    Text("RESET", fontFamily = ShareTechMono, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("RESET", Modifier.shrinkToFit(), fontFamily = ShareTechMono, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false)   // one line at any font size, drawn smaller to fit
                 }
                 Button(
                     onClick = {
@@ -1237,7 +1247,8 @@ fun SettingsDialog(
                     contentPadding = ActionPadding,
                     colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = OnAccent),
                 ) {
-                    Text("SAVE", fontFamily = ShareTechMono, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("SAVE", Modifier.shrinkToFit(), fontFamily = ShareTechMono, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                        maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1253,15 +1264,17 @@ private val ActionPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
 // ── Navigation affordances ───────────────────────────────────────────────────
 
 @Composable
-private fun AboutStrip(
+internal fun AboutStrip(
     expanded: Boolean,
     onToggle: () -> Unit,
     updateChannel: String,
     onChannelChange: (String) -> Unit,
+    /** This build's "2.2.7-rc.7 · Build 36 …"; a parameter so tests can draw a fixed or a release build's label (#594). */
+    versionLabel: String = com.openrs.dash.update.BuildInfo.settingsLabel,
 ) {
     val accent = LocalThemeAccent.current
     val label = buildString {
-        append("openRS_ v").append(com.openrs.dash.update.BuildInfo.settingsLabel)
+        append("openRS_ v").append(versionLabel)
         append(" · ").append(updateChannel)
     }
     Column(Modifier.fillMaxWidth().instrumentSurface(radius = 10.dp)) {
@@ -1273,13 +1286,15 @@ private fun AboutStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            // UPDATES is measured first and keeps its word; the version label wraps in the rest of the row. Unweighted,
+            // a debug build's long label took the row and UPDATES stacked one letter per line (#594).
             Text(label, fontSize = 11.sp, color = Frost, fontFamily = ShareTechMono,
-                letterSpacing = 0.06.sp)
+                letterSpacing = 0.06.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
             Text(
                 if (expanded) "HIDE" else "UPDATES",
                 fontSize = 11.sp, color = actionInk(accent),
                 fontFamily = ShareTechMono, fontWeight = FontWeight.Bold,
-                letterSpacing = 0.1.sp,
+                letterSpacing = 0.1.sp, maxLines = 1, softWrap = false,
             )
         }
         AnimatedVisibility(
@@ -1428,7 +1443,10 @@ private fun HelpToggle(open: Boolean, onToggle: () -> Unit) {
                 .border(CardBorder, if (open) accent.copy(alpha = borderAlpha(0.6f)) else Mid, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Text("?", fontSize = 11.sp, color = if (open) actionInk(accent) else Mid,
+            // A mark in a fixed 20 dp ring: sized in dp, so it stays inside the ring at any font size (cut at 1.3)
+            val d = LocalDensity.current
+            Text("?", fontSize = with(d) { 11.dp.toSp() }, lineHeight = with(d) { 24.dp.toSp() },
+                color = if (open) actionInk(accent) else Mid,
                 fontFamily = ShareTechMono, fontWeight = FontWeight.Bold)
         }
     }

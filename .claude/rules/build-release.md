@@ -61,6 +61,11 @@ paths:
   test were fine. Keep very large composable lambdas split; smoke the minified APK (launch + every tab) and grep logcat
   for `Verifier rejected` before calling a release build good — clear the buffer *before* the cold start, or the grep
   doesn't cover it (the rendered DRIVE page is the real evidence). Tracked in #227
+- **A field the release code only writes is removed by R8** — R8 drops a field nothing in shipped code reads, and the
+  stores and allocation with it, while debug builds and JVM tests keep it. A field kept for its side effect (the crash
+  handler's heap reserve, #552) needs a `-keepclassmembers` rule in `app/proguard-rules.pro`; check it in the minified
+  dex (`./gradlew :app:minifyReleaseWithR8`, then `dexdump -d` of
+  `app/build/intermediates/dex/release/minifyReleaseWithR8/classes.dex`: the `new-array` and `sput-object` are there)
 - **Fresh Play-services AVDs kill the app mid-test** — the Maps SDK's Dynamite loader SIGKILLs its own process when GMS is
   replaced during first-boot updates; `pm disable-user com.android.vending` on the throwaway AVD before smoke tests
 - **Private builds: the safety rules**
@@ -102,8 +107,18 @@ paths:
   (what it checks and the device quirks it works around: its header; `scripts/test-demo-smoke.sh` pins it) only for the
   label `emulator-smoke`. Read its result from the Actions runs of `emulator-smoke.yml` for the PR's head SHA, the newest
   run whose job did not skip: adding any other label starts a run whose job is skipped, under the same check name, and
-  the PR's check list can show that "skipped" over a red smoke. It uploads nothing; screenshots as run artifacts are the
-  owner's call (what leaves the runner). It reads the UI text tree, not pixels, so a covered node still reads as shown.
+  the PR's check list can show that "skipped" over a red smoke. It uploads only demo-mode screenshots, the artifact
+  `emulator-screens` kept 7 days (the owner's decision, 2026-11-30); anything more leaving the runner, or a longer
+  retention, is the owner's call again. Its checks read the UI text tree, not pixels, so a covered node still reads as
+  shown: the screenshots are for a person to look at. Its TRIP frame figures (#520) come from an emulator drawing in
+  software: compare TRIP with DRIVE within one run, never with a phone's export, and only when the run's verdict says
+  "comparable". On GitHub's runner DRIVE itself drew at 400 ms and more per frame (#683), and the verdict then says the
+  emulator is too slow to judge #520. Its large-font passes (360 dp at font 1.3 / 2.0, 411 dp at 2.0; #293, #508) fail on
+  texts drawn over each other or run together, read from the UI dump's bounds; a letter cut at a box's edge or a word
+  broken across lines is not in a dump, so those stay with the Robolectric screenshot tests' `TextFitAudit`, and the
+  large-font screenshots are for a person to look at. The runner's emulator panel is 1080x1920: `wm size` larger than
+  the panel is not applied (every screenshot of #685's first runs stayed 1920 px tall, 640 dp at 360 dp wide), so the
+  smoke sets sizes inside it (360 x 720 dp = 960x1920 at 427 dpi, 411 x 914 dp = 864x1920 at 336) and reads them back.
   How a dump places a tab's description and state (Compose's fake first child): `scripts/demo-smoke-ui.py`'s comment,
   pinned by `scripts/test-demo-smoke.sh`. CI's build job does not run its test (that line would need the nightly.yml
   twin, the exact-commands check)

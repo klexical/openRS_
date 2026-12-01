@@ -7,7 +7,7 @@ paths:
 All source under `android/app/src/main/java/com/openrs/dash/`:
 
 ```
-OpenRSDashApp.kt          — App singleton: vehicleState: MutableStateFlow<VehicleState>,
+OpenRSDashApp.kt          — App singleton: liveTelemetry (the only writer) + its read-only views vehicleState / knockEventCount,
                             debugLines, isOpenRsFirmware, firmwareVersionLabel, driveDb, driveRecorder, driveState
 can/
   CanDecoder.kt           — 22 passive HS-CAN decoders. decode(id,data,state)→VehicleState?
@@ -30,7 +30,8 @@ can/
   TcpSlcanTransport.kt    — MeatPi Pro: raw TCP 192.168.0.10:35000 (socket source + lookup: the adapter network's, #324)
   WebSocketSlcanTransport.kt — MeatPi USB: WebSocket ws://192.168.80.1:80/ws (socket source + lookup as TCP)
   BleSlcanTransport.kt    — BLE GATT transport: connects and forwards BluetoothGatt callbacks to BleGattCore; GattLink over
-                            BluetoothGatt. autoConnect=true after a first success with that MAC (per process), MTU 247 w/ fallback
+                            BluetoothGatt. autoConnect=true after a first success with that MAC (per process). MTU: requests 247;
+                            the callback may report a larger MTU (517 seen), and the app uses what it reports (23 on failure)
   BleGattCore.kt          — Android-free setup sequence / writes / framing (#218): layout from BleAdapterProfile (Pro
                             FFF0/FFF2/FFF1, USB FEE0/FEE1, legacy FFE0) chosen from discovered services + characteristic
                             properties (write type, notify vs indicate); bonds once; every wait bounded (write callback 2 s).
@@ -51,7 +52,8 @@ can/
                             (none after a possibly delivered one, #333; Request capture: one PCM request at a time, up to
                             2,000 ms, after a possibly delivered write too, gated with a PCM probe, #209); certainly-not-sent
                             writes withdrawn;
-                            7F 22 78 keeps the request outstanding (PcmRequestLedger, #216). OPENRS? probe schedule
+                            7F 22 78 keeps the request outstanding (PcmRequestLedger, #216). Pollers take turns per module (#633).
+                            OPENRS? probe schedule
                             on its own coroutine (×3, give-up 13 s, late replies accepted, #220); DTC frames diverted by
                             service ID (#215)
                             Command response channel routes +FRS: lines separately from SLCAN frames
@@ -77,6 +79,9 @@ can/
                             after its first quarter, then the connection's end = nothing; stamped at its start. A gap past
                             the bound or a low start (#513) = one QUIET_SPAN with its full length. Pure, one per
                             connection, fed by SlcanConnection's frame loop. Names gaps; prevents nothing
+  LinkEnd.kt              — the session log's LINK_END line when the frame loop ends by itself (#374): the reason (read
+                            timeout / adapter closed / `SlcanTransport.readEnd`, e.g. Bluetooth GATT status / read error by
+                            class name) + the silence before it; never for a stop (`abort`) or a cancel
   EscCommand.kt           — ESC request + confirmation (#125): window = firmware press plan + 3 s; only a 0x1C0 frame
                             stamped after the request on the same link generation confirms; one request at a time (Busy)
   FirmwareApi.kt          — FirmwareCommandSender interface + WiFiFirmwareApi (REST /api/frs) +
@@ -84,7 +89,11 @@ can/
   DriveCommand.kt         — Shared drive mode command flow: executeDriveModeChange() suspend function
                             Accepts FirmwareCommandSender → 2s settle → 15s CAN poll → offer (no further
                             command without the driver's tap, #252 S5)
-                            Returns DriveCommandResult sealed class; used by MorePage + DriveModeDock
+                            Returns DriveCommandResult sealed class; used by ModeStage
+  DriveModeRequests.kt    — When the app last sent a drive-mode request; a reported change outside its 20 s window is
+                            logged "not requested by the app" (DM_CHANGE, from LinkSession; #628)
+  FirmwareStartupRestore.kt — Firmware older than USB v1.62 / PRO v1.3 restores drive mode + ESC at start-up (#628):
+                            mayRestoreModes(label) + the owner's warning text shown on GARAGE (ADAPTER)
 demo/                     — DEBUG BUILDS ONLY (DemoMode.AVAILABLE = BuildConfig.DEBUG)
   DemoSimulator.kt        — Pure, deterministic VehicleState generator per DemoScenario (IDLE / DRIVING / WARNING /
                             CONNECTION_LOSS) — same (scenario, t) → same frame; stamps CAN + OBD freshness tags
@@ -113,20 +122,27 @@ data/
   DtcResult.kt            — module, code, description, status (ACTIVE/PENDING/PERMANENT/UNKNOWN)
   DtcModuleSpec.kt        — name, requestId, responseId for DTC scan targets
   ForscanCatalog.kt       — Lazy loader for assets/pids/forscan_modules.json
+  LiveTelemetry.kt        — Live telemetry (GLOSSARY.md; android/docs/adr/0001): the only writer of the live readings and the
+                            only feeder / resetter of the running figures (LiveTelemetryWriterGuardTest). Feeds: a decoded CAN
+                            frame (returns a finished perf run; the service saves it), an OBD reply (+ the drive's GPS fix),
+                            demo ticks. Resets: newConnection (every reading, #600) / userReset / resetPeaks / demoReplay / demoExit.
+                            No Room, GPS or recorder; wall clock passed in; tells ThermalReadinessSession through Thermal
   FuelEconomy.kt          — Real-time fuel economy: 60s rolling window, instant/avg, distance-to-empty
   FuelUsed.kt             — Fuel used from the gauge (#336): a figure only after a drop of 4 steps (0.4 % each); a start on
-                            the 100 % clamp moves to the first reading below it; the drive's figure and DRIVE's cell share it
+                            the 100 % clamp moves to the first reading below it; the drive's figure and DRIVE's cell share it.
+                            FuelSpan (#517): fuel used and the average over one span from the fuel start; the standstill
+                            rule is its KDoc and `FuelSpanTest`
   PerformanceTimer.kt     — 0-60 / 0-100 timer using CAN speed: IDLE → ARMED → RUNNING → FINISHED
   SessionDatabase.kt      — Room DB for session snapshots: SessionEntity, SnapshotEntity, SessionDao
   BoostSweepStats.kt      — Target-vs-actual boost delta analytics; rc.5 uses fresh-only samples;
                             rc.6 adds avgWgdcAtPeak (≥ 90 % of peak TIP) + byGear (gauge PSI vs std atm)
   BoostSessionLog.kt      — Live 90 s window of fresh TIP decodes (+ target/WGDC if ≤ 2.5 s old) for the POWER
-                            BOOST SWEEP chart; fed from CanDataService.mergeObdState, reset with KnockSessionLog
+                            BOOST SWEEP chart; fed and reset only by LiveTelemetry
   FreshnessGate.kt        — Per-drive gate: polled values recorded once per decode, never pre-drive
   KnockCapture.kt         — Per-cylinder knock events from fresh KR (retard POSITIVE, ≥ 0.1°)
   KnockStats.kt           — Shared knock aggregation: half-open buckets, per-cylinder split
   KnockSessionLog.kt      — In-memory session knock capture (no recording needed), cap 2,000, own FreshnessGate +
-                            PullTracker; fed from CanDataService.mergeObdState, reset with knockEventCount
+                            PullTracker; fed and reset only by LiveTelemetry
   PullTracker.kt          — Streaming WOT pull detector (≥80 % throttle, ≥2,500 RPM, ≥2 s; ≤2 s gaps) + knock attribution
   FuelTrim.kt             — FuelTrimAccumulator (fresh + warm STFT/LTFT avg) + FuelTrimDrift alert (±8 %)
   DriveThermalRecord.kt   — Drive thermal record (thermalPeaksJson v2): DriveThermalTracker (recorder, profile segments),
@@ -168,9 +184,11 @@ diagnostics/
                             GPX times to the ms, no <ele> (#524)
   DtcDatabase.kt          — 873-code bundled Ford DTC lookup (from res/raw/dtc_database.json)
   CrashReporter.kt        — Installs UncaughtExceptionHandler; persists CrashTelemetryBuffer to disk; one file per crash
-                            (crashFile: `_2`, `_3` … for crashes in the same second, #511)
-  CrashTelemetryBuffer.kt — 300-snapshot ring buffer of VehicleState (`CAPACITY`); flushed on crash to JSON (+ heap, #510),
-                            a minimal record first, then the full one renamed over it (#511)
+                            (crashFile: `_2`, `_3` … for crashes in the same second, #511); holds a 128 KiB heap reserve
+                            the handler drops first (#552)
+  CrashTelemetryBuffer.kt — 300-snapshot ring buffer of VehicleState (`CAPACITY`), one per 100 ms slot = the last 30 s
+                            (#521); flushed on crash to JSON (+ heap, #510), a minimal record first, then the full one
+                            renamed over it (#511)
   HeapSample.kt           — one reading of Java heap used / size / limit + native heap, KiB (#510): FPS timeline points and
                             the crash record; never throws
   ReplyCount.kt           — Mode 22 replies per module for the export (#514): requests from `# TX` lines, replies from
@@ -195,7 +213,8 @@ service/
                             keep; a link pause → resume within 15 min of the loss, else save it and start a new drive; a hand
                             pause → keep (only RESUME / STOP end it); no drive open → start if auto-record allows
   DriveRecorder.kt        — Room-backed drive recorder: start/stop/pause/resume, 1 Hz GPS + telemetry
-                            FusedLocationProviderClient @ 1 Hz; batch writes (30 points/flush); peak tracking
+                            FusedLocationProviderClient @ 1 Hz; every point written as recorded (POINTS_PER_FLUSH = 1) + the summary
+                            on the open row every CHECKPOINT_MS (10 s), kept by a drive closed at launch (#512); peak tracking
                             Per-drive state = `DriveRun` (#236); STOP = one-transaction re-read + recorder columns; feeds
                             `LapTimer` every recorded fix (#237). Seams (geocode, LocationSource, onSummary) for tests only
                             `isFinalizing` while any drive is still being saved, or a cancelled start's cleanup runs (#329; a STOP's
@@ -206,7 +225,7 @@ ui/
   MainActivity.kt         — 5-tab Compose host (DRIVE/PERF/THERMAL/TRIP/GARAGE) — v2.2.7 "Daylight" overhaul
                             Binds CanDataService via LocalBinder; passes callbacks to child composables
                             Location + BLE permissions; REC indicator + BT indicator in AppHeader
-                            Quick Mode Dock: tap MODE pill in status bar → dropdown drive mode selector
+                            Mode stage: the header control drops ModeStage over the page; Back / tab change closes it
                             WiFi coexistence banner: warns when BLE active but phone connected to adapter WiFi
                             Header pill is the single always-on disconnected indicator (ConnectionBanner removed);
                             tapping it while live opens a "Disconnect from vehicle?" confirmation (only DISCONNECT
@@ -237,15 +256,15 @@ ui/
                             & AWD, collapsible DETAIL (compact). Offline → "AWAITING CAN"
   Instrument.kt           — Design-pass building blocks: Level (NORMAL/COLD/WARN/CRIT/STALE/NONE), tempLevel(),
                             instrumentSurface() (white + hairline on DAY, no shadow), InstrumentLabel/InstrumentMeta
-                            (10 sp), InstrumentHero, StatusCell, AlertChip, ThresholdBar (caution + redline zones) +
+                            (10 sp), InstrumentHero (caption, unit: one line, ≥ 4 dp, #508), FitLabel (one line, shrinks to
+                            fit, #293), StatusCell, AlertChip, SplitRow, ThresholdBar (caution + redline zones) +
                             ThresholdLegend, MiniReadout, Telltale, ReadoutGrid/Readout (grouped readings panel, dense +
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
   TripPage.kt (trip/)      — TRIP tab: live Google Map + drive history list; see trip/DriveMap.kt
-  GaragePage.kt            — GARAGE tab: CONTROL/DIAG segmented picker → MorePage + DiagPage
-  DiagPage.kt              — DTC scan/clear, PID browser, DID prober, Request capture (#209), diagnostic export (inside GARAGE)
-  MorePage.kt              — Drive mode selector, ESC band, fw features, module status, custom dash entry
-                            (inside GARAGE); offline branches added for ESC descriptor + MODULE STATUS
+  GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668)
+  DiagPage.kt              — CAR HEALTH + snapshot, DTC scan/clear, slot, DIAGNOSTICS detail, DEVELOPER tools
+  MorePage.kt              — GarageModulesAndAdapter (modules, LC, firmware, adapter); ThemePicker; escChipEnabled
   CustomDashPage.kt        — Custom dashboard overlay: user-configurable gauge rows from DashLayout (instrument cells,
                             limit-only colours, temps on ThresholdBar); hides the bottom nav, takes every touch, Back
                             closes it; title carries the header pill's link state (DEMO · RCN / RCN / OFF)
@@ -274,11 +293,9 @@ ui/
                             Clutch heat uses the fixed CLUTCH_WARN_C / CLUTCH_CRIT_C (90 / 120 °C, the card limits)
   DemoControls.kt         — Debug demo UI: DemoControlStrip (under header), DemoBadge, demoInk() (DAY-legible amber),
                             telemetrySessionKey() — key for UI-held sparkline/G-trail buffers
-  DriveModeDock.kt        — Quick-access drive mode dock (N/S/T/D) with staggered entrance animation
-                            Drops down from header via AnimatedVisibility; auto-dismisses on success
-                            #252 S5: a request sends ONE command; when the wait ends on another mode the dock offers
-                            "Car is in X. You asked for Y." + SWITCH (30 s default, cleared on dismiss / epoch change / observed
-                            mode change / dock close); only the tap sends again, through the normal confirmation
+  ModeStage.kt            — Mode stage (mode + ESC screen): N/S/T/D one tap, ESC Off 1 s hold, Ford's table, the #252 S5
+                            wrong-landing offer. ModeStageRules (pure rules), ModeStageScene (the picture),
+                            ModeStageHeader (HeaderModeControl + worst-case copies for HeaderRow, #283)
   AppSettings.kt          — SharedPreferences wrapper; prefs file: "openrs_settings"
                             adapterType ("MEATPI_USB"/"MEATPI_PRO") + connectionMethod ("WIFI"/"BLUETOOTH")
                             Legacy migration: "WICAN"→"MEATPI_USB", "MEATPI"→"MEATPI_PRO", "BLUETOOTH"(adapter)→USB+BLE
@@ -305,7 +322,7 @@ ui/
                             vals — NOT lerp-computed. setThemeMode(ThemeMode) snapshots the active palette.
                             DAY: #EFF3F8 bg / #080D16 ink (18.5:1). NIGHT: near-black. ULTRA: saturated high-contrast.
                             Typography: Rajdhani (primary, incl. HeroNum/AggressiveNum), JetBrains Mono (labels).
-                            Old Orbitron/ShareTech/Barlow TTFs removed.
+                            Old Orbitron/ShareTech/Barlow TTFs removed. pictureTextDensity (#559).
   BleDevicePickerDialog.kt — BLE device picker: scan filtered to FFF0 / FEE0 / FFE0 (BleAdapterProfile.SCAN_SERVICES), RSSI bars
                             Runtime BLE permission request (BLUETOOTH_SCAN + BLUETOOTH_CONNECT on API 31+)
                             Unknown device hint: orange "not a known adapter" for non-WiCAN/MeatPi names
@@ -334,10 +351,10 @@ ui/
     ShiftLightBar.kt        — Horizontal LED-style shift indicator: green→yellow→red fill, redline flash
     CarDiagram.kt           — TopDownCar: approved top-down RS art (body in ink, tyres tinted per state, TOPDOWN_ASPECT,
                             WHEEL_ANCHORS measured from the tyre layer)
-  PidBrowserSection.kt    — DIAG tab: expandable FORScan catalog per module with coverage bar
+  PidBrowserSection.kt    — GARAGE: expandable FORScan catalog per module with coverage bar
                             Long press copies the DID; the app's own "Copied" message only below API 33 (copyPidDid, #368)
-  RequestCaptureRow.kt    — DIAG's Request capture switch beside the DID prober (#209): the owner's label and text as constants
-  DidProberSection.kt     — DIAG tab: interactive Mode 22 scanner for any ECU+DID (UI only; the scan runs in
+  RequestCaptureRow.kt    — GARAGE's Request capture switch beside the DID prober (#209): the owner's label and text as constants
+  DidProberSection.kt     — GARAGE: interactive Mode 22 scanner for any ECU+DID (UI only; the scan runs in
                             diagnostics/DidProbeScan.kt)
   WhatsNewDialog.kt       — Version changelog dialog; shown on first launch after update
                             Title row: the title (FlowRow, version drops to a second line) takes only the width the

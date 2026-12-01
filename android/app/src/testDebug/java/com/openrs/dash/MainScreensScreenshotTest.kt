@@ -55,6 +55,9 @@ import com.openrs.dash.ui.UserPrefs
 import com.openrs.dash.ui.UserPrefsStore
 import com.openrs.dash.ui.WhatsNewDialog
 import com.openrs.dash.ui.legibleAccent
+import com.openrs.dash.ui.trip.DeleteTripDialog
+import com.openrs.dash.ui.trip.deleteTripTitle
+import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.ui.trip.TripPage
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -76,9 +79,11 @@ import java.util.TimeZone
 
 /**
  * Screenshot tests of the main screens at 360 dp (the smallest phone width the layout is checked at), at the phone's font
- * size 1.0, 1.3 and 2.0: DRIVE, PERF, THERMAL, TRIP, GARAGE (CONTROL and DIAG), Settings (its first page and
+ * size 1.0, 1.3 and 2.0: DRIVE, PERF, THERMAL, TRIP (and its delete confirmation), GARAGE, Settings (its first page and
  * UNITS) and What's New, each under
- * the app's header and bottom tab bar as MainActivity lays them out. Each image is the screen as it opens (no scrolling).
+ * the app's header and bottom tab bar as MainActivity lays them out. The first image is the screen as it opens, then one
+ * per further screenful down to the end of what scrolls (`_p2`, `_p3` …). Every screenful's text is also checked by
+ * [TextFitAudit] (no word broken, no letter cut, nothing off the screen or run together); its faults fail the test.
  *
  * Every image is built from demo data only: [DemoSimulator] frames (a pure function of scenario and time) with the demo
  * VIN removed; no recorded drive, VIN, position or device name, and the drive database is empty. The goldens live in
@@ -133,7 +138,7 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
     }
 
     @After fun tearDown() {
-        OpenRSDashApp.instance.vehicleState.value = VehicleState()
+        OpenRSDashApp.instance.liveTelemetry.showForTest(VehicleState())
         RuntimeEnvironment.setFontScale(1f)
         UserPrefsStore.resetForTest()
         RuntimeEnvironment.getApplication().getSharedPreferences("openrs_settings", 0).edit().clear().commit()
@@ -181,7 +186,7 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
      */
     private fun shoot(name: String, vs: VehicleState, before: () -> Unit = {}, paged: Boolean = true,
                       content: @Composable () -> Unit) {
-        OpenRSDashApp.instance.vehicleState.value = vs
+        OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
         ThermalReadinessSession.reset()
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
@@ -191,9 +196,9 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
             settle()
             before()
             settle()
-            // The screen as it opens, then (font 1.0 and 1.3) one image per further screenful down to the end of what scrolls.
-            // Font 2.0 keeps the first screenful only: the repository holds every image, and each layout change rewrites them
+            // The screen as it opens, then one image per further screenful down to the end of what scrolls, at every font
             var page = 1
+            val faults = mutableListOf<String>()
             while (true) {
                 val file = if (page == 1) "${name}_$font" else "${name}_p${page}_$font"
                 val shot = screen(file)
@@ -203,9 +208,12 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
                     masks().forEach { region -> RegionIterator(region).let { while (it.next(r)) drawRect(r, paint) } }
                 }
                 shot.captureRoboImage("src/testDebug/screenshots/$file.png", options)
-                if (!paged || fontScale > 1.3f || !scrollOnePage()) break
+                faults += TextFitAudit.audit(windows()).map { "$file: $it" }
+                if (!paged || !scrollOnePage()) break
                 check(++page <= MAX_PAGES) { "$name at font $fontScale scrolls past $MAX_PAGES screenfuls" }
             }
+            // After every image is written, so a recording run still saves them all
+            TextFitAudit.assertNone(name, fontScale, faults.distinct())
         } finally {
             controller.pause().stop().destroy()
             idle(8)
@@ -234,7 +242,8 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
 
     /**
      * What changes from run to run and says nothing about layout, painted over in screen pixels (each box keeps its size):
-     * - the debug build's source revision in Settings' ABOUT line ("· debug 1549b7e*"), new with every commit;
+     * - the debug build's source revision, new with every commit, wherever a screen shows it (Settings' ABOUT line draws a
+     *   fixed label instead, [pinnedVersion]);
      * - the header's LIVE pill: its dot pulses for ever, and how far it has got when the image is taken depends on how long
      *   Robolectric waits for background work first (seen on pages after a scroll), so it differed between runs.
      * A box covers only what shows of its window: a dialog drawn over it hides the part under the dialog's content (What's
@@ -363,21 +372,36 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
         Frame(3, driving) { TripPage(DriveState(), driving, UserPrefs(), settled = false) }
     }
 
+    /** TRIP's delete confirmation (#631) over the TRIP page, as a swipe on a drive opens it. */
+    @Test fun tripDelete() = shoot("trip_delete", driving, paged = false) {
+        Frame(3, driving) {
+            TripPage(DriveState(), driving, UserPrefs(), settled = false)
+            // A fixed drive: 20 km (12.4 mi) on a fixed date, never "today" (the test clock's TZ is UTC)
+            DeleteTripDialog(
+                title = deleteTripTitle(DriveEntity(startTime = 1_795_780_800_000L, distanceKm = 20.0), UserPrefs(),
+                    nowMs = 1_795_780_800_000L + 3 * 86_400_000L),
+                onConfirm = {}, onDismiss = {},
+            )
+        }
+    }
+
     @Test fun garage() = shoot("garage", driving) {
         Frame(4, driving) { GaragePage(debugLines = emptyList(), vs = driving, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) }
     }
 
-    @Test fun diag() = shoot("diag", driving, before = { clickText("DIAG") }) {
-        Frame(4, driving) { GaragePage(debugLines = emptyList(), vs = driving, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) }
-    }
+    /**
+     * Settings' ABOUT strip with a fixed debug label: the build's own ("… · debug <commit>*") wraps beside UPDATES, so its
+     * length (the dirty star) would move the strip's height between a working tree and CI (#594).
+     */
+    private val pinnedVersion = com.openrs.dash.update.BuildInfo.settingsLabel("2.2.7-nightly.20261123", 99, "debug", "0000000", dirty = false)
 
     @Test fun settings() = shoot("settings", driving) {
-        Frame(0, driving) { SettingsDialog(onDismiss = {}) }
+        Frame(0, driving) { SettingsDialog(onDismiss = {}, versionLabel = pinnedVersion) }
     }
 
     /** Settings → UNITS: the region presets, every unit row and the TPMS thresholds. */
     @Test fun settingsUnits() = shoot("settings_units", driving, before = { clickText("UNITS") }) {
-        Frame(0, driving) { SettingsDialog(onDismiss = {}) }
+        Frame(0, driving) { SettingsDialog(onDismiss = {}, versionLabel = pinnedVersion) }
     }
 
     /** What's New: the first screenful only (the list below is release-note text, one style throughout). */

@@ -21,7 +21,7 @@ paths:
 - **TRIP map: created on TRIP, then retained** — the pager composes neighbouring pages, so `TripPage` creates `DriveMap`
   only once TRIP is the settled page and then pins itself: one MapView for the activity's life. Off screen its lifecycle
   is capped at CREATED and its inputs are held, so anything infinite-animated or modal inside TRIP must gate on `visible`
-  (rec pulse, lap timer, post-drive summary sheet)
+  (rec pulse, lap timer, post-drive summary sheet, every 1 s `wallClockMs()` clock: `TripHiddenRecompositionTest`, #629)
 - **Navigation swipe + TRIP map isolation** — pager swipe is disabled while a finger is on the map (`onMapTouched` →
   `mapTouched` in MainActivity). `nestedScroll` does NOT work for this: Google Maps is an `AndroidView` that dispatches no
   Compose nested-scroll events, so the map Box's `pointerInput` monitors (does NOT consume) touches. The Google logo cannot
@@ -59,8 +59,18 @@ paths:
   running. Never back them with one "latest job" slot: a later drive's quicker save, or a start cancelled by STOP, would
   hide an earlier save that is still writing, and the foreground service could be released under it
 - **A parked drive adds no distance (#335)** — the loop drops a GPS step only while `DriveState.carParked` (fresh 0x130
-  speed of 0); a car with no known speed keeps its steps (`ParkedDistanceTest`, `SpeedStampConnectResetTest`)
+  speed of 0); a car with no known speed keeps its steps (`ParkedDistanceTest`, `NewConnectionServiceTest`)
 - **A drive's summary is built one way (#321)** — STOP, the export of a drive still recording and a drive closed at the
   next launch all go through `DriveRecorder.summarize`. The aggression score covers every stored point of the drive (the
   owner, on #321). Never read the run's accumulators from outside the loop while it runs: an export reads the loop's
   published `SummaryParts` (`DriveSummaryOneRuleTest`)
+- **A stored speed is a current 0x130 reading or none (#515)** — the loop stores `DriveState.freshSpeedKph` (stamp at most
+  `BoostRule.LINK_FRESH_MS` old), else `DrivePointEntity.NO_SPEED` (−1). Any new reader of a stored point's speed goes
+  through `speedReadingKph()`: exports write an empty field, the drive's average / top speed leave it out, and a point
+  with no speed is never parked. Points from before #515 always hold a value (`RecorderStaleSpeedTest`)
+- **A process death loses at most the point being written (#512)** — the loop writes every point as it is recorded
+  (`POINTS_PER_FLUSH` = 1; batch tests pass `pointsPerFlush`) and every `CHECKPOINT_MS` writes `summarize`'s live summary
+  to the open row (endTime stays 0, score left to the close), so a drive closed at the next launch keeps it. A new
+  per-drive in-memory figure goes into `summarize`'s live branch, or a crash loses it. Each completed lap rewrites the
+  drive's one lap session (`LapTimer.lapsSoFar`), and STOP replaces it (written first, older removed after; no laps removes
+  it). The drive started after the restart is a separate drive (#512) (`RecorderProcessDeathTest`)

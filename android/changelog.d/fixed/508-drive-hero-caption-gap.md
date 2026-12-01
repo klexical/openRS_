@@ -1,0 +1,1 @@
+- **DRIVE's hero captions keep a gap before the unit** — At 360 dp and font 1.3 the ENGINE and SPEED heroes read "ENGINERPM" and "SPEEDkm/h". Caption and unit now keep at least 4 dp between them on one line, drawn smaller together only when they don't fit (`InstrumentHero`, `DriveLargeFontFitTest`). (addresses [#508](https://github.com/klexical/openRS_/issues/508))

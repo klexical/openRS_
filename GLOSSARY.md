@@ -101,10 +101,21 @@ answered or a set time has passed, so each answer's delay can be read from the s
 starts with it off.
 _Avoid_: Capture mode, debug mode, slow polling
 
+**Live telemetry**:
+What the app currently knows about the car on the current connection: the latest readings, and the running figures
+worked out from them (fuel economy, knock count, boost sweep, performance timer, thermal readiness). Every new
+connection starts it again, however the connection began: each reading is "not received" until that connection reads it,
+and the running figures restart, except the session knock log and knock count, which carry on across a connection the
+app starts by itself and start fresh when the user starts one (Connect, RETRY); thermal readiness starts over whenever
+the link goes down, not at the new connection itself. The user's reset does the same and also clears the session peaks,
+the knock log and count, and thermal readiness, without touching the connection. In demo mode it holds simulated
+readings.
+_Avoid_: Session (a session is the diagnostic log), telemetry session, live session
+
 ### Exports
 
 **Diagnostic export**:
-The ZIP made from the DIAG tab: the diagnostic record of the current connection, with the open drive folded in when one
+The ZIP made from GARAGE (CAPTURE & SHARE SNAPSHOT): the diagnostic record of the current connection, with the open drive folded in when one
 is open. "Snapshot" is only the word on its button.
 _Avoid_: Snapshot (for the file)
 

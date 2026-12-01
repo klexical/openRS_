@@ -134,7 +134,7 @@ for editing them:
 | `can-decoding.md` | CAN decoding and VehicleState | `CanDecoder.kt`, `VehicleState.kt`, `DemoSimulator.kt`, `PullTracker.kt`, `Knock*.kt`, `data/Drive*.kt`, `OilPtuMapping*`, `DriveRecorder.kt`, their tests, `test/resources/dbc/` |
 | `obd-polling.md` | OBD Mode 22 polling, decoders and freshness | `Obd*.kt`, `PcmPollSchedule.kt`, `PidRegistry.kt`, `NrcTracker.kt`, `CanDecoder.kt`, `SlcanConnection.kt`, `CanDataService.kt`, `ObdMerge.kt`, `FreshnessGate.kt`, `VehicleState.kt`, `*ModeProvenance*`, `PowerPage.kt`, `CustomDashPage.kt`, the PID assets, their tests |
 | `boost.md` | Boost / TIP rule (#207) | any `*Boost*` file, `DrivePage.kt`, `CustomDashPage.kt`, `HudOverlayService.kt`, `DriveRecorder.kt`, `KnockScatter.kt`, `KnockCapture.kt`, `ui/trip/`, `web/src/lib/boost.ts` |
-| `connection-link.md` | Connection, SLCAN link, service ownership, firmware commands | `Slcan*.kt`, transports, `AdapterProbe.kt`, `AdapterNetworkFinder.kt`, `ReceptionStall.kt`, `ObdResponseParser.kt`, `PidRegistry.kt`, `FirmwareApi.kt`, `DriveCommand.kt`, `EscCommand.kt`, `CanDataService.kt`, `Link*.kt`, `ConnectionSetup.kt`, `CanDecoder.kt`, `ObdMerge.kt`, `DemoSimulator.kt`, `DriveModeDock.kt`, `MorePage.kt`, `SettingsSheet.kt`, `BleDeviceDraft.kt`, `MainActivity.kt`, `ObdConstants.kt`, `ForegroundController.kt`, `firmware/`, their tests |
+| `connection-link.md` | Connection, SLCAN link, service ownership, firmware commands | `Slcan*.kt`, transports, `AdapterProbe.kt`, `AdapterNetworkFinder.kt`, `ReceptionStall.kt`, `ObdResponseParser.kt`, `PidRegistry.kt`, `FirmwareApi.kt`, `DriveCommand.kt`, `EscCommand.kt`, `CanDataService.kt`, `Link*.kt`, `ConnectionSetup.kt`, `CanDecoder.kt`, `ObdMerge.kt`, `DemoSimulator.kt`, `ModeStage*.kt`, `MorePage.kt`, `SettingsSheet.kt`, `BleDeviceDraft.kt`, `MainActivity.kt`, `ObdConstants.kt`, `ForegroundController.kt`, `firmware/`, their tests |
 | `ble.md` | BLE GATT transport and picker | `Ble*.kt`, `BleDevicePickerDialog.kt`, `SlcanConnection.kt`, `*Ledger*`, `WriteOutcome.kt`, their tests |
 | `recorder-trip.md` | Drive recorder, laps and the TRIP tab | `DriveRecorder.kt`, `data/Drive*.kt`, lap files, `ui/trip/` (incl. `TripPage.kt`), `TripPreview.kt`, `MainActivity.kt`, `DriveExportBuilder.kt`, their tests |
 | `diagnostics.md` | DTC scans, DID prober, diagnostic export | `diagnostics/`, `DiagPage.kt`, `SlcanConnection.kt`, `*Ledger*`, `CanDataService.kt`, `DidProberSection.kt`, `PidBrowserSection.kt`, `data/Dtc*.kt`, their tests |
@@ -187,6 +187,7 @@ adb shell am start --activity-single-top -n com.openrs.dash.debug/com.openrs.das
 #   trippreview = history | selected | recording | paused | summary | compare | replay | export | off — TRIP with in-memory sample drives
 #          summary:N — sample drive N's summary (thermal records: 1 Custom · 2 STREET → RACE · 3 TRACK · 4 legacy · 5 none ·
 #          6 early record: START missing, END above the peak → "—")
+#          recording:N — a recording with N recent points at 1 Hz (recording:3600 = #520's hour-long drive)
 #          (demo/TripPreview.kt; negative ids, every write path no-ops for them; nothing reaches Room)
 # Smaller phone check: adb shell wm size 1080x2160 && adb shell wm density 480  (360×720 dp; `reset` both after)
 # Cold start with an extra: am start -S -n … --es demo idle   (without -S the intent is only brought to front)
@@ -195,7 +196,8 @@ adb shell am start --activity-single-top -n com.openrs.dash.debug/com.openrs.das
 In demo mode the header pill always says DEMO (`DEMO · RCN` during LOSS) — never drop the simulation label.
 
 On a pull request, the label `emulator-smoke` runs the same demo-mode walk on an API 36 emulator in GitHub Actions
-(`.github/workflows/emulator-smoke.yml`, `android/scripts/demo-smoke.sh`; `.claude/rules/build-release.md`).
+(`.github/workflows/emulator-smoke.yml`, `android/scripts/demo-smoke.sh`; `.claude/rules/build-release.md`), reports TRIP's
+frame timing against DRIVE's (#520) and keeps demo screenshots as a 7-day run artifact.
 
 Keys: `android/local.properties` (`MAPS_API_KEY`, `OPENWEATHER_API_KEY`) or the same names in the environment — optional for
 local builds (#235); `android/keystore.properties` for release signing.

@@ -20,7 +20,7 @@ paths:
   (`DiagnosticExportDtcSnapshotTest`)
 - **DTC scan truth (#215)** — a module is OK only for a valid positive `59 02 …` reply (`DtcReply.classify`). The export
   record is published only through `DiagnosticLogger.dtcScans` (`DtcScanLedger`): never write a DtcScanRecord directly,
-  and DIAG's screen, export and header count publish only when the ledger accepts the ticket (`DtcScanView`). Emulated
+  and GARAGE's screen, export and header count publish only when the ledger accepts the ticket (`DtcScanView`). Emulated
   only: no real-module capture (#215). Freeze-frame sub-function numbering (app 04 / 05 vs ISO 03 / 04) is unverified,
   best-effort
 - **Share intents set ClipData** (`DiagnosticExporter.shareClip`) beside `EXTRA_STREAM` — `createChooser` only passes the
@@ -33,7 +33,7 @@ paths:
   name + MAC); non-frame adapter lines are counted, never logged
 - **DTC scan writes and retries (#215)** — every scan write goes through `send(module, DtcStage, frame)` and a failed one
   reads its failure word, never `sent`; `DtcRawScan.statusWithoutReply` is the one rule for progress and result. A retry
-  carries its own note (`DtcScanLedger.withNote`), and DIAG's NOT SCANNED row reads the displayed result
+  carries its own note (`DtcScanLedger.withNote`), and GARAGE's NOT SCANNED row reads the displayed result
   (`DtcScanView.notScannedText`), never `DiagnosticLogger.lastDtcScan` (a newer scan would label an older row)
 - **DID prober (#249)** — the scan runs in `diagnostics/DidProbeScan.kt`; `DidProberSection` only starts it and shows the end.
   - A failed query never reaches the UI scope: it ends the scan as `DidProbeEnd.Failed` with one sanitized `PROBE` event.
@@ -68,7 +68,7 @@ paths:
     same run mask at export read time, but only once the VIN is known, so an export written before the VIN is decoded keeps
     a probe reply's bytes (cold start only; pinned by a limit test). Raw log bytes → `00` with ID / DLC / timing kept;
     inventory, trace and probe CSV → `**`.
-  - **Limits.** DIAG still shows the VIN and the DID prober's on-screen list still shows the reply bytes — never claim the
+  - **Limits.** GARAGE still shows the VIN and the DID prober's on-screen list still shows the reply bytes — never claim the
     app hides it. Older ZIPs on the device are untouched: exports made before this masking can hold the VIN (#260). A
     test that scans an export for the VIN proves nothing unless the fake adapter sends 0x405.
 - **The raw log holds the app's own requests (#209)** — every CAN frame the app writes is one `# TX` comment line in the
@@ -114,7 +114,7 @@ paths:
     bytes in the raw log, the inventory and the trace, and a probe reply exported before any ID is known keeps its bytes.
   - **0x398:** its last `TEXT_398_BYTES` (6) data bytes are masked in every frame, text or not; whether the text identifies
     the car is the owner's open question on #527.
-  - **Limits:** the app keeps and maps the real IDs; DIAG's DID prober list on screen still shows the reply bytes. Exports
+  - **Limits:** the app keeps and maps the real IDs; GARAGE's DID prober list on screen still shows the reply bytes. Exports
     made before this masking hold the IDs (`ExportTpmsIdMaskTest`)
 - **The crash record is written minimal first (#511)** — `CrashTelemetryBuffer.flushToFile` writes the exception,
   message, stack, thread, build and heap, ending `"snapshotsWritten": false`, before it formats any snapshot; the full
@@ -126,4 +126,12 @@ paths:
   `crash_telemetry_<ts>.json`, then `_2`, `_3` … in the same second), so threads failing together on a full heap never
   share one. A crash file that is empty or not valid JSON can mean the handler ran out of memory or was killed during
   the minimal write, not that the format changed. The out-of-memory case is simulated at the snapshot seam, never on a
-  real full heap (`CrashRecordFullHeapTest`, `CrashFileNameTest`, `CrashHistoryClearTest`)
+  real full heap (`CrashRecordFullHeapTest`, `CrashFileNameTest`, `CrashHistoryClearTest`). The handler's own first step
+  drops `CrashReporter`'s heap reserve (#552), so nothing in the handler may allocate before that line; a full heap is
+  filled for real only in a child JVM (`CrashHandlerHeapReserveTest`), after the handler's classes are loaded
+- **UI timing per FPS-timeline sample (#630)** — each `fpsTimeline` point carries `uiMainWakes`, `uiMainLateOver50`,
+  `uiFrames`, `uiFramesOver32`, `uiFramesOver100` (counts since the previous sample, `UiSampler`), `uiTab` (the settled
+  tab, `DiagnosticLogger.settledPage` from MainActivity) and `uiTripMapCreated` (TripPage); the summary rolls them up per
+  minute, at most 60 rows (`uiRollUpLines`). Counts and offsets only, reset with the #421 counters at `sessionStart`;
+  additive (no schema bump; Sapphire's import reads only `relMs` / `fps`). A new key here is a change to what is exported:
+  the owner's call (`UiSampleExportTest`)

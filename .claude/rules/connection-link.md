@@ -26,7 +26,7 @@ paths:
   - "**/com/openrs/dash/data/ObdMerge.kt"
   - "**/com/openrs/dash/demo/DemoSimulator.kt"
   - "**/com/openrs/dash/ui/BleDeviceDraft.kt"
-  - "**/com/openrs/dash/ui/DriveModeDock.kt"
+  - "**/com/openrs/dash/ui/ModeStage*.kt"
   - "**/com/openrs/dash/ui/MorePage.kt"
   - "**/com/openrs/dash/ui/SettingsSheet.kt"
   - "**/firmware/**"
@@ -39,6 +39,7 @@ paths:
   - "**/android/app/src/test/java/com/openrs/dash/*ModeAttribution*"
   - "**/android/app/src/test/java/com/openrs/dash/*ModeProvenance*"
   - "**/android/app/src/test/java/com/openrs/dash/*Esc*"
+  - "**/android/app/src/test/java/com/openrs/dash/*ModeStage*"
   - "**/android/app/src/test/java/com/openrs/dash/*Connection*"
   - "**/android/app/src/test/java/com/openrs/dash/*Firmware*"
   - "**/android/app/src/test/java/com/openrs/dash/*Transport*"
@@ -49,7 +50,7 @@ paths:
 - Firmware REST POST `/api/frs` returns `{"ok":false,"busy":true}` when a drive mode change is in progress — app must handle this
 - Android 10+ silently routes new sockets through cellular when WiFi has no internet — `WiFiFirmwareApi` uses `Network.socketFactory` via `ConnectivityManager` to force all traffic on WiFi, and the SLCAN transports (TCP and WebSocket) open their sockets and resolve the host through the adapter network's socket factory and lookup (#324). BLE transport avoids this entirely (not a "network" in Android's routing model)
 - **Firmware commands never throw** — every `FirmwareCommandSender` keeps failures inside its `Result` (cancellation
-  still propagates): the UI launches (DriveModeDock, MorePage ESC) have no catch, so an escaped exception ends the
+  still propagates): the UI launches (the Mode stage) have no catch, so an escaped exception ends the
   process (`BleCommandSendFailureTest`)
 - **SLCAN framing is exact, per connection (#251)** — a frame line's data is exactly DLC × 2 hex digits, or DLC × 2 + 4
   only once `SlcanFraming` has locked the connection to timestamped; never accept "+4" statelessly: a spliced line and a
@@ -78,17 +79,18 @@ paths:
 - **ESC confirmation (#125)** — the adapter's OK is acceptance only. `EscCommand` confirms only from the last two 0x1C0
   frames both reporting the requested mode, both after the request on the same `connectionEpoch` (`EscRuleCTest`,
   `EscStampThrottleTest`); the 3 s added to the firmware's press plan is unmeasured. OBD merges must not bring back a
-  removed ESC frame key (the filter in `ObdMerge`). The firmware saves boot ESC only for a CAN-confirmed change
-  (`firmware/tests/run.sh` runs the real `focusrs.c`). Firmware detection ≠ control capability, and the label is not to
+  removed ESC frame key (the filter in `ObdMerge`). The firmware saves no ESC mode and restores none at start-up (#628;
+  `firmware/tests/run.sh` runs the real `focusrs.c`). Firmware detection ≠ control capability, and the label is not to
   be relied on in a car until #125's hardware acceptance
 - **ESC command while the state is unknown (#288)** — `EscCommand` sends nothing (Outcome.Refused) for an unknown target or
-  while the car's ESC state is unknown: no 0x1C0 on this connection, or raw 3. GARAGE disables its ESC chips then.
+  while the car's ESC state is unknown: no 0x1C0 on this connection, or raw 3. The Mode stage disables its ESC chips then.
 - **Drive-mode confirmation (#252)** — the adapter's OK is "ACCEPTED". `executeDriveModeChange` confirms only from CAN
   observed after the request on the same link generation (0x1B0, and for Sport / Track also documented 0x420 details;
   `DriveModeConfirmTest`, `ModeAttributionReplayTest`, `CommandReconnectTest`).
   - No automatic correction (owner): when the wait ends with the car in another mode, the app asks ("Car is in Track. You
     asked for Sport.") and only the driver's tap sends again. The question comes only at the window's end (Track via
-    Sport must not raise it); closing the dock during the wait ends it with no question and no verdict.
+    Sport must not raise it); closing the Mode stage (or changing tab) during the wait ends it with no question and no
+    verdict.
   - A confirmation states the car's mode after the request, not that the app caused it: a manual selection looks
     identical, and the mode button's 0x305 bit (byte 4, mask 0x04, seen set for one press only, parked, #304) does not
     show who caused a change, so `driveModeButtonPressed` proves nothing
@@ -131,8 +133,23 @@ paths:
   throwable, no `e.message` in `Log`, an event or an export; and it reads at most `WicanApi.MAX_REPLY_CHARS` of a reply's
   body, never a buffer sized by the reply's `Content-Length`, and its status line and headers through `WicanApi.HeadReader`
   (`MAX_HEAD_CHARS` in all), never a bare `readLine()` (`FirmwareHttpBodyLimitTest`, #535).
-  - Two accepted exceptions, kept so the export's text does not change in #370: `FirmwareApi.post` (`/api/frs`) fails
-    with the reply's status line, which reaches the DM_CMD / ESC events, the export and the screen; the WebSocket upgrade
-    (`WebSocketSlcanTransport`) fails with up to 80 characters of the reply's headers, which reach the STATE event and
-    the export. Both carry no body, both pass through `LogText.sanitize` before an event, and no credential has been seen
-    in either. Cutting them to the status code changes export text and is a change of its own
+  - A failed firmware command (`FirmwareApi`, `BleFirmwareApi`) reads one of the fixed `FirmwareFailure` texts, with at
+    most the HTTP status code's three digits or a Bluetooth GATT status's digits (the export's diagnostic tail, #263);
+    `DriveCommand` and `EscCommand` show and log only that text (`FirmwareFailure.textOf`: any other exception reads
+    `FAILED` plus that GATT tail). The WebSocket upgrade fails with
+    `Upgrade failed: HTTP <code>` only; `AdapterProbe` reads that prefix (`FirmwareErrorTextTest`, #604)
+- **The adapter sends nothing to the car at start-up (#628, #643, owner decisions)** — `frs_boot_apply_task` restores
+  no drive mode or ESC, presses no start-stop button and sends no ABS UDS probe (`absReachable` is gone); the
+  firmware saves neither mode (it erases the `rs_bootmode` / `rs_esc` keys older firmware left) and a drive-mode or ESC
+  press happens only on a request from the app. The start-stop kill setting stays, but nothing presses start-stop, at
+  start-up or on a `killASS` request, until a start-stop state signal is found (#642, owner decision): a blind press
+  toggles, so it could turn start-stop back on (`test_ass_kill.c`).
+  Any new start-up action that sends a frame to the car is the owner's decision first. Host test: `test_boot_apply.c`
+  in `firmware/tests/run.sh`; the car check is #628's
+- **Car commands need changed link passwords (#640, owner decision)** — the firmware refuses drive-mode, ESC and
+  start-stop kill commands while the adapter's Wi-Fi password or Bluetooth PIN is a factory default, and while no check
+  is registered (`frs_car_commands_locked()`; the config server patch registers `openrs_link_defaults`). Any new command
+  that sends a frame to the car, on any transport, checks it first. The app shows `FirmwareFailure.LINK_DEFAULTS` for
+  `+FRS:LOCKED` / `{"locked":true}`. Data reading stays open: the lock protects the car commands, the passwords protect
+  the links. Host tests: `test_links_locked.c`, `test_link_lock_patch.py`; app: `FirmwareErrorTextTest`,
+  `BufferBoundsTest`. Whether the Bluetooth link enforces the PIN on the car is a hardware check (#640)

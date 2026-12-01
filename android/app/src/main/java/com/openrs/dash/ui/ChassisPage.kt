@@ -257,12 +257,11 @@ import kotlin.math.roundToInt
 
         // ── TPMS footer: low-pressure alert threshold + last updated ──
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        SplitRow(
             // This is the low-pressure alert (UserPrefs.tireLowPsi), not a recommended pressure.
-            InstrumentMeta("LOW ALERT < ${p.displayTire(lowThreshold)} ${p.tireLabel}")
-            Spacer(Modifier.weight(1f))
-            InstrumentMeta(tpmsFooterText(vs.tpmsLastUpdate, nowMs))
-        }
+            start = { InstrumentMeta("LOW ALERT < ${p.displayTire(lowThreshold)} ${p.tireLabel}") },
+            end = { InstrumentMeta(tpmsFooterText(vs.tpmsLastUpdate, nowMs)) },
+        )
 
         // ── Wheel Rotation Counts (CAN 0x1E0) ──
         val hasRotation = vs.wheelRotFL > 0 || vs.wheelRotFR > 0 || vs.wheelRotRL > 0 || vs.wheelRotRR > 0
@@ -348,10 +347,11 @@ private fun TyreCell(
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
         InstrumentLabel(positionName, color = if (level.isAlert) levelColor(level) else Dim)
-        Row(verticalAlignment = Alignment.Bottom) {
+        // The unit beside the pressure, or under it where both don't fit the card (at font 2.0 "psi" stacked one letter
+        // per line)
+        androidx.compose.foundation.layout.FlowRow(itemVerticalAlignment = Alignment.Bottom) {
             DriveNum(if (psi < 0) "—" else p.displayTire(psi), 26.sp, if (stale) Dim else levelColor(level))
-            Spacer(Modifier.width(3.dp))
-            InstrumentMeta(p.tireLabel, Modifier.padding(bottom = 4.dp))
+            InstrumentMeta(p.tireLabel, Modifier.padding(start = 3.dp, bottom = 4.dp))
         }
         // Always one status line (STALE / WARMING / pressure change / blank) so all four cards match in height.
         InstrumentMeta(tyreStatusText(tyre, deltaText), color = if (stale) WarnInk else Dim)
@@ -372,7 +372,14 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
     // Left = paint accent, right = its mid tier (green reads as "OK" everywhere else in the app).
     val rightColor = accentMid()
     val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
+    // The diagram's figures at most at font 1.3: larger, "4 lb·ft" ran past the screen's edge (pictureTextDensity)
+    val pictureDensity = pictureTextDensity()
+    val fontResolver = androidx.compose.ui.platform.LocalFontFamilyResolver.current
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val textMeasurer = if (pictureDensity === density) rememberTextMeasurer()
+        else androidx.compose.runtime.remember(pictureDensity, fontResolver, layoutDirection) {
+            androidx.compose.ui.text.TextMeasurer(fontResolver, pictureDensity, layoutDirection)
+        }
     val total = vs.totalRearTorque
     val avgF = (vs.wheelSpeedFL + vs.wheelSpeedFR) / 2
     val avgR = (vs.wheelSpeedRL + vs.wheelSpeedRR) / 2
@@ -625,11 +632,13 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
 
         // ── Torque value labels below wheels ──
         val leftNmM = textMeasurer.measure(leftNm, valueStyle.copy(color = accent))
-        drawText(leftNmM, topLeft = Offset(leftWheelX - leftNmM.size.width / 2f,
+        // Kept inside the diagram: centred under a wheel, a long figure at a large font ran past the card's edge
+        fun inside(x: Float, w: Int) = x.coerceIn(0f, maxOf(0f, size.width - w))
+        drawText(leftNmM, topLeft = Offset(inside(leftWheelX - leftNmM.size.width / 2f, leftNmM.size.width),
             midY + wheelR + 6.dp.toPx()))
 
         val rightNmM = textMeasurer.measure(rightNm, valueStyle.copy(color = rightColor))
-        drawText(rightNmM, topLeft = Offset(rightWheelX - rightNmM.size.width / 2f,
+        drawText(rightNmM, topLeft = Offset(inside(rightWheelX - rightNmM.size.width / 2f, rightNmM.size.width),
             midY + wheelR + 6.dp.toPx()))
     }
 
@@ -645,12 +654,12 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
                 row.forEach { (label, value, unit) ->
                     Column(Modifier.weight(1f)) {
                         if (label.isNotEmpty()) {
-                            InstrumentLabel(label)
+                            InstrumentLabel(label, Modifier.padding(end = 4.dp), fit = true)
                             Row(verticalAlignment = Alignment.Bottom) {
                                 DataNum(value, 18.sp, if (value.startsWith("—")) Dim else Frost)
                                 if (unit.isNotEmpty() && !value.startsWith("—")) {
                                     Spacer(Modifier.width(3.dp))
-                                    InstrumentMeta(unit, Modifier.padding(bottom = 2.dp))
+                                    InstrumentMeta(unit, Modifier.padding(bottom = 2.dp), fit = true)
                                 }
                             }
                         }
@@ -693,16 +702,19 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
         }
         val gPlotModifier = Modifier.widthIn(max = gPlotSide).fillMaxWidth().aspectRatio(1f)
             .align(Alignment.CenterHorizontally).padding(4.dp)
-        GForcePlot(
-            lateralG = animLatG,
-            longitudinalG = animLonG,
-            trail = gTrail.toList(),
-            peakLatG = vs.session.peakLateralG.toFloat(),
-            peakLonG = vs.session.peakLongitudinalG.toFloat(),
-            modifier = gPlotModifier,
-            dotColor = accent,
-            isConnected = vs.isConnected
-        )
+        // The plot's words at most at font 1.3: larger, they ran over each other in the fixed square (pictureTextDensity)
+        androidx.compose.runtime.CompositionLocalProvider(LocalDensity provides pictureTextDensity()) {
+            GForcePlot(
+                lateralG = animLatG,
+                longitudinalG = animLonG,
+                trail = gTrail.toList(),
+                peakLatG = vs.session.peakLateralG.toFloat(),
+                peakLonG = vs.session.peakLongitudinalG.toFloat(),
+                modifier = gPlotModifier,
+                dotColor = accent,
+                isConnected = vs.isConnected
+            )
+        }
 
         // V2: Steering angle arc — semicircle below G-force plot
         SteeringArc(
