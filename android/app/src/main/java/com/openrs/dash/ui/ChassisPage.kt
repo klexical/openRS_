@@ -759,8 +759,8 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
     }
 }
 
-/** One corner of the G-force chart: a caption, the large value with an optional side letter, and a small second line. */
-internal data class GForceCornerText(val label: String, val value: String, val side: String, val sub: String)
+/** One corner of the G-force chart: a caption, the large value, and a small second line. */
+internal data class GForceCornerText(val label: String, val value: String, val sub: String)
 
 /** The line under the chart that says which view is showing and how to change it. */
 internal fun gForceHint(live: Boolean, review: Boolean): String = when {
@@ -773,21 +773,23 @@ internal fun gForceHint(live: Boolean, review: Boolean): String = when {
  * The chart's four corners, in the order top-left, top-right, bottom-left, bottom-right: lateral, longitudinal, combined
  * g and yaw rate. Live shows the reading large with the session peak under it; [review] swaps them. Disconnected, every
  * value is a dash and no peak shows (a held last frame must not read as live).
+ *
+ * Readings are magnitudes with no L / R or ACC / BRK letter: which sign of 0x180's lateral g is a right-hand turn, and of
+ * 0x160's longitudinal g is acceleration, has no named source and is not confirmed on the car. Steering's sign has one
+ * (the DBC's SteeringAngleSign), so SteeringBar keeps L / R.
  */
 internal fun gForceCorners(vs: VehicleState, review: Boolean): List<GForceCornerText> {
-    if (!vs.isConnected) return listOf("LAT G", "LON G", "COMBINED", "YAW °/s").map { GForceCornerText(it, "— —", "", "") }
+    if (!vs.isConnected) return listOf("LAT G", "LON G", "COMBINED", "YAW °/s").map { GForceCornerText(it, "— —", "") }
     val reach = vs.session.gReach
     fun g(v: Double) = "%.2f".format(abs(v))
-    fun corner(label: String, liveText: String, side: String, peakText: String) =
-        if (review) GForceCornerText("PEAK $label", peakText, "", "LIVE $liveText" + if (side.isEmpty()) "" else " $side")
-        else GForceCornerText(label, liveText, side, "PEAK $peakText")
-    val latSide = when { vs.lateralG <= -0.03 -> "L"; vs.lateralG >= 0.03 -> "R"; else -> "" }
-    val lonSide = when { vs.longitudinalG <= -0.03 -> "BRK"; vs.longitudinalG >= 0.03 -> "ACC"; else -> "" }
+    fun corner(label: String, liveText: String, peakText: String) =
+        if (review) GForceCornerText("PEAK $label", peakText, "LIVE $liveText")
+        else GForceCornerText(label, liveText, "PEAK $peakText")
     return listOf(
-        corner("LAT G", g(vs.lateralG), latSide, g(vs.session.peakLateralG)),
-        corner("LON G", g(vs.longitudinalG), lonSide, g(vs.session.peakLongitudinalG)),
-        corner("COMBINED", g(vs.combinedG), "", g(reach.peakCombined.toDouble())),
-        corner("YAW °/s", "%.1f".format(abs(vs.yawRate)), "", "%.1f".format(reach.peakYaw)),
+        corner("LAT G", g(vs.lateralG), g(vs.session.peakLateralG)),
+        corner("LON G", g(vs.longitudinalG), g(vs.session.peakLongitudinalG)),
+        corner("COMBINED", g(vs.combinedG), g(reach.peakCombined.toDouble())),
+        corner("YAW °/s", "%.1f".format(abs(vs.yawRate)), "%.1f".format(reach.peakYaw)),
     )
 }
 
@@ -801,13 +803,7 @@ internal fun gForceCorners(vs: VehicleState, review: Boolean): List<GForceCorner
         val label = @Composable { InstrumentLabel(text.label) }
         val sub = @Composable { InstrumentMeta(text.sub, color = Mid) }
         if (bottom) sub() else label()
-        Row(verticalAlignment = Alignment.Bottom) {
-            DataNum(text.value, 26.sp, if (text.value.startsWith("—")) Dim else Frost)
-            if (text.side.isNotEmpty()) {
-                Spacer(Modifier.width(3.dp))
-                MonoLabel(text.side, 10.sp, LocalThemeAccent.current, FontWeight.Bold, modifier = Modifier.padding(bottom = 5.dp))
-            }
-        }
+        DataNum(text.value, 26.sp, if (text.value.startsWith("—")) Dim else Frost)
         if (bottom) label() else sub()
     }
 }
