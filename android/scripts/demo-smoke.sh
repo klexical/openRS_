@@ -3,7 +3,8 @@
 # booted emulator (start-emulator.sh), for .github/workflows/emulator-smoke.yml. Drives the app as a user does, through
 # adb only: no screen file is touched and no adapter is needed (demo mode, .claude/rules/demo-mode.md).
 #   1. The Play Store is disabled (fresh Play-services images kill the app, .claude/rules/build-release.md), the screen is
-#      set to 1080x2400 at 420 dpi (about 411 x 914 dp), the APK is installed with its runtime permissions granted (-g: no
+#      set to 864x1920 at 336 dpi (411 x 914 dp; the runner's emulator panel is 1080x1920, and a
+#      size larger than the panel is not applied, so every size here fits inside it), the APK is installed with its runtime permissions granted (-g: no
 #      permission dialog covers the app), and the installed file's SHA-256 must equal the APK's.
 #   2. The log is cleared BEFORE the cold start (`am start -S … --es demo driving`), so every log check covers the run.
 #   3. Demo is paused (`--es demo at:2.5`) for the UI reads: `uiautomator dump` needs an idle screen, and live demo values
@@ -23,8 +24,8 @@
 #      compare tabs within one run; they are not a phone's. The run states a verdict: when DRIVE's own median frame is
 #      over 32 ms the emulator is too slow to judge #520 at all, and the table says so instead of a comparison.
 #   8. Large fonts (#293, #508, #559): for each pass of SMOKE_FONT_PASSES ("<dp>:<font scale>", by default 360 dp at
-#      1.3 and 2.0, and 411 dp at 2.0), the screen is set to that width (360 dp: 1080x2160 at 480 dpi, 411 dp: 1080x2400
-#      at 420 dpi) and the system font to that scale (`settings put system font_scale`, which recreates the activity in
+#      1.3 and 2.0, and 411 dp at 2.0), the screen is set to that size (360 dp: 960x1920 at 427 dpi, 360 x 720 dp; 411 dp:
+#      864x1920 at 336 dpi, 411 x 914 dp; each read back from `wm size`) and the system font to that scale (`settings put system font_scale`, which recreates the activity in
 #      the same process), DRIVE is paused mid-pull (`--es demo at:9.5` in demo driving), each tab is read and
 #      photographed, and on TRIP the recording, paused and replay samples (the chips over the route card, #293; the
 #      replay's controls, #559). Each of those UI reads is checked for texts drawn over each other or run together
@@ -238,6 +239,15 @@ frames() {
   echo "Frames $1: $total in ${FRAMES_S} s; janky ${janky:-?}; over 32 ms ${over:-?} ($pct); 50th ${p50:-?} ms, 90th ${p90:-?} ms, 99th ${p99:-?} ms"
   summary "| $1 | $total | ${janky:-?} | ${over:-?} ($pct) | ${p50:-?} / ${p90:-?} / ${p99:-?} ms |"
 }
+# screen_is <WxH> <where>: the size `wm size` reports in force (its override, else the panel) is WxH; a size the device
+# did not apply (larger than its panel: the runner's 1080x1920 kept every screenshot 1920 px tall) fails here
+screen_is() {
+  local got
+  call "reading the screen size $2" shell wm size
+  got=$(sed -n 's/^Override size: *\([0-9]*x[0-9]*\).*/\1/p' <<<"$OUT" | head -n 1)
+  [ -n "$got" ] || got=$(sed -n 's/^Physical size: *\([0-9]*x[0-9]*\).*/\1/p' <<<"$OUT" | head -n 1)
+  [ "$got" = "$1" ] || fail "the screen size $2 is ${got:-unknown}, not $1 (wm size did not apply)"
+}
 # close_whatsnew <where>: What's New's GOT IT, when the last UI read shows the dialog, then a read without it
 close_whatsnew() {
   [ "$(fact whatsnew)" != none ] || return 0
@@ -259,12 +269,13 @@ text_check() {
 # font_pass <dp> <scale>: one large-font pass (header item 8)
 font_pass() {
   local dp="$1" scale="$2" size dens where t xy p
-  case "$dp" in 360) size=1080x2160; dens=480 ;; 411) size=1080x2400; dens=420 ;;
+  case "$dp" in 360) size=960x1920; dens=427 ;; 411) size=864x1920; dens=336 ;;
     *) fail "SMOKE_FONT_PASSES: no screen for $dp dp (360 or 411)" ;; esac
   [[ "$scale" =~ ^[0-9]+(\.[0-9]+)?$ ]] || fail "SMOKE_FONT_PASSES: '$scale' is not a font scale"
   where="at font $scale, $dp dp"
   call "setting the screen size $where" shell wm size "$size"
   call "setting the screen density $where" shell wm density "$dens"
+  screen_is "$size" "$where"
   call "setting the font scale $where" shell settings put system font_scale "$scale"
   UI_DPI="$dens"
   pause "after the font change $where" "$SETTLE_S"
@@ -299,8 +310,9 @@ need_demo() { [ "$(fact demo)" = 1 ] || fail "$1: no DEMO label in the UI dump (
 STEP="setting up"
 timeout "$ADB_LIMIT_S" adb shell pm disable-user --user 0 com.android.vending >/dev/null 2>&1 \
   || echo "Play Store not disabled (not on this image, or adb failed)"
-call "setting the screen size" shell wm size 1080x2400
-call "setting the screen density" shell wm density 420
+call "setting the screen size" shell wm size 864x1920
+call "setting the screen density" shell wm density 336
+screen_is 864x1920 "at the start"
 # A UI read finds no window ("null root node") while the screen sleeps or the keyguard is up: wake it, keep it on, unlock
 call "waking the screen" shell input keyevent KEYCODE_WAKEUP
 call "keeping the screen on" shell svc power stayon true
@@ -385,8 +397,8 @@ intent trippreview off
 if [ -n "$FONT_PASSES" ]; then
   for fp in $FONT_PASSES; do font_pass "${fp%%:*}" "${fp#*:}"; done
   UI_DPI=""
-  call "putting the screen size back" shell wm size 1080x2400
-  call "putting the screen density back" shell wm density 420
+  call "putting the screen size back" shell wm size 864x1920
+  call "putting the screen density back" shell wm density 336
   call "putting the font scale back" shell settings put system font_scale 1.0
   pause "after putting the font back" "$SETTLE_S"
   echo "Large fonts: $FONT_DONE passes, $FONT_READS screens read, $FAULTS text faults"

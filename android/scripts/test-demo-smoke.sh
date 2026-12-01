@@ -71,6 +71,10 @@ dump() {
 }
 case "$*" in
   "shell pm disable-user"*)   : ;;
+  "shell wm size")            echo "Physical size: 1080x1920"
+                              if [ -f "$S/size" ]; then echo "Override size: $(cat "$S/size")"; fi ;;
+  "shell wm size "*)          a="$*"; echo "${a#shell }" >> "$S/screen"
+                              [ "${FAKE_SIZE_STUCK-}" = 1 ] || echo "${a##* }" > "$S/size" ;;
   "shell wm "*)               a="$*"; echo "${a#shell }" >> "$S/screen" ;;
   "shell settings put system font_scale "*) a="$*"; echo "font ${a##* }" >> "$S/screen" ;;
   "shell input keyevent "*)   : ;;
@@ -248,7 +252,7 @@ rm -rf "$WORK/shots"; mkdir -p "$WORK/shots"
 if run_case "large fonts: each pass sets the screen and the font, reads and photographs every tab and three TRIP samples, then puts them back" \
     0 "$APK" SMOKE_SHOTS_DIR="$WORK/shots" "SMOKE_FONT_PASSES=360:2.0 411:1.3"; then
   why=""
-  want="wm size 1080x2400|wm density 420|wm dismiss-keyguard|wm size 1080x2160|wm density 480|font 2.0|wm size 1080x2400|wm density 420|font 1.3|wm size 1080x2400|wm density 420|font 1.0"
+  want="wm size 864x1920|wm density 336|wm dismiss-keyguard|wm size 960x1920|wm density 427|font 2.0|wm size 864x1920|wm density 336|font 1.3|wm size 864x1920|wm density 336|font 1.0"
   [ "$(tr '\n' '|' < "$WORK/state/screen" | sed 's/|$//')" = "$want" ] || why+="screen and font calls: $(tr '\n' '|' < "$WORK/state/screen"); "
   # after the frame timing: per pass driving, the mid-pull pause, three samples, off; then the end's pause
   want="off driving at:9.5 recording paused replay off driving at:9.5 recording paused replay off at:2.5"
@@ -285,6 +289,8 @@ if run_case "large fonts: texts over each other or run together fail the run at 
 fi
 run_case "large fonts: without passes, the default run checks no text" 0 "$APK" FAKE_OVERLAP=1 \
   && { ! grep -q -F "font_scale" "$WORK/calls" && ! has "text faults" && pass || bad "a font pass ran"; }
+run_case "a screen size the device does not apply fails, naming it" 1 "$APK" FAKE_SIZE_STUCK=1 \
+  && expect "::error::the screen size at the start is 1080x1920, not 864x1920 (wm size did not apply)"
 run_case "large fonts: a pass at a width with no screen is refused" 1 "$APK" "SMOKE_FONT_PASSES=500:2.0" \
   && expect "::error::SMOKE_FONT_PASSES: no screen for 500 dp (360 or 411)"
 run_case "large fonts: a pass with no font scale is refused" 1 "$APK" "SMOKE_FONT_PASSES=360:big" \
