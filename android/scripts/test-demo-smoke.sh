@@ -35,7 +35,8 @@ printf 'a\n' > "$WORK/two/a.apk"; printf 'b\n' > "$WORK/two/b.apk"
 #    that call kind (install, start, logcat-d, dump); FAKE_FAIL=<kind> makes that call print raw text and fail (logcat-d,
 #    dump); FAKE_BAD_LINE=<line> is the line FAKE_FATAL_AT adds instead of the fatal exception; FAKE_FOREIGN_AT=<n> puts
 #    another app on top from the n-th resumed-activity read; FAKE_WHATSNEW_STICKY=1 keeps the dialog after GOT IT;
-#    FAKE_SELECT_BY=clickable marks no tab selected, only the selected one not clickable. ──
+#    FAKE_SELECT_BY=clickable marks no tab selected, only the selected one not clickable; FAKE_OVERLAP=1 puts two of
+#    the app's texts over each other, and a hero caption run into its unit, in every dump. ──
 cat > "$WORK/bin/adb" <<'STUB'
 #!/usr/bin/env bash
 S="$FAKE_DIR/state"
@@ -52,6 +53,7 @@ dump() {
   echo "<node index=\"0\" text=\"\" package=\"com.android.systemui\" content-desc=\"\" selected=\"false\" bounds=\"[0,0][1080,63]\"><node index=\"0\" text=\"12:00\" package=\"com.android.systemui\" content-desc=\"\" selected=\"false\" bounds=\"[40,0][160,63]\" /></node>"
   echo "</hierarchy></window><window index=\"1\" title=\"openRS_\" type=\"TYPE_APPLICATION\"><hierarchy rotation=\"0\">"
   echo "<node index=\"0\" text=\"\" package=\"com.openrs.dash.debug\" content-desc=\"\" selected=\"false\" bounds=\"[0,0][1080,2400]\">"
+  [ -z "${FAKE_OVERLAP-}" ] || echo "<node index=\"0\" text=\"ENGINE\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[40,300][300,360]\" /><node index=\"0\" text=\"RPM\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[250,320][400,380]\" /><node index=\"0\" text=\"SPEED\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[600,300][760,360]\" /><node index=\"0\" text=\"km/h\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[762,300][900,360]\" />"
   [ -n "${FAKE_NO_DEMO-}" ] || echo "<node index=\"0\" text=\"$demo\" package=\"com.openrs.dash.debug\" content-desc=\"\" selected=\"false\" bounds=\"[800,70][960,170]\" />"
   for i in 0 1 2 3 4; do
     l=$((i * 216)); r=$((l + 216)); sel=false; clk=true; [ "${TABS[$i]}" = "$tab" ] && { sel=true; clk=false; }
@@ -69,7 +71,12 @@ dump() {
 }
 case "$*" in
   "shell pm disable-user"*)   : ;;
-  "shell wm "*)               : ;;
+  "shell wm size")            echo "Physical size: 1080x1920"
+                              if [ -f "$S/size" ]; then echo "Override size: $(cat "$S/size")"; fi ;;
+  "shell wm size "*)          a="$*"; echo "${a#shell }" >> "$S/screen"
+                              [ "${FAKE_SIZE_STUCK-}" = 1 ] || echo "${a##* }" > "$S/size" ;;
+  "shell wm "*)               a="$*"; echo "${a#shell }" >> "$S/screen" ;;
+  "shell settings put system font_scale "*) a="$*"; echo "font ${a##* }" >> "$S/screen" ;;
   "shell input keyevent "*)   : ;;
   "shell svc power "*)        : ;;
   "shell dumpsys power | grep"*) echo "mWakefulness=Awake" ;;
@@ -155,7 +162,7 @@ run_case() {
   local args=(); [ "$arg" = - ] || args=("$arg")
   env -i PATH="$WORK/bin:$PATH" HOME="$HOME" FAKE_DIR="$WORK" TMPDIR="$WORK/tmp" FAKE_APK="$APK" GITHUB_STEP_SUMMARY="$WORK/summary" \
     FAKE_MAPS_VALUE="$MAPS_VALUE" FAKE_HEX_VALUE="$HEX_VALUE" \
-    SMOKE_SETTLE_S=0 SMOKE_STEP_S=0 SMOKE_FRAME_S=0 SMOKE_FRAMES_S=0 SMOKE_RETRY_S=0 SMOKE_ADB_LIMIT_S=5 "$@" bash "$SCRIPT" "${args[@]}" > "$WORK/out" 2>&1
+    SMOKE_FONT_PASSES= SMOKE_SETTLE_S=0 SMOKE_STEP_S=0 SMOKE_FRAME_S=0 SMOKE_FRAMES_S=0 SMOKE_RETRY_S=0 SMOKE_ADB_LIMIT_S=5 "$@" bash "$SCRIPT" "${args[@]}" > "$WORK/out" 2>&1
   GOT=$?
   ran=$((ran + 1)); CASE="$name"
   if [ "$GOT" -ne "$want" ]; then
@@ -240,6 +247,55 @@ if run_case "a runner too slow to draw DRIVE in 32 ms gives no #520 verdict, and
   [ -z "$why" ] && pass || bad "$why"
 fi
 
+# ── Large fonts (#293, #508, #559) ──
+rm -rf "$WORK/shots"; mkdir -p "$WORK/shots"
+if run_case "large fonts: each pass sets the screen and the font, reads and photographs every tab and three TRIP samples, then puts them back" \
+    0 "$APK" SMOKE_SHOTS_DIR="$WORK/shots" "SMOKE_FONT_PASSES=360:2.0 411:1.3"; then
+  why=""
+  want="wm size 864x1920|wm density 336|wm dismiss-keyguard|wm size 960x1920|wm density 427|font 2.0|wm size 864x1920|wm density 336|font 1.3|wm size 864x1920|wm density 336|font 1.0"
+  [ "$(tr '\n' '|' < "$WORK/state/screen" | sed 's/|$//')" = "$want" ] || why+="screen and font calls: $(tr '\n' '|' < "$WORK/state/screen"); "
+  # after the frame timing: per pass driving, the mid-pull pause, three samples, off; then the end's pause
+  want="off driving at:9.5 recording paused replay off driving at:9.5 recording paused replay off at:2.5"
+  got=$(tr '\n' ' ' < "$WORK/state/extras" | sed 's/ $//'); got=${got#*recording:3600 }
+  [ "$got" = "$want" ] || why+="extras after the frame timing: $got; "
+  n=$(find "$WORK/shots" -name '*.png' | wc -l | tr -d ' ')
+  [ "$n" = 36 ] || why+="$n PNG files, expected 36 (20, and 8 per pass); "
+  for f in 21-font2.0-360dp-tab-DRIVE.png 25-font2.0-360dp-tab-GARAGE.png 28-font2.0-360dp-trip-replay.png 29-font1.3-411dp-tab-DRIVE.png 36-font1.3-411dp-trip-replay.png; do
+    [ -f "$WORK/shots/$f" ] || why+="no $f; "
+  done
+  # per pass: the five tabs, then TRIP again for the samples
+  [ "$(tr '\n' ' ' < "$WORK/state/taps" | sed 's/ $//')" = "108 2300 324 2300 540 2300 756 2300 972 2300 108 2300 756 2300 108 2300 756 2300 108 2300 324 2300 540 2300 756 2300 972 2300 756 2300 108 2300 324 2300 540 2300 756 2300 972 2300 756 2300" ] \
+    || why+="taps: $(tr '\n' ' ' < "$WORK/state/taps"); "
+  has "Large font at font 2.0, 360 dp, THERMAL: read, 0 text faults" || why+="no per-tab line; "
+  has "Large font at font 1.3, 411 dp, TRIP paused: read, 0 text faults" || why+="no per-sample line; "
+  has "Large fonts: 2 passes, 16 screens read, 0 text faults" || why+="no large-font count; "
+  grep -q -F "Large fonts: 2 passes (360:2.0 411:1.3), 16 screens read" "$WORK/summary" || why+="no large-font summary; "
+  has "Emulator smoke OK" || why+="no OK line; "
+  # the font goes back before the end's UI read
+  f=$(grep -n -F "font_scale 1.0" "$WORK/calls" | cut -d: -f1); e=$(grep -n -F -- "--es demo at:2.5" "$WORK/calls" | tail -n 1 | cut -d: -f1)
+  [ -n "$f" ] && [ -n "$e" ] && [ "$f" -lt "$e" ] || why+="the font is not put back before the end; "
+  [ -z "$why" ] && pass || bad "$why"
+fi
+rm -rf "$WORK/shots"; mkdir -p "$WORK/shots"
+if run_case "large fonts: texts over each other or run together fail the run at its end, each named by pass, screen and bounds" \
+    1 "$APK" SMOKE_SHOTS_DIR="$WORK/shots" "SMOKE_FONT_PASSES=360:2.0" FAKE_OVERLAP=1; then
+  why=""
+  has "::warning::text faults on DRIVE at font 2.0, 360 dp: 2 (overlap@40,300,300,360+250,320,400,380 together@600,300,760,360+762,300,900,360)" || why+="no named DRIVE faults; "
+  has "::error::large fonts: 16 text faults (texts over each other or run together): on DRIVE at font 2.0, 360 dp: 2; on PERF" || why+="no failure naming each screen; "
+  n=$(find "$WORK/shots" -name '*.png' | wc -l | tr -d ' ')
+  [ "$n" = 28 ] || why+="$n PNG files: the run did not go on to the end of the pass; "
+  ! has "ENGINE" || why+="a text from the screen reached the output; "
+  [ -z "$why" ] && pass || bad "$why"
+fi
+run_case "large fonts: without passes, the default run checks no text" 0 "$APK" FAKE_OVERLAP=1 \
+  && { ! grep -q -F "font_scale" "$WORK/calls" && ! has "text faults" && pass || bad "a font pass ran"; }
+run_case "a screen size the device does not apply fails, naming it" 1 "$APK" FAKE_SIZE_STUCK=1 \
+  && expect "::error::the screen size at the start is 1080x1920, not 864x1920 (wm size did not apply)"
+run_case "large fonts: a pass at a width with no screen is refused" 1 "$APK" "SMOKE_FONT_PASSES=500:2.0" \
+  && expect "::error::SMOKE_FONT_PASSES: no screen for 500 dp (360 or 411)"
+run_case "large fonts: a pass with no font scale is refused" 1 "$APK" "SMOKE_FONT_PASSES=360:big" \
+  && expect "::error::SMOKE_FONT_PASSES: 'big' is not a font scale"
+
 if run_case "the first UI read is taken after the pause request" 0 "$APK"; then
   p=$(first_of "--es demo at:2.5"); d=$(first_of "uiautomator dump")
   [ -n "$p" ] && [ -n "$d" ] && [ "$p" -lt "$d" ] && pass || bad "pause at line $p, first dump at line $d"
@@ -251,7 +307,7 @@ fi
 
 run_case "the DEMO label with a link state (DEMO · RCN) counts" 0 "$APK" "FAKE_DEMO_LABEL=DEMO · RCN" && pass
 run_case "two dumps with no idle state, then a readable one" 0 "$APK" FAKE_IDLE_FAILS=2 \
-  && expect "Emulator smoke OK" "UI read after the cold start, try 1 of 6: uiautomator said 'ERROR: could not get idle state.'; 0 bytes; unreadable dump (no XML in 0 characters); screen Awake, focus com.openrs.dash.debug/com.openrs.dash.ui.MainActivity"
+  && expect "Emulator smoke OK" "UI read after the cold start, try 1 of 10: uiautomator said 'ERROR: could not get idle state.'; 0 bytes; unreadable dump (no XML in 0 characters); screen Awake, focus com.openrs.dash.debug/com.openrs.dash.ui.MainActivity"
 run_case "a control character in a node's text does not stop the reader" 0 "$APK" FAKE_CTRL_CHAR=1 && expect "Emulator smoke OK"
 run_case "with no tab node marked selected, the only tab not clickable is the selected one" 0 "$APK" FAKE_SELECT_BY=clickable \
   && expect "Emulator smoke OK" "Tab GARAGE: selected (the only tab not clickable), DEMO shown, process 4242, log clean"
@@ -295,12 +351,23 @@ run_case "a native fatal signal of the app in the log fails" 1 "$APK" FAKE_FATAL
   && expect "::error::on DRIVE: Verifier rejected 0, FATAL EXCEPTION 0, ANR in com.openrs.dash.debug 0, Fatal signal (com.openrs.dash.debug) 1"
 run_case "another app's fatal signal does not count" 0 "$APK" FAKE_FATAL_AT=2 \
     "FAKE_BAD_LINE=F libc: Fatal signal 6 (SIGABRT), code -1 in tid 900 (binder), pid 900 (com.android.phone)" && pass
+run_case "another app's fatal exception does not count (Play services)" 0 "$APK" FAKE_FATAL_AT=2 \
+    "FAKE_BAD_LINE=$(printf '%s\n' '12-01 17:40:01.000  1335  1400 E AndroidRuntime: FATAL EXCEPTION: lowpool[3]' \
+      '12-01 17:40:01.000  1335  1400 E AndroidRuntime: Process: com.google.android.gms, PID: 1335')" \
+  && expect "Emulator smoke OK"
+run_case "a fatal exception in one of the app's own processes counts" 1 "$APK" FAKE_FATAL_AT=2 \
+    "FAKE_BAD_LINE=$(printf '%s\n' '12-01 17:40:01.000  4300  4300 E AndroidRuntime: FATAL EXCEPTION: main' \
+      '12-01 17:40:01.000  4300  4300 E AndroidRuntime: Process: com.openrs.dash.debug:hud, PID: 4300')" \
+  && expect "::error::on DRIVE: Verifier rejected 0, FATAL EXCEPTION 1, ANR in com.openrs.dash.debug 0"
+run_case "a fatal exception with no process line counts" 1 "$APK" FAKE_FATAL_AT=2 \
+    "FAKE_BAD_LINE=E AndroidRuntime: FATAL EXCEPTION: main" \
+  && expect "::error::on DRIVE: Verifier rejected 0, FATAL EXCEPTION 1, ANR in com.openrs.dash.debug 0"
 # A failed call that printed raw output: the device log and the UI dump are never printed
 if run_case "a failed log read prints none of the log" 1 "$APK" FAKE_FAIL=logcat-d; then
   has "::error::reading the log after the cold start: adb logcat -d failed (exit 1" && ! has "RAW-LOG-TEXT" && pass || bad "the log's text was printed, or no error"
 fi
 if run_case "a failed UI read prints none of the dump" 1 "$APK" FAKE_FAIL=dump; then
-  has "::error::the UI read after the cold start (try 1 of 6): adb exec-out" && ! has "RAW-DUMP-TEXT" && pass || bad "the dump's text was printed, or no error"
+  has "::error::the UI read after the cold start (try 1 of 10): adb exec-out" && ! has "RAW-DUMP-TEXT" && pass || bad "the dump's text was printed, or no error"
 fi
 run_case "another app on top at the end fails" 1 "$APK" FAKE_FOREIGN_AT=2 \
   && expect "::error::at the end: the resumed activity is not com.openrs.dash.debug/com.openrs.dash.ui.MainActivity"
@@ -310,14 +377,20 @@ run_case "another app's activity on top fails, naming it" 1 "$APK" FAKE_FOREIGN=
   && expect "::error::after the cold start: the resumed activity is not com.openrs.dash.debug/com.openrs.dash.ui.MainActivity (found: com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity )"
 run_case "no DEMO label fails" 1 "$APK" FAKE_NO_DEMO=1 \
   && expect "::error::after the cold start: no DEMO label in the UI dump"
-run_case "a dump that never reads fails after six tries" 1 "$APK" FAKE_IDLE_FAILS=99 \
-  && expect "::error::after the cold start: no readable UI dump in 6 tries (uiautomator said 'ERROR: could not get idle state.'; unreadable dump (no XML in 0 characters))"
+run_case "seven dumps with no idle state, then a readable one: the cold start has ten tries" 0 "$APK" FAKE_IDLE_FAILS=7 \
+  && expect "Emulator smoke OK" "UI read after the cold start, try 7 of 10: uiautomator said 'ERROR: could not get idle state.'"
+run_case "the waits between UI reads grow: the retry wait × (try + 1) / 2, at most 3 × the retry wait" 0 "$APK" FAKE_IDLE_FAILS=6 SMOKE_RETRY_S=1 \
+  && expect "Emulator smoke OK" "UI read after the cold start, try 1 of 10: uiautomator said 'ERROR: could not get idle state.'" \
+  && { [ "$(grep -o 'next try in [0-9]* s' "$WORK/out" | head -n 6 | tr '\n' ',')" = "next try in 1 s,next try in 1 s,next try in 2 s,next try in 2 s,next try in 3 s,next try in 3 s," ] && pass \
+       || bad "waits: $(grep -o 'next try in [0-9]* s' "$WORK/out" | head -n 6 | tr '\n' ',')"; }
+run_case "a dump that never reads fails after ten tries" 1 "$APK" FAKE_IDLE_FAILS=99 \
+  && expect "::error::after the cold start: no readable UI dump in 10 tries (uiautomator said 'ERROR: could not get idle state.'; unreadable dump (no XML in 0 characters))"
 run_case "an installed APK that hashes differently fails" 1 "$APK" FAKE_BAD_HASH=1 \
   && expect "::error::the installed APK's SHA-256 is 0000000000000000000000000000000000000000000000000000000000000000"
 run_case "an install that does not answer fails, naming the step" 1 "$APK" FAKE_HANG=install SMOKE_ADB_LIMIT_S=1 \
   && expect "::error::installing the APK: adb install -r -g $APK did not answer within 1 s"
 run_case "a dump that does not answer fails, naming the step" 1 "$APK" FAKE_HANG=dump SMOKE_ADB_LIMIT_S=1 \
-  && expect "::error::the UI read after the cold start (try 1 of 6): adb exec-out"
+  && expect "::error::the UI read after the cold start (try 1 of 10): adb exec-out"
 
 # ── Arguments ──
 run_case "no argument is refused" 1 - && expect "::error::usage: demo-smoke.sh"
@@ -325,9 +398,9 @@ run_case "a folder with two APKs is refused" 1 "$WORK/two" && expect "holds 2 AP
 run_case "a missing APK is refused" 1 "$WORK/none.apk" && expect "::error::no APK at $WORK/none.apk"
 
 # ── demo-smoke-ui.py on its own ──
-ui_case() {   # ui_case <name> <xml> <expected facts, one per line>
+ui_case() {   # ui_case <name> <xml> <expected facts, one per line> [<density>]
   ran=$((ran + 1)); printf '%s' "$2" > "$WORK/ui.xml"
-  local got; got=$(python3 -I "$UI" "$WORK/ui.xml" com.openrs.dash.debug 2>&1)
+  local got; got=$(python3 -I "$UI" "$WORK/ui.xml" com.openrs.dash.debug ${4-} 2>&1)
   if [ "$got" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1 — got:"; sed 's/^/    /' <<<"$got"; failures=$((failures + 1)); fi
 }
 ui_case "ui: a tab with an alert badge is found; another app's text never reaches the facts, nor counts as the DEMO label" \
@@ -457,6 +530,51 @@ selected=TRIP
 selectedby=flag
 tabflags=TRIP:1----:s:1
 tabtree=TRIP:1----/-/0/1/same'
+
+# Text faults at 420 dpi (2 dp = 5.25 px slack, 3 dp = 7.875 px gap): an overlap; a caption run into its unit; a reading
+# and its short unit; a gap of 3 dp; a page's text under the tab bar (another scroller); a text inside another; another
+# app's text; one in another window
+F_HEAD='windows=3
+ours=11
+others=com.android.systemui
+demo=0
+whatsnew=none
+selected=none
+selectedby=none
+tabflags=none
+tabtree=none'
+ui_case "ui: with a density, texts over each other or run together are counted by bounds; units, gaps, other scrollers and parents are not" \
+'<hierarchy><node package="com.openrs.dash.debug" text="" scrollable="true" bounds="[0,0][1080,2400]"><node package="com.openrs.dash.debug" text="ENGINE" bounds="[0,100][300,160]"/><node package="com.openrs.dash.debug" text="RPM" bounds="[290,110][400,170]"/><node package="com.openrs.dash.debug" text="SPEED" bounds="[500,100][600,160]"/><node package="com.openrs.dash.debug" text="km/h" bounds="[603,100][700,160]"/><node package="com.openrs.dash.debug" text="234" bounds="[0,300][100,360]"/><node package="com.openrs.dash.debug" text="°F" bounds="[100,300][150,360]"/><node package="com.openrs.dash.debug" text="OIL" bounds="[300,300][400,360]"/><node package="com.openrs.dash.debug" text="TEMP" bounds="[408,300][500,360]"/><node package="com.openrs.dash.debug" text="PAGE" bounds="[0,2252][300,2348]"/></node><node package="com.openrs.dash.debug" text="DRIVE" bounds="[0,2252][216,2348]"/><node package="com.android.systemui" text="12:00" bounds="[0,100][300,160]"/></hierarchy>' \
+"$F_HEAD
+textfaults=2
+textfaultat=overlap@0,100,300,160+290,110,400,170 together@500,100,600,160+603,100,700,160" 420
+ui_case "ui: with a density, a text inside another and texts in two windows are not faults; without one, no text facts" \
+'<?xml version="1.0" ?><displays><display id="0"><window index="0"><hierarchy><node package="com.openrs.dash.debug" text="GOT IT" bounds="[0,0][500,200]"><node package="com.openrs.dash.debug" text="GOT" bounds="[0,0][250,200]"/></node></hierarchy></window><window index="1"><hierarchy><node package="com.openrs.dash.debug" text="UNDER" bounds="[0,0][500,200]"/></hierarchy></window></display></displays>' \
+'windows=2
+ours=3
+others=none
+demo=0
+whatsnew=250 100
+selected=none
+selectedby=none
+tabflags=none
+tabtree=none
+textfaults=0
+textfaultat=none' 420
+ui_case "ui: with a density, a text cut with an ellipsis or a lone symbol touching a label is not run together" \
+'<hierarchy><node package="com.openrs.dash.debug" text="within ST…" bounds="[0,100][300,160]"/><node package="com.openrs.dash.debug" text="›" bounds="[300,100][330,160]"/><node package="com.openrs.dash.debug" text="ENGINE OIL" bounds="[0,300][600,360]"/><node package="com.openrs.dash.debug" text="↑" bounds="[600,300][640,360]"/><node package="com.openrs.dash.debug" text="SPEED" bounds="[0,500][100,560]"/><node package="com.openrs.dash.debug" text="mph" bounds="[100,500][160,560]"/></hierarchy>' \
+'windows=6
+ours=6
+others=none
+demo=0
+whatsnew=none
+selected=none
+selectedby=none
+tabflags=none
+tabtree=none
+textfaults=1
+textfaultat=together@0,500,100,560+100,500,160,560' 420
+ui_case "ui: a density that is not a number is refused" '<hierarchy/>' 'usage: the density is a whole number of dpi' x
 
 # ── The workflow's own claims (.github/workflows/emulator-smoke.yml): only the label starts it, read-only token, no
 #    secret, only the screenshots uploaded (7 days), no credentials left in the checkout, the nightly's emulator start,
