@@ -871,8 +871,8 @@ import kotlin.math.roundToInt
                         Readout("ASS", held(vs.startStop.buttonPressed), color = if (vs.startStop.buttonPressed) accent else Color.Unspecified),
                         Readout("ESC OFF", held(vs.escOffButtonPressed), color = if (vs.escOffButtonPressed == true) Orange else Color.Unspecified),
                     ), listOf(
-                        // 0x2D8 byte0 bit7, raw (#642): flips with each start-stop press; which value is "off" is
-                        // unconfirmed, so it reads SET / CLEAR, never ON / OFF
+                        // 0x2D8 byte0 bit7, raw (#642): flips with each start-stop press; set = start-stop off (button
+                        // lit in one stationary car check). DIAG shows the raw bit as SET / CLEAR, never ON / OFF
                         Readout("S/S LATCH", startStopLatchText(vs.startStop.latched)),
                         null, null, null,
                     )),

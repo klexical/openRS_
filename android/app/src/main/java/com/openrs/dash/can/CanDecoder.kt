@@ -150,8 +150,9 @@ object CanDecoder {
     // Neither 0x260 byte 5 bit thought to be ESC Off (0x10, 0x08) is it on that car; its bit is not identified (#304).
     const val ID_BUTTONS_260   = 0x260
 
-    // 0x2D8: byte0 bit7 (mask 0x80) flips once after each 0x260 start-stop press (one car, parked, 10 of 10 presses;
-    // #642). Which value means start-stop off is not confirmed: raw on DIAG only, never named on or off.
+    // 0x2D8: byte0 bit7 (mask 0x80) flips once after each 0x260 start-stop press (one car, stationary, 10 of 10 presses;
+    // #642). Set = start-stop switched off: the button lit in the owner's car check, and Ford's general Focus manual says a
+    // lit switch means off. Not checked on a car where start-stop runs. DIAG shows it raw.
     const val ID_START_STOP_2D8 = 0x2D8
 
     // 0x305: Drive Mode button (byte4 bit2). Bit = 1 while button is held.
@@ -679,7 +680,7 @@ object CanDecoder {
             ) else null
 
             // ── 0x2D8: start-stop latch ───────────────────────────────────────
-            // byte0 bit7 flips once per start-stop press (#642); which value is "off" is unconfirmed.
+            // byte0 bit7 flips once per start-stop press; set = switched off (#642).
             ID_START_STOP_2D8 -> if (n >= 1) state.copy(
                 startStop = state.startStop.copy(latched = ubyte(data, 0) and 0x80 != 0),
                 lastUpdate = now
@@ -814,7 +815,7 @@ object CanDecoder {
         ID_ODOMETER     -> "odometerKm=${state.odometerKm} byte0=${data.getOrNull(0)?.let { it.toInt() and 0xFF } ?: "?"} engine=${state.engineState360} (0x360 passive)"
         ID_VIN_MUX      -> if (state.vin.isEmpty()) "vin=(assembling)" else "vin=<masked>"   // goes into exports (#260); DIAG reads the value
         ID_BUTTONS_260  -> "assBtn=${state.startStop.buttonPressed}"
-        ID_START_STOP_2D8 -> "ssLatch=${state.startStop.latched} (0x2D8 byte0 bit7; on/off meaning unconfirmed)"
+        ID_START_STOP_2D8 -> "ssLatch=${state.startStop.latched} (0x2D8 byte0 bit7; set = start-stop off)"
         ID_DRIVE_MODE_BTN -> "modeBtn=${state.driveModeButtonPressed}"
         else            -> "(unknown id 0x%03X)".format(Locale.ROOT, id)
     }

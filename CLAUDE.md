@@ -58,8 +58,9 @@ when any file under `android/` is read or edited. It is not complete: list the f
        android/app/src/test/resources/dbc/ checks the extraction arithmetic only, not the physical meaning. Front/rear %
        is WITHDRAWN everywhere (not a physical split); saved dashboard cells read "WITHDRAWN …"
        (`DashLayout.WITHDRAWN_FIELDS`), never deleted
-0x2D8  start-stop latch (byte0 bit7) — flips once per 0x260 byte0 bit0 start-stop press (one car, parked, #642); which value
-       means start-stop off is unconfirmed: DIAG shows it raw (SET / CLEAR), firmware presses nothing on it
+0x2D8  start-stop state (byte0 bit7) — flips once per 0x260 byte0 bit0 start-stop press (one car, stationary, #642); set =
+       start-stop switched off (the button lit in the owner's car check; Ford's general Focus manual: a lit switch = off).
+       Not checked on a car where start-stop runs. DIAG shows it raw (SET / CLEAR)
 0x2F0  coolant + intake air temp (10-bit each)
 0x300  battery/charging fault — reserved; bit mapping unknown
 0x340  PCM ambient (byte7 signed × 0.25°C) — NOT TPMS

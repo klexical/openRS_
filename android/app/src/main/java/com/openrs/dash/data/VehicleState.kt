@@ -381,9 +381,10 @@ data class VehicleState(
 
 /**
  * The auto start-stop button (#642). [buttonPressed]: 0x260 byte0 bit0, set while the button is held. [latched]: 0x2D8
- * byte0 bit7 (mask 0x80), which flipped once after every press in the owner's parked check (10 of 10 presses, no other
- * flips); `null` until this connection's first 0x2D8 frame. Which value means start-stop off is NOT confirmed (the engine
- * never auto-stopped in that check), so nothing names it on or off.
+ * byte0 bit7 (mask 0x80), which flipped once after every press in the owner's stationary check (10 of 10 presses, no
+ * other flips); `null` until this connection's first 0x2D8 frame. Set = start-stop switched off: the button lit in the
+ * owner's car check, and Ford's general Focus manual says a lit switch means off (not the RS supplement). Not checked on a
+ * car where start-stop runs.
  */
 @Immutable
 data class StartStop(

@@ -1211,7 +1211,7 @@ class CanDecoderTest {
 
     // ── 0x2D8: start-stop latch (#642) ─────────────────────────────────────
     // Byte 0 read 0x04 after engine start and 0x84 after one press on the owner's parked check; bit 7 flipped once
-    // per press. Which value means start-stop off is unconfirmed, so the field is a raw latch.
+    // per press. Set = start-stop switched off (the button lit in the owner's check).
 
     @Test
     fun `0x2D8 byte0 bit7 set reads latched`() {
@@ -1252,8 +1252,8 @@ class CanDecoderTest {
     }
 
     @Test
-    fun `the 0x2D8 trace line gives the raw latch and says its meaning is unconfirmed`() {
+    fun `the 0x2D8 trace line gives the raw latch and its meaning`() {
         val line = CanDecoder.describeDecoded(CanDecoder.ID_START_STOP_2D8, VehicleState(startStop = StartStop(latched = true)))
-        assertEquals("ssLatch=true (0x2D8 byte0 bit7; on/off meaning unconfirmed)", line)
+        assertEquals("ssLatch=true (0x2D8 byte0 bit7; set = start-stop off)", line)
     }
 }

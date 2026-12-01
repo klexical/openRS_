@@ -6,8 +6,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /**
- * DIAG's S/S LATCH readout (#642): the raw 0x2D8 bit as SET / CLEAR, UNKNOWN before the first frame. Which value means
- * start-stop off is unconfirmed, so the text never says on or off.
+ * DIAG's S/S LATCH readout (#642): the raw 0x2D8 bit as SET / CLEAR, UNKNOWN before the first frame. DIAG is a raw
+ * readout, so the text never says on or off; set = start-stop off is in CLAUDE.md's 0x2D8 line.
  */
 class StartStopLatchTextTest {
     @Test fun `latched reads SET`() = assertEquals("SET", startStopLatchText(true))
