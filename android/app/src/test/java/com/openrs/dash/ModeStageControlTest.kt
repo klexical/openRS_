@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.getOrNull
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
+import com.openrs.dash.data.StartStop
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.ModeStage
 import org.junit.After
@@ -52,8 +53,10 @@ class ModeStageControlTest {
     private class Recorder : FirmwareCommandSender {
         val drive = mutableListOf<Int>()
         val esc = mutableListOf<Int>()
+        val startStop = mutableListOf<Boolean>()
         override suspend fun setDriveMode(mode: Int): Result<Unit> { drive += mode; return Result.success(Unit) }
         override suspend fun setEscMode(mode: Int): Result<Unit> { esc += mode; return Result.success(Unit) }
+        override suspend fun setStartStop(on: Boolean): Result<Unit> { startStop += on; return Result.success(Unit) }
     }
 
     private val activities = mutableListOf<org.robolectric.android.controller.ActivityController<ComponentActivity>>()
@@ -188,5 +191,44 @@ class ModeStageControlTest {
         root.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, b.center.x, b.center.y, 0))
         idleFrames(200)
         assertEquals("the hold must not outlive the connection", emptyList<Int>(), r.esc)
+    }
+
+    // ── Start-stop (#642): one tap each way, only to change what 0x2D8 reports ─────────────────────────────────────
+    private fun tap(a: ComponentActivity, tag: String) {
+        node(a, tag).config[SemanticsActions.OnClick].action!!.invoke()
+        idleFrames(200)
+    }
+    private fun withStartStop(latched: Boolean?) = car(DriveMode.NORMAL, EscStatus.ON).copy(startStop = StartStop(latched = latched))
+
+    @Test fun `start-stop on - one tap on OFF sends off, ON is not a button`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = false), r)
+        assertTrue("the reported state is not a button to press", disabled(a, "startStopButton_ON"))
+        tap(a, "startStopButton_OFF")
+        assertEquals(listOf(false), r.startStop)
+    }
+
+    @Test fun `start-stop off - one tap on ON sends on`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = true), r)
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        tap(a, "startStopButton_ON")
+        assertEquals(listOf(true), r.startStop)
+    }
+
+    @Test fun `start-stop unknown (no 0x2D8) - both buttons off, nothing sends`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = null), r)
+        assertTrue(disabled(a, "startStopButton_ON"))
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        press(a, "startStopButton_OFF", 60)
+        assertEquals(emptyList<Boolean>(), r.startStop)
+    }
+
+    @Test fun `not connected - start-stop buttons off whatever the last report`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = false).copy(isConnected = false), r)
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        assertTrue(disabled(a, "startStopButton_ON"))
     }
 }
