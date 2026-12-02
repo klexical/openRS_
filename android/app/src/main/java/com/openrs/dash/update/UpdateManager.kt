@@ -21,6 +21,9 @@ import java.util.concurrent.TimeUnit
  */
 object UpdateManager {
 
+    /** Shown in Settings when the system installer could not be opened for the downloaded file. */
+    const val INSTALLER_NOT_OPENED = "Couldn't open the installer. Try again."
+
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
@@ -123,13 +126,23 @@ object UpdateManager {
      * Requires [android.Manifest.permission.REQUEST_INSTALL_PACKAGES].
      */
     fun installApk(ctx: Context, apkFile: File) {
-        val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.provider", apkFile)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // No installer to open, a refused launch or a file the provider can't share is a failed step shown in Settings,
+        // never an exception out of the INSTALL tap (#723)
+        try {
+            val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.provider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            _state.value = UpdateState.Error(INSTALLER_NOT_OPENED)
+        } catch (_: SecurityException) {
+            _state.value = UpdateState.Error(INSTALLER_NOT_OPENED)
+        } catch (_: IllegalArgumentException) {
+            _state.value = UpdateState.Error(INSTALLER_NOT_OPENED)
         }
-        ctx.startActivity(intent)
     }
 
     /** Delete any previously downloaded update APKs. */

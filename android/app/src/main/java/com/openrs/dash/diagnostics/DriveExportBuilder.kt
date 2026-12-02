@@ -259,20 +259,20 @@ internal object DriveExportBuilder {
         if (inProgress) appendLine("  Status      : IN PROGRESS — end time, name and laps are written at drive end")
         appendLine("═══════════════════════════════════════════════════════════")
         appendLine()
-        appendLine("  Distance    : ${"%.2f".format(drive.distanceKm)} km  (${"%.2f".format(drive.distanceKm * 0.621371)} mi)")
+        appendLine("  Distance    : ${"%.2f".format(java.util.Locale.ROOT, drive.distanceKm)} km  (${"%.2f".format(java.util.Locale.ROOT, drive.distanceKm * 0.621371)} mi)")
         appendLine("  Duration    : ${elapsedSec / 3600}h ${(elapsedSec % 3600) / 60}m ${elapsedSec % 60}s")
-        appendLine("  Avg Speed   : ${"%.1f".format(drive.avgSpeedKph)} km/h")
-        appendLine("  Max Speed   : ${"%.1f".format(drive.maxSpeedKph)} km/h")
+        appendLine("  Avg Speed   : ${"%.1f".format(java.util.Locale.ROOT, drive.avgSpeedKph)} km/h")
+        appendLine("  Max Speed   : ${"%.1f".format(java.util.Locale.ROOT, drive.maxSpeedKph)} km/h")
         appendLine()
         // #336: 0.0 stored = no figure (the level never dropped by enough gauge steps to be fuel), never "0.00 L"
-        appendLine("  Fuel Used   : " + if (drive.fuelUsedL > 0) "${"%.2f".format(drive.fuelUsedL)} L" else "—")
+        appendLine("  Fuel Used   : " + if (drive.fuelUsedL > 0) "${"%.2f".format(java.util.Locale.ROOT, drive.fuelUsedL)} L" else "—")
         appendLine("  Peak RPM    : ${drive.peakRpm}")
         // #207: only a drive recorded under a rule says which source — an older drive's peak is as recorded, source
         // unknown; a drive with no reading says so (never "0.0")
         appendLine("  Peak Boost  : " + when (val peak = com.openrs.dash.data.StoredBoost.drivePeak(drive)) {
-            is com.openrs.dash.data.StoredBoost.Reading -> "${"%.1f".format(peak.psi)} PSI (" +
+            is com.openrs.dash.data.StoredBoost.Reading -> "${"%.1f".format(java.util.Locale.ROOT, peak.psi)} PSI (" +
                 (if (peak.source == com.openrs.dash.data.BoostSource.TIP_033E) "TIP 0x033E − baro" else "CAN 0x0F8") + ")"
-            else -> if (drive.boostPolicy == null) "${"%.1f".format(drive.peakBoostPsi)} PSI (source not recorded)"
+            else -> if (drive.boostPolicy == null) "${"%.1f".format(java.util.Locale.ROOT, drive.peakBoostPsi)} PSI (source not recorded)"
                     else "— (no boost reading recorded)"
         })
         appendLine("  Track files : RaceChrono / TrackAddict CSVs carry no pressure column — their only one is named \"Boost\", " +
@@ -285,22 +285,22 @@ internal object DriveExportBuilder {
                 "fresh; none → no reading"
         })
         appendLine("  Oil / PTU   : " + com.openrs.dash.data.OilPtuMapping.describe(drive.oilPtuMapping))
-        appendLine("  Peak Lat G  : ${"%.2f".format(drive.peakLateralG)} g")
+        appendLine("  Peak Lat G  : ${"%.2f".format(java.util.Locale.ROOT, drive.peakLateralG)} g")
         if (drive.avgStftPct != null || drive.avgLtftPct != null) {
-            fun pct(v: Double?) = v?.let { "%+.1f%%".format(it) } ?: "—"
+            fun pct(v: Double?) = v?.let { "%+.1f%%".format(java.util.Locale.ROOT, it) } ?: "—"
             appendLine("  Fuel Trims  : STFT ${pct(drive.avgStftPct)}  LTFT ${pct(drive.avgLtftPct)}  (${drive.trimSamples} warm samples)")
         }
         drive.pullCount?.let { total ->
             val knocked = drive.knockPullCount ?: 0
-            val pct = if (total > 0) " (${"%.0f".format(knocked * 100.0 / total)}%)" else ""
+            val pct = if (total > 0) " (${"%.0f".format(java.util.Locale.ROOT, knocked * 100.0 / total)}%)" else ""
             appendLine("  Knock Pulls : $knocked of $total WOT pulls with KR > 0$pct")
         }
         com.openrs.dash.data.BoostSweepStats.from(points)?.let { bs ->
-            appendLine("  Boost Sweep : avg Δ ${"%+.1f".format(bs.avgDeltaPsi)} PSI, worst ${"%.1f".format(bs.worstDeltaPsi)} PSI @ ${bs.worstRpm} rpm, " +
-                "WGDC max ${"%.0f".format(bs.maxWgdc)}%" +
-                (bs.avgWgdcAtPeak?.let { ", ${"%.0f".format(it)}% at peak" } ?: ""))
+            appendLine("  Boost Sweep : avg Δ ${"%+.1f".format(java.util.Locale.ROOT, bs.avgDeltaPsi)} PSI, worst ${"%.1f".format(java.util.Locale.ROOT, bs.worstDeltaPsi)} PSI @ ${bs.worstRpm} rpm, " +
+                "WGDC max ${"%.0f".format(java.util.Locale.ROOT, bs.maxWgdc)}%" +
+                (bs.avgWgdcAtPeak?.let { ", ${"%.0f".format(java.util.Locale.ROOT, it)}% at peak" } ?: ""))
             for (g in bs.byGear) {
-                appendLine("    Gear ${g.gear}    : peak TIP ≈${"%.1f".format(g.peakBoostPsi)} PSI ${if (g.baroMeasured) "vs measured baro" else "vs std atmosphere"}, avg Δ ${"%+.1f".format(g.avgDeltaPsi)} PSI (${g.samples} samples)")
+                appendLine("    Gear ${g.gear}    : peak TIP ≈${"%.1f".format(java.util.Locale.ROOT, g.peakBoostPsi)} PSI ${if (g.baroMeasured) "vs measured baro" else "vs std atmosphere"}, avg Δ ${"%+.1f".format(java.util.Locale.ROOT, g.avgDeltaPsi)} PSI (${g.samples} samples)")
             }
         }
         appendLine()
@@ -310,7 +310,7 @@ internal object DriveExportBuilder {
                 val json = org.json.JSONObject(drive.driveModeBreakdown)
                 json.keys().forEach { key ->
                     val pct = json.getDouble(key) * 100
-                    appendLine("    ${key.padEnd(10)} : ${"%.0f".format(pct)}%")
+                    appendLine("    ${key.padEnd(10)} : ${"%.0f".format(java.util.Locale.ROOT, pct)}%")
                 }
             } catch (_: Exception) {}
         }
