@@ -184,6 +184,9 @@ int main(void) {
     rpm_feed = false; watch(11000);       // the adapter hears nothing for 11 s mid-drive
     engine(800, 3000);                    // and hears the engine already running
     CHECK(presses == 1 && !car_off, "adapter deaf mid-drive: the engine was already running, nothing pressed");
+    engine(0, 2000);                      // later in that drive, an auto-stop and restart
+    engine(800, 3000);
+    CHECK(presses == 1 && !car_off, "after the deaf spell, an auto-stop is still the same drive: nothing pressed");
     ignition_off();
     car_off = false;                      // the car turns start-stop on at every ignition
     start_engine();

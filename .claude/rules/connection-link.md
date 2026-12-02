@@ -161,9 +161,9 @@ paths:
   (a press counted twice flips it back), and never presses a second time; no fresh frame within 1 s = nothing pressed.
   The app's last accepted choice is saved on the adapter (owner: it persists; NVS `rs_ass_kill`, 1 = keep off as older
   `killASS`, 2 = keep on) and the drive watch applies it by the same rule once per drive: a drive starts when 0x090
-  shows the engine above 400 rpm for 2 s after the adapter started or after 0x090 was silent 10 s, and only once a
-  0x090 frame since then read the engine below that (key on): an adapter that restarts or goes deaf mid-drive presses
-  nothing. An auto-stop keeps 0x090 coming, so a console press mid-drive stands until the next drive. Locked links:
+  shows the engine above 400 rpm for 2 s after the adapter started or after 0x090 was silent 10 s, and only when the
+  first 0x090 frame heard after that read the engine below that (key on): an adapter that restarts or goes deaf
+  mid-drive hears it running and leaves that drive alone, auto-stops included. An auto-stop keeps 0x090 coming, so a console press mid-drive stands until the next drive. Locked links:
   nothing pressed that drive. Whether 0x090 goes silent at ignition off and reads 0 rpm at key on, and 0x2D8 with the
   engine off, are car checks (#642). Start-stop and ESC presses never overlap (both inject 0x260). Host test:
   `test_start_stop.c`; not checked on a car where start-stop actually runs

@@ -810,12 +810,14 @@ void frs_set_ass_kill(bool enabled) {
 // ── Start-stop drive watch (#642, owner: the app's choice persists) ──────────────
 // Once per drive, the saved choice goes through frs_ss_apply (read 0x2D8, press once only if it differs, confirm). A
 // drive starts when 0x090 shows the engine running for FRS_SS_RUN_MS, after the adapter started or after 0x090 was
-// silent for FRS_SS_OFF_GAP_MS, and only after a 0x090 frame with the engine below FRS_SS_RUN_RPM since then (key on,
-// before or while cranking): an adapter that restarts or goes deaf mid-drive hears the engine already running and
-// presses nothing. An auto-stop keeps 0x090 coming, so a restart is not a new drive, and a console press mid-drive
-// stands until the next one. Locked links (#640): nothing pressed that drive. Busy: tried at the next poll.
+// silent for FRS_SS_OFF_GAP_MS. The first 0x090 frame heard after that decides: below FRS_SS_RUN_RPM (key on, before
+// or while cranking) the run that follows is a new drive; at running speed the adapter restarted or went deaf
+// mid-drive, so this drive is left alone, auto-stops included. An auto-stop keeps 0x090 coming, so a restart is not a
+// new drive, and a console press mid-drive stands until the next one. A deaf spell that ends inside an auto-stop reads
+// as key on (0x090 alone cannot tell them apart). Locked links (#640): nothing pressed that drive. Busy: tried at the
+// next poll.
 static bool     s_drv_armed = true;
-static bool     s_drv_saw_stopped;   // since arming, a 0x090 frame read the engine below running speed
+static bool     s_drv_first = true;   // armed, and no 0x090 frame heard since: the next one decides
 static uint32_t s_drv_frames, s_drv_gap_ms, s_drv_run_ms;
 
 void frs_ss_drive_tick(void) {
@@ -828,17 +830,24 @@ void frs_ss_drive_tick(void) {
     if (frames == s_drv_frames) {
         s_drv_run_ms = 0;
         if (s_drv_gap_ms < FRS_SS_OFF_GAP_MS) s_drv_gap_ms += FRS_SS_DRIVE_POLL_MS;
-        if (s_drv_gap_ms >= FRS_SS_OFF_GAP_MS && (!s_drv_armed || s_drv_saw_stopped)) {
+        if (s_drv_gap_ms >= FRS_SS_OFF_GAP_MS && (!s_drv_armed || !s_drv_first)) {
             s_drv_armed = true;
-            s_drv_saw_stopped = false;
+            s_drv_first = true;
             ESP_LOGI(TAG, "Start-stop drive watch: 0x090 silent %dms — the next engine run is a new drive", FRS_SS_OFF_GAP_MS);
         }
         return;
     }
     s_drv_frames = frames;
     s_drv_gap_ms = 0;
-    if (rpm < FRS_SS_RUN_RPM) s_drv_saw_stopped = true;
-    s_drv_run_ms = rpm >= FRS_SS_RUN_RPM && s_drv_saw_stopped ? s_drv_run_ms + FRS_SS_DRIVE_POLL_MS : 0;
+    if (s_drv_armed && s_drv_first) {
+        s_drv_first = false;
+        if (rpm >= FRS_SS_RUN_RPM) {   // the engine was already running: not a drive start
+            s_drv_armed = false;
+            ESP_LOGI(TAG, "Start-stop drive watch: first 0x090 reads the engine running — this drive is left alone");
+            return;
+        }
+    }
+    s_drv_run_ms = rpm >= FRS_SS_RUN_RPM ? s_drv_run_ms + FRS_SS_DRIVE_POLL_MS : 0;
     if (!s_drv_armed || s_drv_run_ms < FRS_SS_RUN_MS) return;
 
     if (choice == FRS_SS_CHOICE_NONE) { s_drv_armed = false; return; }
