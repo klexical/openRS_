@@ -191,12 +191,13 @@ describe('importZip', () => {
 
     const file = await buildZipFile({ 'drive_fuel.csv': csv })
     const session = await importZip(file)
-    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(1.992, 3)   // 4 % of the app's 49.8 L tank
+    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(2.08, 3)   // 4 % of the app's 52 L tank
   })
 
-  // #523: a drive CSV without its profile (a diagnostic export) is worked out with the app's tank size, 49.8 L
-  // (DriveState.TANK_L), not 52.3 L; rows before the fuel frame arrived have an empty fuel_pct and are no reading
-  it('fuel used from the CSV alone: empty fuel rows ignored, the app\'s 49.8 L tank', async () => {
+  // #523: a drive CSV without its profile (a diagnostic export) is worked out with the app's tank size
+  // (DriveState.TANK_L): 52 L, the capacity Ford's owner's manual gives for the Focus RS (#756; the app used 49.8 L up to
+  // 2.2.6). Rows before the fuel frame arrived have an empty fuel_pct and are no reading
+  it('fuel used from the CSV alone: empty fuel rows ignored, the app\'s 52 L tank', async () => {
     const csv = [
       ANDROID_CSV_HEADER,
       makeAndroidCsvRow(1000000, { fuel_pct: '' }),
@@ -207,7 +208,7 @@ describe('importZip', () => {
     ].join('\n')
 
     const session = await importZip(await buildZipFile({ 'drive_fuel_late.csv': csv }))
-    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(1.992, 3)
+    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(2.08, 3)
   })
 
   // #523: an export made before the fix (stable 2.2.6, early nightlies) wrote 0.0 for a fuel level not yet received;
@@ -223,7 +224,7 @@ describe('importZip', () => {
     ].join('\n')
 
     const session = await importZip(await buildZipFile({ 'drive_fuel_zero.csv': csv }))
-    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(1.992, 3)
+    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(2.08, 3)
   })
 
   it('handles sentinel values for temperatures', async () => {

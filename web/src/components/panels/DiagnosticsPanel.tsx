@@ -6,6 +6,7 @@ import { ObserverNotesSection, eventTypeLabel } from '../ui/ObserverNotes'
 import { TimeSeriesChart } from '../charts/TimeSeriesChart'
 import { colors } from '../../styles/tokens'
 import { eventStyle, NEUTRAL_EVENT_STYLE } from '../../lib/eventTypes'
+import { dtcStatusName, isHistory } from '../../lib/dtcStatus'
 import type { DidInventory, DtcEntry, NrcSuppression } from '../../types/session'
 import { DID_STATUS_LABEL, didInventorySummary, didStatus, lastAnswerText, type DidStatus } from '../../lib/didInventory'
 
@@ -349,9 +350,8 @@ function DtcTable({ entries }: { entries: DtcEntry[] }) {
 
   const statusColor = (s: string) => {
     const sl = s.toUpperCase()
-    if (sl === 'ACTIVE' || sl === 'STORED') return colors.orange
+    if (sl === 'ACTIVE' || sl === 'STORED' || isHistory(s)) return colors.orange   // History: the app's colour (#745)
     if (sl === 'PENDING') return colors.warn
-    if (sl === 'PERMANENT') return colors.red
     return colors.dim
   }
 
@@ -394,7 +394,7 @@ function DtcTable({ entries }: { entries: DtcEntry[] }) {
                         className="inline-block px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold"
                         style={{ color: statusColor(dtc.status), backgroundColor: statusColor(dtc.status) + '18' }}
                       >
-                        {dtc.status}
+                        {dtcStatusName(dtc.status)}
                       </span>
                     </td>
                     <td className="px-3 py-1.5">

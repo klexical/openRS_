@@ -742,8 +742,10 @@ function avg(arr: number[]): number {
 }
 
 
-// The app's tank size (DriveState.TANK_L, FuelEconomy.TANK_CAPACITY_L), so a CSV-only figure matches the app's (#523)
-const FOCUS_RS_TANK_LITRES = 49.8
+// The app's tank size (DriveState.TANK_L, FuelUsed.TANK_CAPACITY_L), so a CSV-only figure matches the app's (#523):
+// 52 L, the fill capacity Ford's Focus RS owner's manual supplement gives (#756). The app used 49.8 L up to 2.2.6, so a
+// CSV-only figure from such an export reads about 4 % above the one that app showed.
+const FOCUS_RS_TANK_LITRES = 52
 
 function computeFuelUsedL(points: TripPoint[]): number {
   const validFuel = points.map((p) => p.fuelPct).filter((v) => fuelReading(v) != null)   // 0.0 is no reading (#523)
