@@ -121,4 +121,37 @@ class ModeStageRulesTest {
         assertEquals("ESC state unknown — nothing sent", ModeStageRules.escOutcomeMessage(EscStatus.ON, EscCommand.Outcome.Refused))
         assertEquals("ESC command failed", ModeStageRules.escOutcomeMessage(EscStatus.ON, EscCommand.Outcome.Failed("x")))
     }
+
+    // ── Swipe up to close (StageSwipeUp) ───────────────────────────────────────────────────────────────────────────
+
+    @Test fun `an upward drag the stage did not scroll with closes it once at the threshold`() {
+        val swipe = com.openrs.dash.ui.StageSwipeUp(thresholdPx = 100f)
+        assertFalse(swipe.drag(consumedY = 0f, availableY = -60f))
+        assertTrue("past the threshold", swipe.drag(0f, -50f))
+        assertFalse("once per gesture", swipe.drag(0f, -200f))
+    }
+
+    @Test fun `a gesture that scrolled the stage never closes it, however far it goes on`() {
+        val swipe = com.openrs.dash.ui.StageSwipeUp(100f)
+        assertFalse(swipe.drag(consumedY = -40f, availableY = 0f))   // the content moved
+        assertFalse("reached the end and kept dragging", swipe.drag(0f, -500f))
+        swipe.end()
+        assertTrue("the next swipe up, from the end, closes", swipe.drag(0f, -120f))
+    }
+
+    @Test fun `a downward drag, or a drag taken back, does not close`() {
+        val swipe = com.openrs.dash.ui.StageSwipeUp(100f)
+        assertFalse(swipe.drag(0f, 300f))
+        assertFalse(swipe.drag(0f, -90f))
+        assertFalse(swipe.drag(0f, 60f))     // back down
+        assertFalse("90 up, 60 back, 60 up is 90", swipe.drag(0f, -60f))
+        assertTrue(swipe.drag(0f, -10f))
+    }
+
+    @Test fun `lifting the finger starts over`() {
+        val swipe = com.openrs.dash.ui.StageSwipeUp(100f)
+        assertFalse(swipe.drag(0f, -90f))
+        swipe.end()
+        assertFalse(swipe.drag(0f, -90f))
+    }
 }

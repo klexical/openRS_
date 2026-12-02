@@ -478,6 +478,7 @@ class MainActivity : ComponentActivity() {
                                             canControl = isFw && vs.isConnected,
                                             firmwareApi = service?.firmwareApi,
                                             snackbarHostState = snackbarHostState,
+                                            onClose = { stageOpen = false },
                                         )
                                     }
                                     ModeStageTip(visible = stageTip && !stageOpen)
