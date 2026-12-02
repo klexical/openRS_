@@ -1,0 +1,74 @@
+package com.openrs.dash.diagnostics
+
+import com.openrs.dash.data.DtcScanRecord
+import com.openrs.dash.data.ModuleScanStatus
+
+/**
+ * What GARAGE's "Export logs" card says the export will hold, before it is made. Each row is one part of the ZIP that
+ * [DiagnosticExporter.export] writes, read from the same sources the export reads (the session, the DTC scan ledger's
+ * current record, the drive being recorded, the crash files), so the card and the file agree. Pure: no Android, no clock.
+ */
+object ExportLogContents {
+
+    /** READY = in the export; MISSING = could be in it and is not yet (the row offers how to get it); NONE = nothing to add. */
+    enum class State { READY, MISSING, NONE }
+
+    /** What a row's button does: the card passes it back, and GARAGE starts the scan. */
+    enum class Action { SCAN }
+
+    data class Row(val state: State, val title: String, val detail: String, val action: Action? = null, val actionLabel: String? = null)
+
+    data class Contents(val rows: List<Row>, val validationIssues: Int) {
+        val ready: Int get() = rows.count { it.state == State.READY }
+        val wanted: Int get() = rows.count { it.state != State.NONE }
+        /** "ALL READY" or "3 OF 4 READY"; rows with nothing to add are not counted. */
+        val headline: String get() = if (ready == wanted) "ALL READY" else "$ready OF $wanted READY"
+    }
+
+    const val LOG_TITLE = "App and adapter log"
+    const val SCAN_TITLE = "Fault-code scan"
+    const val DRIVE_TITLE = "Drive being recorded"
+    const val CRASH_TITLE = "Crash records"
+
+    fun of(
+        connected: Boolean,
+        sessionMs: Long,
+        logLines: Long,
+        scan: DtcScanRecord?,
+        scanning: Boolean,
+        driveRecording: Boolean,
+        crashCount: Int,
+        validationIssues: Int,
+    ): Contents {
+        val log = if (sessionMs > 0L || logLines > 0L)
+            Row(State.READY, LOG_TITLE, "This session · ${DiagnosticLogger.formatDuration(sessionMs)}")
+        else Row(State.MISSING, LOG_TITLE, "No session yet · connect to the car")
+
+        val scanRow = when {
+            scanning -> Row(State.MISSING, SCAN_TITLE, "Scanning now")
+            scan != null -> {
+                val known = scan.modulesAnswered
+                val total = scan.modules.size
+                val codes = if (scan.codes.isEmpty()) "No codes" else if (scan.codes.size == 1) "1 code" else "${scan.codes.size} codes"
+                // A scan no module answered says nothing about codes: never "No codes" for it (#215)
+                val detail = if (known == 0) "No module answered · 0 of $total modules" else "$codes · $known of $total modules"
+                Row(State.READY, SCAN_TITLE, detail, Action.SCAN.takeIf { connected }, "RESCAN".takeIf { connected })
+            }
+            connected -> Row(State.MISSING, SCAN_TITLE, "Not run this session", Action.SCAN, "SCAN")
+            else -> Row(State.MISSING, SCAN_TITLE, "Not run · connect to the car to scan")
+        }
+
+        val drive = if (driveRecording) Row(State.READY, DRIVE_TITLE, "Included up to now")
+        else Row(State.NONE, DRIVE_TITLE, "None · saved drives export from TRIP")
+
+        val crash = when (crashCount) {
+            0 -> Row(State.NONE, CRASH_TITLE, "None to include")
+            1 -> Row(State.READY, CRASH_TITLE, "1 included")
+            else -> Row(State.READY, CRASH_TITLE, "$crashCount included")
+        }
+        return Contents(listOf(log, scanRow, drive, crash), validationIssues)
+    }
+
+    /** Modules of [scan] whose codes are unknown, for the CAR card's line under the headline. */
+    fun unknownModules(scan: DtcScanRecord): List<String> = scan.modules.filterValues { it != ModuleScanStatus.OK }.keys.toList()
+}

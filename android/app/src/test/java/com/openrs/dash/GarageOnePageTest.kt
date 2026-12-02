@@ -75,14 +75,41 @@ class GarageOnePageTest {
         }
     }
 
-    @Test fun `GARAGE is one page - car health, fault codes, car modules and adapter without a picker`() {
+    @Test fun `GARAGE is one page - export logs, car, features, adapter, then the tools`() {
         val said = garageSays(live.copy(rduEnabled = true))
-        for (heading in listOf("CAR HEALTH", "DTC SCANNER", "CAR MODULES", "ADAPTER", "DIAGNOSTICS", "DEVELOPER")) {
-            assertTrue("$heading on GARAGE: $said", heading in said)
-        }
-        assertTrue("the car modules' rows are on the same page: $said", "Launch Control" in said && "Rear Drive Unit" in said)
+        val headings = listOf("Export logs", "CAR", "RS FEATURES", "ADAPTER", "DEVELOPER")
+        for (heading in headings) assertTrue("$heading on GARAGE: $said", heading in said)
+        assertTrue("the RS features are on the same page: $said", "Launch Control" in said && "Rear Drive Unit" in said)
         assertTrue("no CONTROL / DIAG picker: $said", "CONTROL" !in said && "DIAG" !in said)
-        val order = listOf("CAR HEALTH", "DTC SCANNER", "CAR MODULES", "ADAPTER", "DIAGNOSTICS", "DEVELOPER").map { said.indexOf(it) }
-        assertEquals("health and codes first, tools last: $said", order.sorted(), order)
+        val order = headings.map { said.indexOf(it) }
+        assertEquals("the export first, tools last: $said", order.sorted(), order)
+    }
+
+    /** Each fact once: the link state is the header pill's, and the fault-code result is the CAR card's headline. */
+    @Test fun `GARAGE says nothing twice - no LIVE status, one fault-code line, one charging figure`() {
+        val said = garageSays(live.copy(rduEnabled = true, batteryVoltage = 14.2))
+        assertEquals("no STATUS readout on GARAGE: $said", emptyList<String>(), said.filter { it == "STATUS" || it == "LIVE" })
+        assertEquals("no DTCs count beside the headline: $said", emptyList<String>(), said.filter { it == "DTCs" })
+        assertEquals("the fault-code headline, once: $said", 1, said.count { it == "Fault codes not checked" })
+        assertEquals("the charging figure, once: $said", 1, said.count { it == com.openrs.dash.data.ChargeTarget.DIAG_LABEL })
+        assertTrue("the old section names are gone: $said",
+            listOf("CAR HEALTH", "DTC SCANNER", "CAR MODULES", "DIAGNOSTICS", "CRASH HISTORY").none { it in said })
+    }
+
+    @Test fun `the export card names its button and what the file will hold`() {
+        val said = garageSays(live)
+        assertTrue("the export button: $said", "EXPORT LOGS" in said)
+        assertTrue("no snapshot wording left: $said", said.none { it.contains("SNAPSHOT") })
+        for (row in listOf("App and adapter log", "Fault-code scan", "Drive being recorded", "Crash records")) {
+            assertTrue("$row row: $said", row in said)
+        }
+        assertTrue("a scan can start from the card while connected: $said", "SCAN" in said)
+        assertTrue("with no link the card offers no scan: ${garageSays(VehicleState())}", "SCAN" !in garageSays(VehicleState()))
+    }
+
+    /** The adapter card and the crash history behind it are reachable without the car (the section used to vanish). */
+    @Test fun `the adapter card shows with no link`() {
+        val said = garageSays(VehicleState())
+        assertTrue("ADAPTER with no link: $said", "ADAPTER" in said)
     }
 }
