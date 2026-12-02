@@ -244,7 +244,7 @@ Nightlies (#363): android-v<ver>-nightly.YYYYMMDD, from staging's tip
 `CODING_STANDARDS.md` (the standards `.github/workflows/claude-review.yml` reviews against) is kept byte-identical on
 staging and main: a change lands on both in one round (two PRs), or on staging alone with main taking it at stable.
 
-Commits carry the committer's GitHub noreply e-mail (`<id>+<login>@users.noreply.github.com`). The owner's account blocks
+Commits carry the owner's GitHub noreply e-mail (`<id>+<login>@users.noreply.github.com`) as author. The owner's account blocks
 pushes that would publish a private address (GH007), and fixing that afterwards means rewriting commits. The Commit
 identity check (`.github/workflows/commit-identity.yml`) fails a pull request whose new commits are not authored by the
 owner's noreply identity, are committed by anyone but the owner or Claude (`noreply@anthropic.com`), or carry a
