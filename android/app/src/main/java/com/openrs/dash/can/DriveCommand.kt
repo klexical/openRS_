@@ -55,7 +55,7 @@ fun successHapticFor(mode: DriveMode): HapticFeedbackType = when (mode) {
  *   3. 15-second CAN polling for confirmation
  *
  * A request with no answer in time ([FirmwareFailure.NO_REPLY]) is watched the same way without the settling delay
- * (#694): the write went out, and the adapter may carry it out. Confirmed is Success; a wait that ends with nothing is
+ * (#694): every sender returns it only after its write went out, and the adapter may carry it out. Confirmed is Success; a wait that ends with nothing is
  * that failure, as before. Every other failure ends at once.
  *
  * One call sends one command (#252): a timeout or a landing in another mode never sends another by itself, so a mode the
@@ -143,7 +143,7 @@ suspend fun executeDriveModeChange(
 
     DiagnosticLogger.event("DM_CMD",
         "NOT CONFIRMED — adapter ${if (unanswered) "gave no answer" else "accepted"}, no CAN report of ${targetMode.label} after the request in " +
-        "${clock() - requestedAt} ms (window nominally ${if (unanswered) 20 else 17} s) " +
+        "${clock() - requestedAt} ms (watched for 15 s${if (unanswered) "" else " after a 2 s settle"}) " +
         "(current=$landed${if (landedFresh) "" else ", not reported since the request"}, target=$targetMode, " +
         "modeDetail420=0x${CanDecoder.modeDetail420Hex})")
     return if (unanswered) DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(FirmwareFailure.NO_REPLY))

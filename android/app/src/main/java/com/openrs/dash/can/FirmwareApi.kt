@@ -171,7 +171,7 @@ object FirmwareApi {
 
     /** A failed request's fixed text by the exception's kind; its message is never read (#604). */
     private fun failureText(e: Exception): String = when (e) {
-        is java.net.SocketTimeoutException -> FirmwareFailure.NO_REPLY
+        is java.net.SocketTimeoutException -> FirmwareFailure.NO_REPLY   // a read timeout only: post() maps the connect's
         is WicanApi.ReplyHeadTooLongException -> FirmwareFailure.UNEXPECTED_REPLY
         is java.io.IOException -> FirmwareFailure.NOT_REACHED
         else -> FirmwareFailure.FAILED
@@ -203,7 +203,10 @@ object FirmwareApi {
             val socket = wifi?.socketFactory?.createSocket() ?: Socket()
 
             socket.use { s ->
-                s.connect(InetSocketAddress(hostname, port), 3_000)
+                // A connection never made is "not reached", not "no answer": NO_REPLY means the request was written,
+                // and the drive-mode flow watches the car on it (#694).
+                try { s.connect(InetSocketAddress(hostname, port), 3_000) }
+                catch (_: java.net.SocketTimeoutException) { throw java.net.ConnectException() }
                 s.soTimeout = 5_000
 
                 val request = "POST /api/frs HTTP/1.1\r\n" +
