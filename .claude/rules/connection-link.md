@@ -49,7 +49,7 @@ paths:
 - Firmware drive mode is **hybrid scroll-then-wait** (v1.61+) — pre-calculates scroll count, sends the opening press and all scroll presses open-loop, waits up to 6s for the car to apply the mode, and retries once after a wrong mode or no change. Do NOT revert to closed-loop press-and-poll (v1.6 bug) or pure open-loop press counting (v1.5 bug). CAN does not update during scrolling, and no HS-CAN signal shows the open list or the highlight (#694)
 - **A drive-mode press is locked to the car's own 0x305 frames (#694)** — it starts on a real frame, answers that one and the next at once with a pressed copy from the receive path, and ends before the third (`FRS_DM_PRESS_*`); never send a free-running burst: real "not pressed" frames landing inside one made about 1 press in 9 count twice (one car, captured; why the car counted twice is not proven, `test_dm_press.c` models two candidates). The opening press is sent in every mode: 0x305 byte 4 mask 0x10 is set while the car is in Track and is not a "list open" signal. The car check of the new press is #694's
 - Firmware REST POST `/api/frs` returns `{"ok":false,"busy":true}` when a drive mode change is in progress — app must handle this
-- Android 10+ silently routes new sockets through cellular when WiFi has no internet — `WiFiFirmwareApi` uses `Network.socketFactory` via `ConnectivityManager` to force all traffic on WiFi, and the SLCAN transports (TCP and WebSocket) open their sockets and resolve the host through the adapter network's socket factory and lookup (#324). BLE transport avoids this entirely (not a "network" in Android's routing model)
+- Android 10+ silently routes new sockets through cellular when WiFi has no internet — `WiFiFirmwareApi` uses `Network.socketFactory` via `ConnectivityManager` to force all traffic on WiFi, and the SLCAN transports (TCP and WebSocket) open their sockets and resolve the host through the adapter network's socket factory and lookup (#324). BLE transport avoids this entirely (not a "network" in Android's routing model). Every other request to the adapter (`FirmwareApi`, `WicanApi`) takes its socket from `FirmwareApi.findWifiNetwork`, which is the connection's adapter network while a Wi-Fi connection is open (#751, `AdapterNetworkServiceTest`); a new request to the adapter takes its socket there too
 - **Firmware commands never throw** — every `FirmwareCommandSender` keeps failures inside its `Result` (cancellation
   still propagates): the UI launches (the Mode stage) have no catch, so an escaped exception ends the
   process (`BleCommandSendFailureTest`)
@@ -181,8 +181,8 @@ paths:
   engine off, are car checks (#642). Start-stop and ESC presses never overlap (both inject 0x260). Host test:
   `test_start_stop.c`; not checked on a car where start-stop actually runs
 - **A `+FRS:` reply does not name its command (#720)** — `BleFirmwareApi` sends one command at a time and, after one
-  that got no answer, holds the next until that answer arrives late (discarded) or `LATE_ANSWER_MS` after the unanswered
-  write (`BleCommandSendFailureTest`). 10 s is a chosen value: no adapter timing was measured, and an answer later than
+  that got no answer, or whose caller was cancelled while it waited (#747), holds the next until that answer arrives
+  late (discarded) or `LATE_ANSWER_MS` after the unanswered write (`BleCommandSendFailureTest`). 10 s is a chosen value: no adapter timing was measured, and an answer later than
   that is still read as the next command's. Matching by key needs the firmware to echo it (not done; firmware is the
   owner's). A caller that times the car's answer calls `readyToSend()` before it reads the car's state and takes its
   request time, so the hold never uses up its confirmation window

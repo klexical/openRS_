@@ -93,6 +93,18 @@ class AdapterNetworkServiceTest {
         assertEquals(adapter, field("boundNetwork").get(service))
     }
 
+    @Test fun `requests to the adapter use the connection's adapter network, not another joined Wi-Fi network (#751)`() {
+        wifiMethod(); val (other, adapter) = networks(7, 8)
+        controller.create()
+        field("boundNetwork").set(service, adapter)              // the adapter network found for this connection (a retry keeps it)
+        assertNull(service.startConnection())
+        assertTrue("a connection job runs", connectionRunning())
+        // Drive-mode, ESC and start-stop requests, the adapter status request and the reboot all take their socket here
+        assertEquals("the connection's network", adapter, com.openrs.dash.can.FirmwareApi.findWifiNetwork(ctx))
+        service.stopConnection(com.openrs.dash.service.LinkStopReason.USER_DISCONNECT)
+        assertEquals("with no connection: a joined Wi-Fi network, as before", other, com.openrs.dash.can.FirmwareApi.findWifiNetwork(ctx))
+    }
+
     @Test fun `the bound network going away stops the connection with WIFI_LOST`() {
         wifiMethod(); val (adapter) = networks(7)
         controller.create()
