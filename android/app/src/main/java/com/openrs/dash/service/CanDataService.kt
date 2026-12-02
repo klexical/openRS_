@@ -85,9 +85,8 @@ class CanDataService : Service() {
 
     // ── Session History ──────────────────────────────────────────────────────
     private val sessionDb by lazy { DriveDatabase.getInstance(this) }
-    private var currentSessionId: Long = -1L
-    private var snapshotJob: Job? = null
-    private var sessionFrameCount: Long = 0L
+    private val currentSessionId: Long get() = sessionSnapshots.sessionId
+    private val sessionFrameCount = java.util.concurrent.atomic.AtomicLong()
 
     /** Adapter firmware command sender — WiFi REST or BLE AT+FRS. */
     private var adapterFirmwareApi: FirmwareCommandSender? = null
@@ -618,8 +617,10 @@ class CanDataService : Service() {
 
     // ── Session History helpers ─────────────────────────────────────────────
 
-    private fun startSessionRecording() {
-        scope.launch(Dispatchers.IO) {
+    /** The connection session's row and 5 s snapshots; start / stop are safe in any order (#719, [SessionSnapshots]). */
+    private val sessionSnapshots = SessionSnapshots(
+        scope, Dispatchers.IO,
+        open = {
             // Prune sessions older than 30 days
             val cutoff = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000
             try {
@@ -628,71 +629,58 @@ class CanDataService : Service() {
             } catch (e: Exception) {
                 android.util.Log.w("CAN", "Session prune failed", e)
             }
-
-            // Create a new session
-            val session = SessionEntity(startTime = System.currentTimeMillis())
-            currentSessionId = sessionDb.driveDao().insertSession(session)
-            sessionFrameCount = 0L
-            android.util.Log.d("CAN", "Session $currentSessionId started")
-
-            // Start periodic snapshots every 5 seconds
-            snapshotJob = scope.launch(Dispatchers.IO) {
-                while (isActive) {
-                    delay(5_000L)
-                    val sid = currentSessionId
-                    if (sid < 0) continue
-                    val vs = OpenRSDashApp.instance.vehicleState.value
-                    if (!vs.isConnected) continue
-                    try {
-                        sessionDb.driveDao().insertSnapshot(
-                            SnapshotEntity(
-                                sessionId  = sid,
-                                timestamp  = System.currentTimeMillis(),
-                                rpm        = vs.rpm,
-                                speedKph   = vs.speedKph,
-                                boostKpa   = vs.boostKpa,
-                                oilTempC   = vs.oilTempC,
-                                coolantTempC = vs.coolantTempC,
-                                throttlePct = vs.throttleOrPedalPct
-                            )
-                        )
-                    } catch (e: Exception) {
-                        android.util.Log.w("CAN", "Snapshot insert failed", e)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun stopSessionRecording() {
-        snapshotJob?.cancel()
-        snapshotJob = null
-        val sid = currentSessionId
-        if (sid < 0) return
-        currentSessionId = -1L
-        scope.launch(Dispatchers.IO) {
-            try {
-                val vs = OpenRSDashApp.instance.vehicleState.value
-                val existing = sessionDb.driveDao().getSession(sid) ?: return@launch
-                sessionDb.driveDao().updateSession(
-                    existing.copy(
-                        endTime        = System.currentTimeMillis(),
-                        peakRpm        = vs.session.peakRpm,
-                        // Session table predates #207's sources: the CAN 0x0F8 peak, its historical meaning
-                        peakBoostPsi   = (com.openrs.dash.data.BoostSession.peakKpa(com.openrs.dash.data.BoostSource.CAN_0F8) ?: 0.0) *
-                            com.openrs.dash.data.BoostReading.KPA_TO_PSI,
-                        peakOilTempC   = vs.session.peakOilTempC,
-                        peakCoolantTempC = vs.session.peakCoolantTempC,
-                        peakSpeedKph   = vs.session.peakSpeedKph,
-                        totalFrames    = sessionFrameCount
+            sessionFrameCount.set(0L)
+            sessionDb.driveDao().insertSession(SessionEntity(startTime = System.currentTimeMillis()))
+                .also { android.util.Log.d("CAN", "Session $it started") }
+        },
+        snapshot = { sid ->
+            val vs = OpenRSDashApp.instance.vehicleState.value
+            if (vs.isConnected) try {
+                sessionDb.driveDao().insertSnapshot(
+                    SnapshotEntity(
+                        sessionId  = sid,
+                        timestamp  = System.currentTimeMillis(),
+                        rpm        = vs.rpm,
+                        speedKph   = vs.speedKph,
+                        boostKpa   = vs.boostKpa,
+                        oilTempC   = vs.oilTempC,
+                        coolantTempC = vs.coolantTempC,
+                        throttlePct = vs.throttleOrPedalPct
                     )
                 )
-                android.util.Log.d("CAN", "Session $sid ended (${sessionFrameCount} frames)")
+            } catch (e: Exception) {
+                android.util.Log.w("CAN", "Snapshot insert failed", e)
+            }
+        },
+        close = { sid ->
+            try {
+                val vs = OpenRSDashApp.instance.vehicleState.value
+                val frames = sessionFrameCount.get()
+                sessionDb.driveDao().getSession(sid)?.let { existing ->
+                    sessionDb.driveDao().updateSession(
+                        existing.copy(
+                            endTime        = System.currentTimeMillis(),
+                            peakRpm        = vs.session.peakRpm,
+                            // Session table predates #207's sources: the CAN 0x0F8 peak, its historical meaning
+                            peakBoostPsi   = (com.openrs.dash.data.BoostSession.peakKpa(com.openrs.dash.data.BoostSource.CAN_0F8) ?: 0.0) *
+                                com.openrs.dash.data.BoostReading.KPA_TO_PSI,
+                            peakOilTempC   = vs.session.peakOilTempC,
+                            peakCoolantTempC = vs.session.peakCoolantTempC,
+                            peakSpeedKph   = vs.session.peakSpeedKph,
+                            totalFrames    = frames
+                        )
+                    )
+                    android.util.Log.d("CAN", "Session $sid ended ($frames frames)")
+                }
             } catch (e: Exception) {
                 android.util.Log.w("CAN", "Session end failed", e)
             }
-        }
-    }
+        },
+    )
+
+    private fun startSessionRecording() = sessionSnapshots.start()
+
+    private fun stopSessionRecording() = sessionSnapshots.stop()
 
     // ── Connection control ───────────────────────────────────────────────────
 
@@ -942,7 +930,7 @@ class CanDataService : Service() {
             override fun onConnectionLost(atMs: Long) { r.onConnectionLost(atMs) }
             override fun onConnectionBack() { r.onConnectionBack() }
         },
-        onFrameCounted = { sessionFrameCount++ },
+        onFrameCounted = { sessionFrameCount.incrementAndGet() },
         perfRunSink = { run ->
             scope.launch(Dispatchers.IO) {                    // Room write off the frame thread and off the lock
                 try {

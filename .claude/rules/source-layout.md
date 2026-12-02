@@ -205,6 +205,8 @@ service/
                             Reports link events to the recorder (connection lost / back, engine running, auto-record switched, demo
                             entered) and applies no recording rule itself (#316)
                             onTaskRemoved (#212 option 2): ends only an initial attempt where Cancel is offered; saves nothing
+  SessionSnapshots.kt     — the connection session's row and its 5 s snapshots: one job, set before it runs, closed by
+                            the job that opened it (#719)
   LinkOwnership.kt        — process-wide connection ownership (#212): generation, phase, manual-connect block, cancel
                             policy; autoStart / publish / deliver run under one lock (LinkOwnershipTest); memory-only
                             task-removal hold released at the next bind (`onActivityBound`); `connectionEpoch` per connection
