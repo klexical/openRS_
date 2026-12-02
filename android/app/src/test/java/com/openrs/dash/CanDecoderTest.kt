@@ -1210,12 +1210,12 @@ class CanDecoderTest {
     }
 
     // ── 0x2D8: start-stop latch (#642) ─────────────────────────────────────
-    // Byte 0 read 0x04 after engine start and 0x84 after one press on the owner's parked check; bit 7 flipped once
+    // Byte 0 read 0x04 after engine start and 0x84 after one press in the owner's stationary check; bit 7 flipped once
     // per press. Set = start-stop switched off (the button lit in the owner's check).
 
     @Test
     fun `0x2D8 byte0 bit7 set reads latched`() {
-        val result = CanDecoder.decode(0x2D8, byteArrayOf(0x84.toByte(), 0x5C, 0x81.toByte(), 0x80.toByte(), 0, 0, 0, 0), blank)
+        val result = CanDecoder.decode(0x2D8, byteArrayOf(0x84.toByte(), 0, 0, 0, 0, 0, 0, 0), blank)
         assertNotNull(result)
         assertEquals(true, result!!.startStop.latched)
     }
@@ -1223,7 +1223,7 @@ class CanDecoderTest {
     @Test
     fun `0x2D8 byte0 bit7 clear reads not latched, other bits ignored`() {
         val start = blank.copy(startStop = StartStop(latched = true))
-        val result = CanDecoder.decode(0x2D8, byteArrayOf(0x7F, 0x5C, 0x81.toByte(), 0x80.toByte(), 0, 0, 0, 0), start)
+        val result = CanDecoder.decode(0x2D8, byteArrayOf(0x7F, 0, 0, 0, 0, 0, 0, 0), start)
         assertNotNull(result)
         assertEquals(false, result!!.startStop.latched)
     }

@@ -1263,7 +1263,7 @@ private fun CrashHistorySection() {
 
 /**
  * The DIAG text for the 0x2D8 start-stop latch (#642): SET / CLEAR as read, UNKNOWN before this connection's first
- * 0x2D8 frame. Never on / off: which value means start-stop off is not confirmed.
+ * 0x2D8 frame. Never on / off: DIAG shows the raw bit (set = start-stop off, CLAUDE.md's 0x2D8 line).
  */
 internal fun startStopLatchText(latched: Boolean?): String = when (latched) {
     true -> "SET"
