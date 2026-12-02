@@ -71,7 +71,9 @@ paths:
   not live"; only its ESC cell is live (0x1C0). Never derive ESC or any other system from the mode: whether a mode change
   resets ESC, whether ESC can be Normal in Track / Drift and the ~4 s confirm wait are unconfirmed on the car, so the
   countdown is an estimate that holds short of the top and only CAN confirms. Any new car fact on the stage names its Ford
-  source in `ModeStageRules` (owner: no guessed car facts)
+  source in `ModeStageRules` (owner: no guessed car facts). The stage closes on Back, a tab change, the header control
+  or a swipe up (the owner's ask, #668): only a drag the stage's own scroll did not use counts (`StageSwipeUp`), and a
+  close during a wait ends it with no verdict
 - **Header motion stays out of tests** — the closed control's breathing edge and arrow ripple run only while
   `AppHeader(stageHint = true)`, which MainActivity passes until the stage has been opened twice (`ModeStageHints`). The
   default is off so header goldens and fit tests never capture a moving frame (the LIVE pill's pulse already needs a mask)

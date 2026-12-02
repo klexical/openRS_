@@ -3,7 +3,9 @@ package com.openrs.dash
 import com.openrs.dash.can.BusyException
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.EscCommand
+import com.openrs.dash.can.FirmwareCommandException
 import com.openrs.dash.can.FirmwareCommandSender
+import com.openrs.dash.can.FirmwareFailure
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.VehicleState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,6 +55,54 @@ class EscCommandTest {
         val o = run(Api(), EscStatus.OFF)
         assertTrue("$o", o is EscCommand.Outcome.Confirmed && o.afterMs in 5_600L..6_700L)
         assertEquals(8_000L, EscCommand.windowMs(EscStatus.ON, EscStatus.OFF))
+        bus.cancel()
+    }
+
+    // ── #694: a request whose answer is missing may still be carried out — the car is watched, nothing is sent again ──
+
+    private fun noAnswer() = Api(Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY)), ackDelayMs = 5_000L)
+
+    @Test fun `no answer from the adapter but the car reports the target — confirmed, with the missing answer named`() = runTest {
+        var raw = 0
+        frame(0, 0L)
+        val bus = broadcast({ raw })
+        launch { delay(900L); raw = 2 }                                  // SPORT while the sender still waits for its answer
+        val api = noAnswer()
+        val o = run(api, EscStatus.PARTIAL)
+        assertEquals(EscCommand.Outcome.Confirmed(5_000L, FirmwareFailure.NO_REPLY), o)
+        assertEquals("nothing is sent again", 1, api.sent.size)
+        assertTrue(EscCommand.describe(EscStatus.PARTIAL, o), EscCommand.describe(EscStatus.PARTIAL, o).contains(FirmwareFailure.NO_REPLY))
+        bus.cancel()
+    }
+
+    @Test fun `no answer and a late change inside the window counted from the failure — confirmed`() = runTest {
+        var raw = 0
+        frame(0, 0L)
+        val bus = broadcast({ raw })
+        launch { delay(7_000L); raw = 2 }                                // 2 s after the 5 s give-up; the window ends at 8.3 s
+        val o = run(noAnswer(), EscStatus.PARTIAL)
+        assertTrue("$o", o is EscCommand.Outcome.Confirmed && o.unanswered == FirmwareFailure.NO_REPLY)
+        bus.cancel()
+    }
+
+    @Test fun `no answer and no report of the target — the same failure as before, after the window`() = runTest {
+        frame(0, 0L)
+        val bus = broadcast({ 0 })
+        val o = run(noAnswer(), EscStatus.PARTIAL)
+        assertEquals(EscCommand.Outcome.Failed(FirmwareFailure.NO_REPLY), o)
+        assertEquals(5_000L + EscCommand.windowMs(EscStatus.ON, EscStatus.PARTIAL), testScheduler.currentTime)
+        bus.cancel()
+    }
+
+    @Test fun `a refusal or a request that never left the phone still fails at once`() = runTest {
+        var raw = 2
+        frame(0, 0L)
+        val bus = broadcast({ raw })                                     // the car reports SPORT anyway (a hand press)
+        for (text in listOf(FirmwareFailure.NOT_SENT, FirmwareFailure.MAYBE_NOT_DELIVERED + " (GATT 133)", FirmwareFailure.NOT_REACHED, FirmwareFailure.LINK_DEFAULTS, FirmwareFailure.http(403))) {
+            val at = testScheduler.currentTime
+            assertEquals(EscCommand.Outcome.Failed(text), run(Api(Result.failure(FirmwareCommandException(text))), EscStatus.PARTIAL))
+            assertEquals("ended at once", at, testScheduler.currentTime)
+        }
         bus.cancel()
     }
 

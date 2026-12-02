@@ -95,6 +95,10 @@ paths:
   - A request with no answer in time (`FirmwareFailure.NO_REPLY`) is watched like an accepted one and never sent
     again (#694): the write went out and the adapter may carry it out. Every other failure ends at once. A sender
     returns `NO_REPLY` only after its write: a Wi-Fi connect that times out is `NOT_REACHED` (`FirmwareErrorTextTest`).
+    The one rule is `FirmwareFailure.mayBeCarriedOut`, and `EscCommand` follows it too: an unanswered ESC request is
+    watched by rule C for its window counted from the failure, and confirms with the missing answer named in `ESC_CMD`
+    (`EscCommandTest`). A Bluetooth write whose delivery is unknown is not watched: it closes the link, and no other
+    link can confirm (`BleCommandSendFailureTest`).
   - A confirmation states the car's mode after the request, not that the app caused it: a manual selection looks
     identical, and the mode button's 0x305 bit (byte 4, mask 0x04, seen set for one press only, parked, #304) does not
     show who caused a change, so `driveModeButtonPressed` proves nothing
