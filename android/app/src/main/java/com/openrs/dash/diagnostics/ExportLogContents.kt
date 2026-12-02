@@ -1,6 +1,7 @@
 package com.openrs.dash.diagnostics
 
 import com.openrs.dash.data.DtcScanRecord
+import com.openrs.dash.data.DtcScanStatus
 import com.openrs.dash.data.ModuleScanStatus
 
 /**
@@ -48,14 +49,21 @@ object ExportLogContents {
         else Row(State.MISSING, LOG_TITLE, "No session yet · connect to the car")
 
         val scanRow = when {
-            scanning -> Row(State.MISSING, SCAN_TITLE, "Scanning now")
+            // A scan this screen did not start (the scan on connect) is running: the record is not a result yet
+            scanning || scan?.status == DtcScanStatus.RUNNING -> Row(State.MISSING, SCAN_TITLE, "Scanning now")
+            // Cut short: the export carries the record, but it is not a scan of the car. Missing, with what it covered
+            scan != null && cutShort(scan.status) != null -> Row(State.MISSING, SCAN_TITLE,
+                "${cutShort(scan.status)} · ${scan.modulesAnswered} of ${scan.modules.size} modules",
+                Action.SCAN.takeIf { connected }, "RESCAN".takeIf { connected })
             scan != null -> {
                 val known = scan.modulesAnswered
                 val total = scan.modules.size
                 val codes = if (scan.codes.isEmpty()) "No codes" else if (scan.codes.size == 1) "1 code" else "${scan.codes.size} codes"
                 // A scan no module answered says nothing about codes: never "No codes" for it (#215)
                 val detail = if (known == 0) "No module answered · 0 of $total modules" else "$codes · $known of $total modules"
-                Row(State.READY, SCAN_TITLE, detail, Action.SCAN.takeIf { connected }, "RESCAN".takeIf { connected })
+                // No module answered: the record goes into the export, but there is no scan of the car in it
+                Row(if (known == 0) State.MISSING else State.READY, SCAN_TITLE, detail,
+                    Action.SCAN.takeIf { connected }, "RESCAN".takeIf { connected })
             }
             connected -> Row(State.MISSING, SCAN_TITLE, "Not run this session", Action.SCAN, "SCAN")
             else -> Row(State.MISSING, SCAN_TITLE, "Not run · connect to the car to scan")
@@ -71,6 +79,13 @@ object ExportLogContents {
             else -> Row(State.READY, CRASH_TITLE, "$crashCount included")
         }
         return Contents(listOf(log, scanRow, drive, crash), validationIssues)
+    }
+
+    /** The word for a scan that ended before it had asked every module; null for one that ran to its end. */
+    fun cutShort(status: DtcScanStatus): String? = when (status) {
+        DtcScanStatus.CANCELLED -> "Cancelled"
+        DtcScanStatus.INTERRUPTED -> "Interrupted"
+        else -> null
     }
 
     /** Modules of [scan] whose codes are unknown, for the CAR card's line under the headline. */

@@ -243,8 +243,11 @@ import kotlinx.coroutines.launch
                                     modifier = Modifier.clickable {
                                         showRebootConfirm = false
                                         scope.launch {
-                                            WicanApi.reboot(ctx, adapterHost)
-                                            snackbarHostState.showSnackbar("Adapter rebooting…")
+                                            rebootAndSay(
+                                                reboot = { WicanApi.reboot(ctx, adapterHost) },
+                                                closeSheet = { adapterSheetOpen = false },
+                                                say = { snackbarHostState.showSnackbar(it) },
+                                            )
                                         }
                                     }.padding(12.dp))
                             },
@@ -322,3 +325,17 @@ import kotlinx.coroutines.launch
  */
 internal fun escChipEnabled(current: EscStatus, chip: EscStatus, canControl: Boolean, hasCommandPath: Boolean): Boolean =
     canControl && hasCommandPath && current.isKnown && chip.isKnown && current != chip
+
+/** The message bar's words once the adapter has been told to reboot. */
+internal const val ADAPTER_REBOOTING = "Adapter rebooting…"
+
+/**
+ * REBOOT ADAPTER lives in the Adapter sheet, a window of its own drawn over the activity, and the message bar belongs
+ * to the activity (ui-compose.md, "Snackbars go above the bottom nav", #268): the sheet closes before the message is
+ * shown, or the only confirmation of the reboot would sit under it.
+ */
+internal suspend fun rebootAndSay(reboot: suspend () -> Unit, closeSheet: () -> Unit, say: suspend (String) -> Unit) {
+    reboot()
+    closeSheet()
+    say(ADAPTER_REBOOTING)
+}

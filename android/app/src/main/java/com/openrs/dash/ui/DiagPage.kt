@@ -252,7 +252,7 @@ import kotlin.math.roundToInt
         val crashCount = remember(crashesCleared) { DiagnosticExporter.crashFiles(ctx).size }
         // One read of the session's scan record for both cards: the export row and the CAR headline say the same thing,
         // also on a page composed after the scan (another tab visited, or the scan made on connect)
-        val scanRecord = DiagnosticLogger.lastDtcScan
+        val scanRecord by DiagnosticLogger.dtcScans.record.collectAsState()
         val unitPrefs by UserPrefsStore.prefs.collectAsState()
         val latestDrive by remember { com.openrs.dash.OpenRSDashApp.instance.driveDb.driveDao().observeLatestFinishedDrive() }
             .collectAsState(initial = null)
@@ -1116,8 +1116,11 @@ internal fun carHeadline(record: DtcScanRecord?, scanning: Boolean, elapsedS: In
     val unknown = ExportLogContents.unknownModules(record)
     val coverage = if (unknown.isEmpty()) "$total of $total modules scanned" else "Not scanned: ${unknown.joinToString(", ")}"
     val n = record.codes.size
+    // A scan that was cut short says so: its missing modules were not asked, which is not "no module answered"
+    val cutShort = ExportLogContents.cutShort(record.status)
     return when {
         n > 0 -> CarHeadline(if (n == 1) "1 fault code" else "$n fault codes", coverage, Level.CRIT)
+        cutShort != null -> CarHeadline("Fault-code scan not finished", "$cutShort · ${record.modulesAnswered} of $total modules scanned", Level.WARN)
         unknown.size == total -> CarHeadline("Fault codes unknown", "No module answered the scan", Level.WARN)
         unknown.isNotEmpty() -> CarHeadline("No fault codes found", coverage, Level.WARN)
         else -> CarHeadline("No fault codes", coverage, Level.NORMAL)

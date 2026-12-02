@@ -28,8 +28,12 @@ class DtcScanLedger {
     private var currentScan = 0
     private var open = false
 
-    @Volatile var current: DtcScanRecord? = null
-        private set
+    private val _record = kotlinx.coroutines.flow.MutableStateFlow<DtcScanRecord?>(null)
+    /** [current] as a flow, so a screen that shows the record follows it without a scan of its own (#708). */
+    val record: kotlinx.coroutines.flow.StateFlow<DtcScanRecord?> = _record
+    var current: DtcScanRecord?
+        get() = _record.value
+        private set(value) { _record.value = value }
 
     /** New diagnostic session: no scan yet, and nothing from an earlier session may publish into it. */
     @Synchronized fun newSession() { session++; currentScan = 0; open = false; current = null }
