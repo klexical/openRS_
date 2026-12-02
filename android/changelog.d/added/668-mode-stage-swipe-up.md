@@ -1,0 +1,1 @@
+- **Swipe up closes the Mode stage** — an upward swipe on the drive mode and ESC drop-down closes it, as Back and the header control do. While the stage still has content to scroll the swipe scrolls it; a swipe that starts with nothing left to scroll closes it (`StageSwipeUp`, 56 dp). (addresses [#668](https://github.com/klexical/openRS_/issues/668))

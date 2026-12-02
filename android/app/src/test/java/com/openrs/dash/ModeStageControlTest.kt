@@ -74,6 +74,34 @@ class ModeStageControlTest {
 
     /** What the stage is shown; a test changes it mid-gesture (the link dropping). */
     private var live by mutableStateOf(VehicleState())
+    /** How often the stage asked to be closed. */
+    private var closes = 0
+
+    /** A real finger dragged from ([x], [fromY]) to [toY] in 10 steps, then lifted. */
+    private fun drag(a: ComponentActivity, x: Float, fromY: Float, toY: Float) {
+        val root = a.window.decorView
+        val t = SystemClock.uptimeMillis()
+        root.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, fromY, 0))
+        for (i in 1..10) {
+            idleFrames(16)
+            root.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, x, fromY + (toY - fromY) * i / 10f, 0))
+        }
+        idleFrames(16)
+        root.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, toY, 0))
+        idleFrames(300)
+    }
+
+    @Test fun `a swipe up closes the stage, a swipe down does not, and neither sends a command`() {
+        val r = Recorder()
+        val a = open(car(DriveMode.SPORT, EscStatus.ON), r)
+        val b = node(a, "modeStage").boundsInWindow
+        drag(a, b.center.x, b.top + b.height * 0.3f, b.top + b.height * 0.8f)
+        assertEquals("a swipe down leaves it open", 0, closes)
+        // From the end of the stage's own scrolling: the first swipe up may scroll it there, the next has nothing to scroll
+        repeat(3) { if (closes == 0) drag(a, b.center.x, b.top + b.height * 0.8f, b.top + b.height * 0.2f) }
+        assertEquals("a swipe up with nothing left to scroll closes it", 1, closes)
+        assertEquals(emptyList<Int>(), r.drive); assertEquals(emptyList<Int>(), r.esc)
+    }
 
     private fun open(vs: VehicleState, sender: FirmwareCommandSender): ComponentActivity {
         live = vs
@@ -84,7 +112,8 @@ class ModeStageControlTest {
         c.get().setContent {
             val snack = remember { SnackbarHostState() }
             Box(Modifier.fillMaxSize()) {
-                ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack)
+                ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack,
+                    onClose = { closes++ })
             }
         }
         idleFrames(400)

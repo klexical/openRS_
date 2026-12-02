@@ -202,4 +202,33 @@ object ModeStageRules {
     }
 
     private fun word(on: Boolean) = if (on) "on" else "off"
+
+    // ── Closing ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** An upward drag this long, with nothing left to scroll, closes the stage (owner request). */
+    const val SWIPE_UP_CLOSE_DP = 56f
+}
+
+/**
+ * Swipe up to close the Mode stage: one finger gesture's upward drag that the stage's own scrolling did not use.
+ * A gesture that scrolled the content at all never closes it, so reading down to the end of the stage and dragging on
+ * does not throw it away; the next swipe up, from the end, does. Pure: the stage feeds it from its nested-scroll
+ * connection ([drag] per drag step, [end] when the finger lifts).
+ */
+internal class StageSwipeUp(private val thresholdPx: Float) {
+    private var unused = 0f
+    private var scrolled = false
+    private var fired = false
+
+    /** One drag step: [consumedY] went into scrolling the stage, [availableY] was left over (negative = upward). True once, when the stage should close. */
+    fun drag(consumedY: Float, availableY: Float): Boolean {
+        if (consumedY != 0f) scrolled = true
+        if (scrolled || fired) return false
+        unused = (unused - availableY).coerceAtLeast(0f)   // a move back down takes the distance back
+        if (unused < thresholdPx) return false
+        fired = true
+        return true
+    }
+
+    fun end() { unused = 0f; scrolled = false; fired = false }
 }
