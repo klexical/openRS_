@@ -87,12 +87,21 @@ class FuelEconomyTest {
         assertTrue("DTE should be positive, was $dte", dte >= 0.0)
     }
 
-    @Test fun `full tank has high distance to empty`() {
+    @Test fun `no average yet gives no distance to empty`() {
         FuelEconomy.onUpdate(100.0, 80.0)
         Thread.sleep(5)
         FuelEconomy.onUpdate(99.8, 80.0)
-        val dte = FuelEconomy.state.value.distanceToEmptyKm
-        // Full tank (49.8L) at conservative 15L/100km = ~332 km
-        assertTrue("Full tank DTE should be > 100km, was $dte", dte > 100.0)
+        // One gauge step is no fuel-used figure, so there is no average; a fixed 15 L/100 km gave about 332 km here
+        assertEquals(0.0, FuelEconomy.state.value.avgL100km, 0.0)
+        assertEquals(0.0, FuelEconomy.state.value.distanceToEmptyKm, 0.0)
+    }
+
+    @Test fun `distance to empty comes from the session's own average`() {
+        val t0 = 1_000_000L
+        // 50 km in half an hour at 100 km/h, 4 % of the tank, one update every 30 s
+        for (i in 0..60) FuelEconomy.onUpdate(60.0 - 4.0 * i / 60, 100.0, t0 + i * 30_000L)
+        val st = FuelEconomy.state.value
+        assertTrue("an average exists, was ${st.avgL100km}", st.avgL100km > 0.5)
+        assertEquals(56.0 / 100.0 * 49.8 / st.avgL100km * 100.0, st.distanceToEmptyKm, 0.5)
     }
 }

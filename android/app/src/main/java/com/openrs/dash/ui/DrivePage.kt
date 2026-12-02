@@ -360,6 +360,9 @@ import kotlin.math.roundToInt
     )
 }
 
+/** What TO EMPTY (DRIVE) and DTE (TRIP) read beside "—" until a real fuel average exists (owner's wording). */
+const val RANGE_LEARNING = "learning"
+
 /**
  * ECONOMY's four cells as (label, value, unit), each through the units formatter (#464): economy is stored in
  * L/100 km, fuel in L and L/h, distance in km. A cell with no figure reads "—" beside its unit.
@@ -374,7 +377,9 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
             if (idle) Triple("IDLE", if (valid && econState.idleFuelLPerHr > 0) p.fuelFlow(econState.idleFuelLPerHr).value else "—", p.fuelFlowUnitText)
             else Triple("INSTANT", econ(econState.instantL100km, instantOk), p.economyUnitText),
             Triple("AVERAGE", econ(econState.avgL100km, valid && econState.avgL100km > 0), p.economyUnitText),
-            Triple("TO EMPTY", if (valid && econState.distanceToEmptyKm > 0) p.range(econState.distanceToEmptyKm).value else "—", p.distanceUnitText),
+            // No range until the session has its own average: "—" and "learning" in the unit's place (owner's wording)
+            if (valid && econState.distanceToEmptyKm > 0) Triple("TO EMPTY", p.range(econState.distanceToEmptyKm).value, p.distanceUnitText)
+            else Triple("TO EMPTY", "—", RANGE_LEARNING),
             // #336: "—" until a figure
             Triple("FUEL USED", if (valid && econState.fuelUsedL > 0) p.fuelVolume(econState.fuelUsedL).value else "—", p.fuelUnitText),
     )
@@ -409,7 +414,8 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
                         InstrumentLabel(label, fit = true)
                         Spacer(Modifier.height(2.dp))
                         DataNum(value, 20.sp, if (dimmed || value == "—") Dim else Frost)
-                        InstrumentMeta(unit)
+                        // "learning" is a word, not a unit: one line, shrunk to fit at large fonts, never broken inside
+                        if (unit == RANGE_LEARNING) FitLabel(unit, 10.sp) else InstrumentMeta(unit)
                     }
                 }
             }

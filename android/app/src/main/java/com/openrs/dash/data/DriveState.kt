@@ -101,12 +101,15 @@ data class DriveState(
     val elapsedMs: Long
         get() = if (startTime > 0L) System.currentTimeMillis() - startTime else 0L
 
-    /** Estimated distance-to-empty based on session fuel economy and remaining fuel. */
+    /**
+     * Distance to empty from the drive's own average and the remaining fuel; 0.0 = no figure yet (no average: shown as
+     * "—" and "learning"). Never from an assumed consumption (owner decision).
+     */
     val distanceToEmptyKm: Double
         get() {
-            val remainingL = latestFuelPct / 100.0 * TANK_L
-            val l100 = if (avgFuelL100km > 0.5) avgFuelL100km else 15.0  // fallback 15 L/100km
-            return remainingL / l100 * 100.0
+            val l100 = avgFuelL100km
+            if (l100 <= 0.5) return 0.0
+            return latestFuelPct / 100.0 * TANK_L / l100 * 100.0
         }
 
     val driveModeBreakdown: Map<DriveMode, Float>
