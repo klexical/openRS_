@@ -80,8 +80,11 @@ paths:
   - A new frame write site logs through `noteWrite` / `noteWriteFailure` (tracked requests), `writeLogged`, or the DTC
     scan's `send`; no header line starts with `# TX `.
   - Readers match frame lines anchored at the line's start (`check_export.py`, `tools/replay/candump_to_slcan.py`): keep
-    that anchor. No build has been loaded in SavvyCAN, and Kayak was not read, so no text in the app names either as
-    compatible until that load is done once (`RequestLogTest`, `RequestLogExportTest`, `SlcanLogTimeFieldTest`)
+    that anchor. SavvyCAN's autodetect refuses the log for its `#` lines and its "Candump/Kayak" file type loads every
+    frame (#739: its two loader functions run on a log from this writer; no build has been loaded in its window, and
+    Kayak was not read). The log's header names that file type and nothing more: no text in the app calls the log
+    compatible with either until that load is done once (`RequestLogTest`, `RequestLogExportTest`,
+    `SlcanLogTimeFieldTest`, `SlcanLogSavvyCanFileTypeTest`)
 - **UI timing in the export is counts only, per session (#421)** — `uiTiming` / UI TIMING counts main-thread lateness,
   frame durations by settled tab, link-lock waits and Bluetooth delivery; never a clock time, reset at `sessionStart`,
   additive (no schema bump; Sapphire ignores it). The listener sees the activity's window only: a dialog window's frames

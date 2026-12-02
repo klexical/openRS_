@@ -53,6 +53,14 @@ object DiagnosticLogger {
      * When the limit is reached, writing stops and a warning event is emitted.
      */
     private const val MAX_SLCAN_LINES    = 2_000_000L
+    /**
+     * The raw log's header line for SavvyCAN (#739): its open dialog starts on autodetect, whose candump check gives up
+     * at the first line that is not a frame, so the `#` lines stop it; its "Candump/Kayak" type skips them and loads the
+     * frames (SavvyCAN's two functions run on a log from this writer, not its window; `SlcanLogSavvyCanFileTypeTest`).
+     * Wording users see: the owner's.
+     */
+    private const val SLCAN_HEADER_SAVVYCAN =
+        "# SavvyCAN: choose the file type \"Candump/Kayak\" in its open dialog (its autodetect does not accept the # lines)"
 
     const val EVENT_LINK_STOP = "LINK_STOP"
     /** A stop with no job running: the second teardown after `stopSelf` → `onDestroy`, which must not mask the real reason. */
@@ -558,6 +566,7 @@ object DiagnosticLogger {
                     // The request form sits inside the Format line: a header line starting "# TX " would read as a request (#209)
                     w.write("# Format: (relative_seconds) can0 ID#DATA; the app's requests: # TX (relative_seconds) can0 ID#DATA <result>\n")
                     w.write("# Read by can-utils' canplayer and log2asc, which skip the # lines\n")
+                    w.write("$SLCAN_HEADER_SAVVYCAN\n")
                     w.write("# VIN-bearing frames keep ID, length, time and mux; their data bytes read 00\n")
                     w.write("# TPMS sensor IDs (BCM DIDs 0x280B, 0x280F-0x2812, and a known ID in any frame) and 0x398's last six bytes read 00 too\n")
                     w.flush()
