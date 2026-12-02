@@ -1,6 +1,5 @@
-// Host test (#642): turning the start-stop kill on sends no button press. The 0x260 start-stop button toggles and the
-// firmware reads no start-stop state, so a press on request could turn start-stop back on; until a state signal is
-// found the request only saves the setting (owner decision). Runs the real focusrs.c against host stubs for FreeRTOS /
+// Host test (#642): turning the start-stop kill on saves the setting and sends no button press. The setting is the
+// start-up kill's; the press, if any, is the start-up task's, after it reads start-stop from 0x2D8 (test_start_stop.c). Runs the real focusrs.c against host stubs for FreeRTOS /
 // TWAI / ESP log; NVS, UDS and CAN TX are stubbed here. Nothing is built for or flashed to an adapter.
 // Run: firmware/tests/run.sh
 #include <stdio.h>

@@ -124,6 +124,7 @@ def patch_config_server(base):
 /* ── openrs-fw: Focus RS state endpoint ──────────────────────────────────
  * GET  /api/frs  → JSON with drive mode, ESC, battery, sleep threshold
  * POST /api/frs  → body: {"driveMode":0-3} {"escMode":0-2} {"enableLC":true} {"killASS":true} {"sleepVoltage":11500}
+ *                  {"startStop":false|true}  (#642: read 0x2D8, press once only if it reads the other state)
  */
 static esp_err_t frs_get_handler(httpd_req_t *req)
 {
@@ -133,14 +134,16 @@ static esp_err_t frs_get_handler(httpd_req_t *req)
     snprintf(json, sizeof(json),
         "{\"driveMode\":%d,\"escMode\":%d,"
         "\"lcEnabled\":%s,\"assKill\":%s,\"battMv\":%lu,\"sleepMv\":%u,"
-        "\"canTxErrors\":%d,\"canBusOff\":%s}",
+        "\"canTxErrors\":%d,\"canBusOff\":%s,\"ssState\":\"%s\",\"ssResult\":%u}",
         s->drive_mode, s->esc_mode,
         s->lc_enabled ? "true" : "false",
         s->ass_kill   ? "true" : "false",
         (unsigned long)s->battery_mv,
         (unsigned)s->sleep_threshold_mv,
         s->can_tx_errors,
-        s->can_bus_off    ? "true" : "false");
+        s->can_bus_off    ? "true" : "false",
+        s->ss_frames == 0 ? "unknown" : (s->ss_off ? "off" : "on"),
+        (unsigned)s->ss_result);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, strlen(json));
 }
@@ -181,9 +184,9 @@ static esp_err_t frs_post_handler(httpd_req_t *req)
     }
     cJSON *item;
     bool busy = false;
-    /* #640: drive mode, ESC and the start-stop kill are refused while a link default is in place. */
+    /* #640: drive mode, ESC, the start-stop kill and start-stop are refused while a link default is in place. */
     if ((cJSON_GetObjectItem(root, "driveMode") || cJSON_GetObjectItem(root, "escMode") ||
-         cJSON_GetObjectItem(root, "killASS")) && frs_car_commands_locked()) {
+         cJSON_GetObjectItem(root, "killASS") || cJSON_GetObjectItem(root, "startStop")) && frs_car_commands_locked()) {
         cJSON_Delete(root);
         return httpd_resp_send(req, "{\"ok\":false,\"locked\":true}", 26);
     }
@@ -199,6 +202,10 @@ static esp_err_t frs_post_handler(httpd_req_t *req)
         frs_set_lc(cJSON_IsTrue(item));
     if ((item = cJSON_GetObjectItem(root, "killASS")) && cJSON_IsBool(item))
         frs_set_ass_kill(cJSON_IsTrue(item));
+    if ((item = cJSON_GetObjectItem(root, "startStop")) && cJSON_IsBool(item)) {
+        if (!frs_set_start_stop(cJSON_IsTrue(item)))   /* another 0x260 press running (#642) */
+            busy = true;
+    }
     if ((item = cJSON_GetObjectItem(root, "sleepVoltage")) && cJSON_IsNumber(item))
         frs_set_sleep_threshold((float)(item->valuedouble / 1000.0));
     cJSON_Delete(root);
