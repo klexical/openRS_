@@ -420,9 +420,10 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
         label = "rightEngage"
     )
 
-    val labelStyle = remember(density) {
+    val labelSize = flooredText(10.sp)   // the driving screens' floor (#778)
+    val labelStyle = remember(density, labelSize) {
         TextStyle(
-            fontFamily = ShareTechMono, fontSize = with(density) { 10.sp },
+            fontFamily = ShareTechMono, fontSize = with(density) { labelSize },
             color = Dim, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center
         )
     }

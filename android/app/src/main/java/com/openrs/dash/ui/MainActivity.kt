@@ -668,7 +668,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
     stageOpen: Boolean = false,
     /** The closed control breathes until the driver has learned it (MainActivity; off in tests and screenshots). */
     stageHint: Boolean = false,
-) {
+) { DrivingText {
     val accent = LocalThemeAccent.current
 
     val dotAlpha = if (vs.isConnected) {
@@ -794,9 +794,9 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
                     Modifier.widthIn(min = 52.dp)
                         .background(Surf2, RoundedCornerShape(6.dp))
                         .border(CardBorder, Brd.copy(alpha = borderAlpha(0.6f)), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                        .padding(horizontal = 5.dp, vertical = 4.dp),   // 7 dp until the 11 sp floor (#778) needed the room
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Box(Modifier.size(10.dp).clip(CircleShape)
@@ -812,7 +812,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
                         transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(180)) },
                         label = "connLbl"
                     ) { lbl ->
-                        MonoLabel(lbl, 9.sp, connInk, FontWeight.Bold, 0.3.sp)
+                        MonoLabel(lbl, 9.sp, connInk, FontWeight.Bold, 0.sp)
                     }
                 }
             }
@@ -973,7 +973,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
                     compact -> listOf("REC $time", "REC")
                     else    -> listOf("REC $time · $distStr", "REC $time", "REC")
                 }
-                val recStyle = androidx.compose.ui.text.TextStyle(fontSize = 9.sp, fontFamily = JetBrainsMonoFamily,
+                val recStyle = androidx.compose.ui.text.TextStyle(fontSize = flooredText(9.sp), fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp)
                 val measurer = androidx.compose.ui.text.rememberTextMeasurer()
                 BoxWithConstraints {
@@ -1037,6 +1037,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
             }
     }
     }
+}
 }
 
 /**
@@ -1201,8 +1202,9 @@ private sealed class AnomalyKind {
     Box(Modifier.height(height).background(fill, shape).border(1.dp, edge, shape).padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center) {
         // No font padding: the label is optically centred even in the 18 dp stacked chips
+        val size = conditionText(9.sp)   // E-BRAKE / LC state the car's condition (#778)
         Text(text, color = ink, style = androidx.compose.ui.text.TextStyle(
-            fontSize = 9.sp, lineHeight = 9.sp, fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold, letterSpacing = 0.3.sp,
+            fontSize = size, lineHeight = size, fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold, letterSpacing = 0.3.sp,
             platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
             lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
                 androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.Both)))

@@ -191,7 +191,7 @@ fun KnockEventDetail(ev: KnockEventEntity, p: UserPrefs, modifier: Modifier = Mo
                 if (ev.cylinder in 1..4) append(" · CYL ${ev.cylinder}")
                 append(" · ${"%.2f".format(ev.krDeg)}° RETARD")
             },
-            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp,
+            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp),
                 color = severityColor(ev.krDeg), fontWeight = FontWeight.Medium)
         )
         Spacer(Modifier.height(4.dp))
@@ -210,7 +210,7 @@ fun KnockEventDetail(ev: KnockEventEntity, p: UserPrefs, modifier: Modifier = Mo
         if (ev.lat != null && ev.lng != null) {
             Text(
                 "GPS ${"%.5f".format(ev.lat)}, ${"%.5f".format(ev.lng)}",
-                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim)
+                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), color = Dim)
             )
         }
     }
@@ -234,12 +234,12 @@ fun KnockAggregate(
             // (offline / before the first pull there's nothing to vouch for).
             Text(
                 "NO KNOCK EVENTS",
-                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Frost, fontWeight = FontWeight.Medium)
+                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), color = Frost, fontWeight = FontWeight.Medium)
             )
             Text(
                 if (pulls != null && pulls.total > 0) "— ${pulls.total} pull${if (pulls.total == 1) "" else "s"} running clean"
                 else "— no pulls recorded yet",
-                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim)
+                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), color = Dim)
             )
         }
         return
@@ -285,7 +285,7 @@ fun KnockAggregate(
         Text(
             "Worst cell: ${it.rpm} RPM" + KnockScatterMath.boost(it).let { b ->
                 b.psiOrNull?.let { psi -> " @ ${knockBoostText(psi, p)}${if (b.label == "TIP") " TIP" else ""}" } ?: "" } + cylLabel,
-            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim),
+            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), color = Dim),
             modifier = Modifier.padding(horizontal = 8.dp)
         )
     }
@@ -296,7 +296,7 @@ private fun AggCell(label: String, value: String, color: Color, modifier: Modifi
     Column(modifier) {
         Text(
             label,
-            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim)
+            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), color = Dim)
         )
         Text(
             value,
@@ -318,7 +318,7 @@ private fun PullsRow(pulls: KnockSessionLog.Pulls?) {
     ) {
         Text(
             "PULLS WITH KNOCK",
-            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim),
+            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), color = Dim),
             modifier = Modifier.weight(1f)
         )
         Text(
@@ -328,7 +328,7 @@ private fun PullsRow(pulls: KnockSessionLog.Pulls?) {
         )
         share?.let {
             Spacer(Modifier.width(8.dp))
-            Text(it, style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim))
+            Text(it, style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), color = Dim))
         }
     }
 }

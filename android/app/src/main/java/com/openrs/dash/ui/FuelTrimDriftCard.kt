@@ -76,7 +76,7 @@ fun FuelTrimDriftCard() {
             Text(
                 "LTFT beyond ${if (alert == FuelTrimDrift.Direction.LEAN) "+" else "−"}" +
                     "${FuelTrimDrift.ALERT_LTFT_PCT.toInt()}% on the last 2 drives — running ${alert.label}. $hint",
-                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 9.sp, color = WarnInk),
+                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = conditionText(9.sp), color = WarnInk),
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Warn.copy(alpha = pillBgAlpha(0.10f)), RoundedCornerShape(6.dp))
@@ -89,7 +89,7 @@ fun FuelTrimDriftCard() {
             Text(
                 if (drives.isEmpty()) "NO TRIM DATA YET — averages are saved at drive end once the engine is warm"
                 else "1 DRIVE RECORDED — the trend appears after the next warm drive",
-                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 9.sp, color = Dim),
+                style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(9.sp), color = Dim),
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
             )
             drives.firstOrNull()?.let { TrimReadout(it) }

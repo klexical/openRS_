@@ -154,7 +154,7 @@ internal fun ModeStage(
     modifier: Modifier = Modifier,
     startStopSupported: Boolean = false,
     onClose: () -> Unit = {},
-) {
+) { DrivingText {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val accent = LocalThemeAccent.current
@@ -342,7 +342,7 @@ internal fun ModeStage(
                                     else -> ModeStageRules.fordUse(pendingMode ?: vs.driveMode) ?: ""
                                 }
                                 // Side margins: at large font sizes the caption wraps inside the screen, not edge to edge
-                                if (caption.isNotEmpty()) Text(caption, Modifier.padding(horizontal = 12.dp), fontSize = 9.sp,
+                                if (caption.isNotEmpty()) Text(caption, Modifier.padding(horizontal = 12.dp), fontSize = flooredText(9.sp),
                                     fontFamily = JetBrainsMonoFamily, color = textColor(StageMid), fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.6.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             }
@@ -423,6 +423,7 @@ internal fun ModeStage(
         }
     }
 }
+}
 
 /**
  * The picture takes what the controls leave of the viewport (at least [minStage]); past that the whole column scrolls
@@ -477,9 +478,9 @@ private fun LiveBadge(
         when {
             !connected -> {
                 Dot(StageWarn)
-                MonoLabel("NOT CONNECTED", 9.sp, StageInk, FontWeight.Bold, 0.9.sp, Modifier.weight(1f, fill = false), fit = true)
+                MonoLabel("NOT CONNECTED", conditionText(9.sp), StageInk, FontWeight.Bold, 0.9.sp, Modifier.weight(1f, fill = false), fit = true)
                 Sep()
-                MonoLabel("MODE AND ESC UNKNOWN", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
+                MonoLabel("MODE AND ESC UNKNOWN", conditionText(9.sp), StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
             }
             pendingMode != null -> {
                 Ring(modeCountdown?.fraction ?: 0f, waitColor)
@@ -487,25 +488,25 @@ private fun LiveBadge(
                 Sep()
                 val left = modeCountdown?.secondsLeft
                 if (left != null) {
-                    MonoLabel("CAR CONFIRMS IN", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
+                    MonoLabel("CAR CONFIRMS IN", conditionText(9.sp), StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text("%.1f".format(left), maxLines = 1, softWrap = false, style = TextStyle(fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold,
                             fontSize = 19.sp, color = StageInk,
                             fontFeatureSettings = "tnum"))
-                        MonoLabel("s", 9.sp, StageMid)
+                        MonoLabel("s", conditionText(9.sp), StageMid)
                     }
-                } else MonoLabel("WAITING FOR CAR", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
+                } else MonoLabel("WAITING FOR CAR", conditionText(9.sp), StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
             }
             pendingEsc != null -> {
                 Ring(escCountdown?.fraction ?: 0f, escInk(pendingEsc, accent))
                 TelemetryIcon(RsIcon.TRACTION, IconTone.MUTED, 16.dp)
-                MonoLabel("ESC " + escWord(pendingEsc), 10.sp, StageMid, FontWeight.Bold, 0.6.sp, Modifier.weight(1f, fill = false), fit = true)
+                MonoLabel("ESC " + escWord(pendingEsc), conditionText(10.sp), StageMid, FontWeight.Bold, 0.6.sp, Modifier.weight(1f, fill = false), fit = true)
                 Sep()
-                MonoLabel("WAITING FOR CAR", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
+                MonoLabel("WAITING FOR CAR", conditionText(9.sp), StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
             }
             else -> {
                 Dot(StageOk)
-                MonoLabel("CAR REPORTS", 9.sp, StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
+                MonoLabel("CAR REPORTS", conditionText(9.sp), StageMid, letterSpacing = 0.9.sp, modifier = Modifier.weight(1f, fill = false), fit = true)
                 ItalicWord(modeName(vs.driveMode).uppercase(), ModeStageRules.modeColor(vs.driveMode) ?: StageInk, 16.sp, fit = true)
                 Sep()
                 val e = vs.escStatus
@@ -513,7 +514,7 @@ private fun LiveBadge(
                     EscStatus.OFF -> IconTone.CRITICAL; EscStatus.PARTIAL -> IconTone.WARNING
                     EscStatus.ON -> IconTone.NORMAL; else -> IconTone.UNAVAILABLE
                 }, 16.dp)
-                MonoLabel("ESC " + escWord(e), 10.sp, escInk(e, accent), FontWeight.Bold, 0.6.sp, Modifier.weight(1f, fill = false), fit = true)
+                MonoLabel("ESC " + escWord(e), conditionText(10.sp), escInk(e, accent), FontWeight.Bold, 0.6.sp, Modifier.weight(1f, fill = false), fit = true)
             }
         }
     }

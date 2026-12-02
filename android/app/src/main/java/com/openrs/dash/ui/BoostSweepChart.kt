@@ -43,7 +43,7 @@ fun BoostSweepChart(samples: List<BoostSessionLog.Sample>, p: UserPrefs, accent:
     if (samples.size < BOOST_SWEEP_MIN_SAMPLES) {
         Text(
             "BOOST SWEEP — builds as you drive (fresh TIP only, last 90 s)",
-            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim),
+            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), color = Dim),
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
         )
         return

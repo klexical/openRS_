@@ -384,6 +384,44 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
 }
 
 /** Cell numerics (14-24 sp): temps, trims, AFR. Rajdhani Medium. */
+/**
+ * Line height of the caption primitives ([MonoLabel], [MonoText], [UIText]): 1.4 × the font size (#778). Without one,
+ * Material's 24 sp body line height applied to 9 to 12 sp text, so a two-line caption read as two paragraphs.
+ */
+fun captionLineHeight(fontSize: TextUnit): TextUnit =
+    if (fontSize.isSp && fontSize.value * CAPTION_LINE_HEIGHT < MATERIAL_BODY_LINE_HEIGHT) fontSize * CAPTION_LINE_HEIGHT
+    else TextUnit.Unspecified   // larger text keeps the theme's line height, as before
+const val CAPTION_LINE_HEIGHT = 1.4f
+/** Material 3's body line height, which these primitives inherited (24 sp). Only text it spaced loosely changes. */
+private const val MATERIAL_BODY_LINE_HEIGHT = 24f
+
+/**
+ * The smallest text size where it is provided (#778): [DRIVING_TEXT_FLOOR] on the screens read at a glance while
+ * driving (DRIVE, THERMAL, PERF, the header and the Mode stage, through [DrivingText]); none elsewhere, so the
+ * developer tools, TRIP, GARAGE and Settings keep their sizes. Text that states a condition (a warning, a state word)
+ * uses [CONDITION_TEXT] there.
+ */
+val LocalTextFloor = staticCompositionLocalOf { TextUnit.Unspecified }
+val DRIVING_TEXT_FLOOR = 11.sp
+val CONDITION_TEXT = 12.sp
+
+/** [fontSize], raised to the floor in effect ([LocalTextFloor]). */
+@Composable fun flooredText(fontSize: TextUnit): TextUnit {
+    val floor = LocalTextFloor.current
+    return if (floor.isSp && fontSize.isSp && fontSize.value < floor.value) floor else fontSize
+}
+
+/**
+ * Size for text that states a condition (a warning, a state word such as STALE or CRITICAL): [CONDITION_TEXT] or more
+ * where the driving screens' floor is in effect, [fontSize] elsewhere (#778).
+ */
+@Composable fun conditionText(fontSize: TextUnit): TextUnit =
+    if (LocalTextFloor.current.isSp && fontSize.isSp && fontSize.value < CONDITION_TEXT.value) CONDITION_TEXT else flooredText(fontSize)
+
+/** The driving screens' text floor ([DRIVING_TEXT_FLOOR]) for [content]. */
+@Composable fun DrivingText(content: @Composable () -> Unit) =
+    androidx.compose.runtime.CompositionLocalProvider(LocalTextFloor provides DRIVING_TEXT_FLOOR, content = content)
+
 @Composable fun DataNum(
     text: String,
     fontSize: TextUnit,
@@ -479,10 +517,12 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     letterSpacing: TextUnit = 0.2.sp,
     modifier: Modifier = Modifier,
     fit: Boolean = false,
-) = if (fit) FitLabel(text, fontSize, color, fontWeight, letterSpacing, modifier) else Text(
-    text, fontSize = fontSize, fontFamily = JetBrainsMonoFamily, color = textColor(color),
-    fontWeight = fontWeight, letterSpacing = letterSpacing, modifier = modifier
-)
+) = flooredText(fontSize).let { size ->
+    if (fit) FitLabel(text, size, color, fontWeight, letterSpacing, modifier) else Text(
+        text, fontSize = size, fontFamily = JetBrainsMonoFamily, color = textColor(color),
+        fontWeight = fontWeight, letterSpacing = letterSpacing, lineHeight = captionLineHeight(size), modifier = modifier
+    )
+}
 
 /** Monospace readouts (frame console, raw values) — Share Tech Mono. Unchanged. */
 @Composable fun MonoText(
@@ -492,10 +532,12 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     fontWeight: FontWeight = FontWeight.Normal,
     textAlign: TextAlign = TextAlign.Start,
     modifier: Modifier = Modifier,
-) = Text(
-    text, fontSize = fontSize, fontFamily = ShareTechMono, color = textColor(color),
-    fontWeight = fontWeight, textAlign = textAlign, modifier = modifier
-)
+) = flooredText(fontSize).let { size ->
+    Text(
+        text, fontSize = size, fontFamily = ShareTechMono, color = textColor(color),
+        fontWeight = fontWeight, textAlign = textAlign, lineHeight = captionLineHeight(size), modifier = modifier
+    )
+}
 
 /** Deprecated: use Body. */
 @Composable fun UIText(
@@ -506,11 +548,13 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     letterSpacing: TextUnit = 0.sp,
     textAlign: TextAlign = TextAlign.Start,
     modifier: Modifier = Modifier,
-) = Text(
-    text, fontSize = fontSize, fontFamily = BarlowCond, color = textColor(color),
-    fontWeight = fontWeight, letterSpacing = letterSpacing, textAlign = textAlign,
-    modifier = modifier
-)
+) = flooredText(fontSize).let { size ->
+    Text(
+        text, fontSize = size, fontFamily = BarlowCond, color = textColor(color),
+        fontWeight = fontWeight, letterSpacing = letterSpacing, textAlign = textAlign,
+        lineHeight = captionLineHeight(size), modifier = modifier
+    )
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // RESPONSIVE LAYOUT HELPER

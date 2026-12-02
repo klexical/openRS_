@@ -70,7 +70,7 @@ import kotlinx.coroutines.withContext
  * PERF tab — performance timer + tuning + dynamics surface.
  */
 @Composable
-fun PerfPage(vs: VehicleState, p: UserPrefs, onReset: () -> Unit) {
+fun PerfPage(vs: VehicleState, p: UserPrefs, onReset: () -> Unit) { DrivingText {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(start = PagePad, end = PagePad, top = PagePad, bottom = pageBottomPadding()),
@@ -83,6 +83,7 @@ fun PerfPage(vs: VehicleState, p: UserPrefs, onReset: () -> Unit) {
         FuelTrimDriftCard()
         PowerPageContent(vs, p)
     }
+}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

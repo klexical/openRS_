@@ -69,7 +69,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
 // ═══════════════════════════════════════════════════════════════════════════
 // TEMPS PAGE
 // ═══════════════════════════════════════════════════════════════════════════
-@Composable fun TempsPage(vs: VehicleState, p: UserPrefs) {
+@Composable fun TempsPage(vs: VehicleState, p: UserPrefs) { DrivingText {
     // V1: sparkline ring buffers for oil temp + coolant (sampled at ~1 Hz —
     // temps change slowly, higher rate just duplicates values)
     val session = telemetrySessionKey()   // demo start/reset/exit drops simulated history
@@ -244,6 +244,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
     }
     }
 }
+}
 
 /** THERMAL spacing. Tight on short viewports: padding and gaps shrink, reading sizes don't. */
 data class ThermalDensity(val pageTop: Dp, val gap: Dp, val cardV: Dp, val inner: Dp, val rowMin: Dp)
@@ -389,7 +390,7 @@ data class TempSpec(
                 )
                 androidx.compose.material3.Text(
                     verdict.reason(p), color = textColor(if (level.isAlert) Frost else Mid), fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 0.2.sp, maxLines = 3,
+                    fontSize = conditionText(10.sp), lineHeight = captionLineHeight(conditionText(10.sp)), letterSpacing = 0.2.sp, maxLines = 3,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
         }
@@ -414,7 +415,7 @@ data class TempSpec(
                 horizontalArrangement = Arrangement.End,
             ) {
                 androidx.compose.material3.Text("CHECKLIST", color = textColor(if (live) Mid else Dim.copy(alpha = 0.5f)),
-                    fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.SemiBold, fontSize = 10.sp,
+                    fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.SemiBold, fontSize = flooredText(10.sp),
                     letterSpacing = 0.6.sp, maxLines = 1, softWrap = false)
                 Spacer(Modifier.width(4.dp))
                 MonoLabel(if (expanded && live) "▾" else "▸", 12.sp, if (live) Mid else Dim.copy(alpha = 0.5f))
@@ -438,11 +439,12 @@ data class TempSpec(
     Row(Modifier.fillMaxWidth().heightIn(min = 26.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(18.dp)) { MonoLabel(mark, 12.sp, color, FontWeight.Bold) }
         // The rule name keeps its line; a long value wraps right-aligned under itself instead of squeezing it.
-        androidx.compose.material3.Text(item.label, color = textColor(Mid), fontFamily = JetBrainsMonoFamily, fontSize = 10.sp,
+        androidx.compose.material3.Text(item.label, color = textColor(Mid), fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp),
             letterSpacing = 0.2.sp, maxLines = 1, softWrap = false)
         Spacer(Modifier.width(10.dp))
         androidx.compose.material3.Text(item.value, color = textColor(if (item.mark == CheckMark.ALERT) color else Frost),
-            fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 0.2.sp, maxLines = 2,
+            fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp), lineHeight = captionLineHeight(flooredText(10.sp)),
+            letterSpacing = 0.2.sp, maxLines = 2,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
     }
@@ -660,12 +662,12 @@ private fun ThermalAlertBanner(
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            MonoLabel(message, 9.sp, Frost)
+            MonoLabel(message, conditionText(9.sp), Frost)
             if (!pred.reached) {
-                MonoLabel("+${p.displayTempRate(pred.climbRateCPerMin)}${p.tempLabel}/min", 8.sp, Orange)
+                MonoLabel("+${p.displayTempRate(pred.climbRateCPerMin)}${p.tempLabel}/min", conditionText(8.sp), Orange)
             }
-            if (alsoReached.isNotEmpty()) MonoLabel("Also at/above critical: ${alsoReached.joinToString(" · ")}", 8.sp, Mid)
-            if (alsoForecast.isNotEmpty()) MonoLabel("Also forecast: ${alsoForecast.joinToString(" · ")}", 8.sp, Mid)
+            if (alsoReached.isNotEmpty()) MonoLabel("Also at/above critical: ${alsoReached.joinToString(" · ")}", conditionText(8.sp), Mid)
+            if (alsoForecast.isNotEmpty()) MonoLabel("Also forecast: ${alsoForecast.joinToString(" · ")}", conditionText(8.sp), Mid)
         }
         // The chip keeps its size; the tap target around it is 48 dp (#770: the chip alone was about 24 dp tall)
         Box(

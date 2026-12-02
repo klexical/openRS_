@@ -111,7 +111,7 @@ import kotlin.math.roundToInt
     cancelable: Boolean = true,
     /** Saved settings that can't connect (#234, [com.openrs.dash.service.ConnectionSetup]) — the row asks for a device. */
     setupProblem: String? = null,
-) {
+) { DrivingText {
     var pageEntered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { pageEntered = true }
     val accent = LocalThemeAccent.current
@@ -315,7 +315,7 @@ import kotlin.math.roundToInt
                             if (lcOn) {
                                 // Same caption line, same height: "LC" replaces "GEAR" while it is shown
                                 androidx.compose.material3.Text(
-                                    "LC", color = actionInk(accent), fontFamily = JetBrainsMonoFamily, fontSize = 10.sp,
+                                    "LC", color = actionInk(accent), fontFamily = JetBrainsMonoFamily, fontSize = flooredText(10.sp),
                                     fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp, maxLines = 1, softWrap = false)
                             } else {
                                 // 12 dp inside the caption's line height — the module's fixed height doesn't change
@@ -343,6 +343,7 @@ import kotlin.math.roundToInt
             DriveEconomy(vs, econState, p)
         }
     }
+}
 }
 
 /** ECONOMY on DRIVE (F2). */
@@ -656,7 +657,7 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
         if (top != null) { DataNum(value, 17.sp, Frost); Spacer(Modifier.weight(1f)) }
         else androidx.compose.material3.Text(
             value, color = textColor(if (alerting) Frost else Dim), fontFamily = JetBrainsMonoFamily,
-            fontSize = 10.sp, letterSpacing = 0.1.sp, maxLines = 1, softWrap = false,
+            fontSize = conditionText(10.sp), letterSpacing = 0.1.sp, maxLines = 1, softWrap = false,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -745,7 +746,7 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
                 advisoryShown && advisory!!.second.isAlert -> levelColor(advisory.second)
                 else -> Dim
             }
-            MonoLabel(summary, 10.sp, summaryColor,
+            MonoLabel(summary, conditionText(10.sp), summaryColor,
                 if (st.alerts.isNotEmpty() || advisoryShown) FontWeight.Bold else FontWeight.Normal, letterSpacing = 0.4.sp)
             Spacer(Modifier.width(6.dp))
             MonoLabel("›", 13.sp, Dim)
@@ -886,7 +887,7 @@ internal fun tempColorShade(c: Double, warnC: Double, critC: Double) = when {
     val shape = RoundedCornerShape(5.dp)
     Box(modifier.padding(top = 2.dp).background(Orange.copy(alpha = pillBgAlpha(0.14f)), shape)
         .border(1.dp, Orange.copy(alpha = borderAlpha(0.7f)), shape).padding(horizontal = 7.dp, vertical = 2.dp)) {
-        MonoLabel("E-BRAKE", 10.sp, textColor(Orange), FontWeight.Bold, 0.4.sp)
+        MonoLabel("E-BRAKE", conditionText(10.sp), textColor(Orange), FontWeight.Bold, 0.4.sp)
     }
 }
 
@@ -919,8 +920,9 @@ internal fun RecordingStrip(driveState: com.openrs.dash.data.DriveState, connect
         Triple("avg $avgStr", Dim, 0.2.sp),
         Triple("$pts pts", Dim, 0.2.sp),
     )
+    val stripSize = flooredText(8.sp)
     fun style(spacing: androidx.compose.ui.unit.TextUnit) =
-        androidx.compose.ui.text.TextStyle(fontSize = 8.sp, fontFamily = JetBrainsMonoFamily, letterSpacing = spacing)
+        androidx.compose.ui.text.TextStyle(fontSize = stripSize, fontFamily = JetBrainsMonoFamily, letterSpacing = spacing)
     BoxWithConstraints(
         Modifier.testTag("recStrip").fillMaxWidth()
             .background(Surf2, RoundedCornerShape(8.dp))

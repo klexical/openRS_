@@ -295,7 +295,7 @@ internal fun shrinkToFit(needPx: Float, roomPx: Float): Float =
     modifier: Modifier = Modifier,
     fitHeight: Boolean = false,
 ) = Text(
-    text, color = textColor(color), fontSize = fontSize, fontFamily = JetBrainsMonoFamily, fontWeight = fontWeight,
+    text, color = textColor(color), fontSize = flooredText(fontSize), fontFamily = JetBrainsMonoFamily, fontWeight = fontWeight,
     letterSpacing = letterSpacing, maxLines = 1, softWrap = false,
     style = if (fitHeight) LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified) else LocalTextStyle.current,
     modifier = modifier.shrinkToFit(fitHeight),
@@ -342,7 +342,7 @@ internal fun Modifier.shrinkToFit(fitHeight: Boolean = false): Modifier = layout
         }
         Spacer(Modifier.height(4.dp))
         DataNum(value, 20.sp, levelColor(level))
-        if (sub != null) MonoLabel(sub, 9.sp, if (level.isAlert) levelColor(level) else Dim,
+        if (sub != null) MonoLabel(sub, conditionText(9.sp), if (level.isAlert) levelColor(level) else Dim,
             if (level.isAlert) FontWeight.Bold else FontWeight.Normal, letterSpacing = 0.3.sp)
     }
 }
@@ -358,7 +358,7 @@ internal fun Modifier.shrinkToFit(fitHeight: Boolean = false): Modifier = layout
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) { Telltale(icon, c, 13.dp); Spacer(Modifier.width(5.dp)) }
-        MonoLabel(text, 10.sp, alertChipInk(level, isDayModeNow()), FontWeight.Bold, letterSpacing = 0.3.sp)
+        MonoLabel(text, conditionText(10.sp), alertChipInk(level, isDayModeNow()), FontWeight.Bold, letterSpacing = 0.3.sp)
     }
 }
 
@@ -489,8 +489,10 @@ internal data class Readout(
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(end = 4.dp)) {
         val measurer = androidx.compose.ui.text.rememberTextMeasurer()
         // Material's Text style underneath, as InstrumentLabel draws it: the same line height and font padding
+        val labelSize = flooredText(10.sp)
         val base = androidx.compose.material3.LocalTextStyle.current.merge(
-            fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, letterSpacing = 0.5.sp,
+            fontFamily = JetBrainsMonoFamily, fontSize = labelSize, letterSpacing = 0.5.sp,
+            lineHeight = captionLineHeight(labelSize),
         )
         fun width(s: String, scale: Float) = measurer.measure(
             s, base.copy(fontSize = base.fontSize * scale, letterSpacing = base.letterSpacing * scale),
@@ -512,6 +514,7 @@ internal data class Readout(
             androidx.compose.material3.Text(
                 text, color = textColor(Dim), fontFamily = JetBrainsMonoFamily,
                 fontSize = base.fontSize * scale, letterSpacing = base.letterSpacing * scale,
+                lineHeight = captionLineHeight(base.fontSize * scale),
             )
         }
     }
@@ -560,7 +563,7 @@ internal data class Readout(
                                     (if (c < row.lastIndex) Modifier.padding(end = 4.dp) else Modifier)
                                         .then(if (oneWord) Modifier.shrinkToFit() else Modifier),
                                     textAlign = if (oneWord) TextAlign.Start else TextAlign.Center)
-                                r.sub?.let { MonoLabel(it, 9.sp, WarnInk, letterSpacing = 0.2.sp) }
+                                r.sub?.let { MonoLabel(it, conditionText(9.sp), WarnInk, letterSpacing = 0.2.sp) }
                                 if (r.spark != null && !placeholder) {
                                     Spacer(Modifier.height(3.dp))
                                     com.openrs.dash.ui.anim.Sparkline(

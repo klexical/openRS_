@@ -197,7 +197,7 @@ internal fun HeaderModeControl(
             if (escWordShown.isNotEmpty()) {
                 Spacer(Modifier.width(if (compact) 2.dp else 4.dp))
                 // A spoken description already names it ("Stability control: Sport"): the visible word stays silent
-                MonoLabel(escWordShown, 10.sp, escColor, FontWeight.Bold, 0.3.sp, modifier = Modifier.clearAndSetSemantics { })
+                MonoLabel(escWordShown, 10.sp, escColor, FontWeight.Bold, 0.sp, modifier = Modifier.clearAndSetSemantics { })
             }
             Spacer(Modifier.width(if (compact) 2.dp else 5.dp))
             // The tab: the paint colour, cut at the mode word's slant, with the double arrow
