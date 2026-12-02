@@ -61,18 +61,27 @@ object PerformanceTimer {
     @Volatile private var trackBoostPeaks: Map<BoostSource, Double> = emptyMap()
     @Volatile private var split60Captured = false
     @Volatile private var split60Ms: Long = 0
-    /** Armed and seen below [START_THRESHOLD_KPH] since: the car was at rest, so the next faster frame is the launch. */
+    /** Armed and seen below [START_THRESHOLD_KPH] since: the car was at rest, so a faster frame right after is the launch. */
     @Volatile private var seenAtRest = false
+    /** [nanoTime] of the latest frame below [START_THRESHOLD_KPH] while armed. */
+    @Volatile private var restAtNanos = 0L
 
     private const val SPEED_60_MPH_KPH = 96.5606
     private const val SPEED_100_MPH_KPH = 160.934
     private const val ARM_MAX_SPEED_KPH = 5.0
     private const val START_THRESHOLD_KPH = 3.0
     /**
-     * A run that has not finished after this long is abandoned (#718): it stayed RUNNING for the rest of the connection,
-     * and a 60 mph reached minutes later was recorded as a 0-60 time. A chosen value, several times a real 0-100 mph run.
+     * A run that has not reached 60 mph after this long is abandoned (#718): it stayed RUNNING for the rest of the
+     * connection, and a 60 mph reached minutes later was recorded as a 0-60 time. A run with its 0-60 split stays open
+     * for [finishAt60], as before. A chosen value, several times a real 0-60 mph run.
      */
     const val MAX_RUN_MS = 60_000L
+    /**
+     * A frame faster than [ARM_MAX_SPEED_KPH] is the launch only when it comes at most this long after a frame at rest
+     * (#718). After a longer gap in frames (a link drop while armed) the car's speed at rest is not known to be recent,
+     * and the timer disarms as it does when armed while moving. A chosen value: about 50 frames of 0x130.
+     */
+    const val LAUNCH_GAP_MS = 500L
 
     /** The run's clock; tests replace it. */
     @Volatile internal var nanoTime: () -> Long = System::nanoTime
@@ -88,6 +97,7 @@ object PerformanceTimer {
         split60Captured = false
         split60Ms = 0
         seenAtRest = false
+        restAtNanos = 0L
         _state.value = State.ARMED
         return true
     }
@@ -108,18 +118,21 @@ object PerformanceTimer {
 
         return when (_state.value) {
             State.ARMED -> {
+                val now = nanoTime()
                 if (speedKph < START_THRESHOLD_KPH) {
                     seenAtRest = true
+                    restAtNanos = now
                     return false to false
                 }
-                // Armed while already moving (never seen at rest): too fast for a clean run — disarm. Once the car has
-                // been seen at rest, the first frame at or above the start threshold is the launch, whatever its speed:
-                // a hard launch, or a gap between frames, can pass the 3-5 km/h window with no frame in it (#718)
-                if (!seenAtRest && speedKph > ARM_MAX_SPEED_KPH) {
+                // A frame above the 3-5 km/h window is the launch only right after a frame at rest: a hard launch can
+                // pass the window with no frame in it (#718). Armed while already moving, or frames that resume at speed
+                // after a gap, are no clean run: disarm
+                val justAtRest = seenAtRest && (now - restAtNanos) / 1_000_000 <= LAUNCH_GAP_MS
+                if (speedKph > ARM_MAX_SPEED_KPH && !justAtRest) {
                     cancel()
                     return false to false
                 }
-                startNanos = nanoTime()
+                startNanos = now
                 trackLaunchRpm = rpm
                 trackPeakRpm = rpm
                 trackBoostPeaks = emptyMap()
@@ -129,7 +142,7 @@ object PerformanceTimer {
             }
             State.RUNNING -> {
                 val elapsed = (nanoTime() - startNanos) / 1_000_000
-                if (elapsed > MAX_RUN_MS) {                 // abandoned: no result, back to idle
+                if (elapsed > MAX_RUN_MS && !split60Captured) {   // never reached 60 mph: abandoned, no result
                     cancel()
                     return false to false
                 }

@@ -55,4 +55,30 @@ class PerformanceTimerLaunchTest {
         nowMs += 5_200L; frame(97.0)
         assertEquals(5_200L, PerformanceTimer.best60Ms.value)
     }
+
+    @Test fun `frames that resume at road speed after a gap do not start a run`() {
+        PerformanceTimer.arm()
+        frame(0.0)
+        nowMs += 20_000L; frame(80.0)                // the link was down; the car pulled away unseen
+        assertEquals(State.IDLE, PerformanceTimer.state.value)
+        nowMs += 1_000L; frame(97.0)
+        assertNull(PerformanceTimer.best60Ms.value)
+    }
+
+    @Test fun `after a gap a frame still inside the 3 to 5 kph window starts the run, as before`() {
+        PerformanceTimer.arm()
+        frame(0.0)
+        nowMs += 20_000L; frame(4.0)
+        assertEquals(State.RUNNING, PerformanceTimer.state.value)
+    }
+
+    @Test fun `a captured 0-60 split outlives the time limit and can still be taken`() {
+        PerformanceTimer.arm()
+        frame(0.0); frame(4.0)
+        nowMs += 5_200L; frame(97.0)
+        nowMs += PerformanceTimer.MAX_RUN_MS; frame(30.0)
+        assertEquals(State.RUNNING, PerformanceTimer.state.value)
+        PerformanceTimer.finishAt60()
+        assertEquals(5_200L, PerformanceTimer.result.value?.zeroTo60Ms)
+    }
 }
