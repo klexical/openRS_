@@ -293,7 +293,7 @@ ui/
                             Clutch heat uses the fixed CLUTCH_WARN_C / CLUTCH_CRIT_C (90 / 120 °C, the card limits)
   DemoControls.kt         — Debug demo UI: DemoControlStrip (under header), DemoBadge, demoInk() (DAY-legible amber),
                             telemetrySessionKey() — key for UI-held sparkline/G-trail buffers
-  ModeStage.kt            — Mode stage (mode + ESC screen): N/S/T/D one tap, ESC Off 1 s hold, Ford's table, the #252 S5
+  ModeStage.kt            — Mode stage (mode, ESC, start-stop): N/S/T/D one tap, ESC Off 1 s hold, Ford's table, the #252 S5
                             wrong-landing offer. ModeStageRules (pure rules), ModeStageScene (the picture),
                             ModeStageHeader (HeaderModeControl + worst-case copies for HeaderRow, #283)
   AppSettings.kt          — SharedPreferences wrapper; prefs file: "openrs_settings"

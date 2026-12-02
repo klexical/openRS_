@@ -525,6 +525,7 @@ class BleWriteBoundaryTest {
         val api = BleFirmwareApi(link.conn)
         for (m in DriveMode.entries) api.setDriveMode(m.toFirmwareInt())
         for (e in EscStatus.entries) e.firmwareMode?.let { api.setEscMode(it) }   // only commandable states have a mode
+        for (on in listOf(true, false)) api.setStartStop(on)                       // #642
         link.conn.performDtcScan(DtcScanner.MODULES)
         link.conn.performDtcClear(DtcScanner.MODULES)
         runDidProbeScan("PCM", 0x7E0, 0x7E8, listOf(0xABCD), link.conn::sendRawQuery, { false }) { }
@@ -537,14 +538,16 @@ class BleWriteBoundaryTest {
                 line == "OPENRS?\r" -> "probe"
                 line.startsWith("AT+FRS=driveMode,") -> "driveMode"
                 line.startsWith("AT+FRS=escMode,") -> "escMode"
+                line.startsWith("AT+FRS=startStop,") -> "startStop"
                 else -> "other: $line"
             }
         }
-        assertEquals(byKind.keys.toString(), setOf("t", "init", "probe", "driveMode", "escMode"), byKind.keys)
+        assertEquals(byKind.keys.toString(), setOf("t", "init", "probe", "driveMode", "escMode", "startStop"), byKind.keys)
         assertEquals(setOf(7), byKind.getValue("init").map { it.length }.toSet())
         assertEquals(setOf(8), byKind.getValue("probe").map { it.length }.toSet())
         assertEquals(setOf(19), byKind.getValue("driveMode").map { it.length }.toSet())
         assertEquals(setOf(17), byKind.getValue("escMode").map { it.length }.toSet())
+        assertEquals(setOf(19), byKind.getValue("startStop").map { it.length }.toSet())
         assertEquals(setOf(22), byKind.getValue("t").map { it.length }.toSet())
         // every kind of `t` line ran: the coverage above isn't only the PCM poller
         val t = byKind.getValue("t")
@@ -572,7 +575,9 @@ class BleWriteBoundaryTest {
             val escs = listOf(EscStatus.ON, EscStatus.PARTIAL, EscStatus.OFF).map { it.firmwareMode!! }
             for (m in modes) assertTrue("driveMode $m", api.setDriveMode(m).isSuccess)
             for (e in escs) assertTrue("escMode $e", api.setEscMode(e).isSuccess)
-            val expected = modes.map { "AT+FRS=driveMode,$it\r" } + escs.map { "AT+FRS=escMode,$it\r" }
+            for (on in listOf(true, false)) assertTrue("startStop $on", api.setStartStop(on).isSuccess)   // #642
+            val expected = modes.map { "AT+FRS=driveMode,$it\r" } + escs.map { "AT+FRS=escMode,$it\r" } +
+                listOf("AT+FRS=startStop,1\r", "AT+FRS=startStop,0\r")
             assertEquals("status $status", expected, link.first.parts.filter { it.startsWith("AT+FRS") })
             assertTrue(link.first.parts.none { it.startsWith("AT+FRS") && it.length > 20 })
         }
