@@ -108,6 +108,8 @@ class OpenRSDashApp : Application() {
         CrashTelemetryBuffer.startCollecting()
         com.openrs.dash.ui.ThermalReadinessSession.start()
         com.openrs.dash.data.BoostSession.log = { com.openrs.dash.diagnostics.DiagnosticLogger.event("BOOST_SOURCE", it) }
+        // #252: an event line carries the recorder's own position while a drive is being recorded, and none otherwise
+        com.openrs.dash.diagnostics.EventLog.position = { driveRecorder.freshFix()?.let { it.latitude to it.longitude } }
         createNotificationChannel()
         com.openrs.dash.ui.StartupTrace.mark("Application.onCreate end")
     }

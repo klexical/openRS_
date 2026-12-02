@@ -1,0 +1,386 @@
+package com.openrs.dash.diagnostics
+
+import com.openrs.dash.demo.DemoMode
+import org.json.JSONObject
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * The event log (#252): one JSON line per thing that happened in a connection's session — a control of the car changed,
+ * the app sent a command, the adapter answered — in a file of its own per session, so an export can be checked by a
+ * script instead of by decoding the raw CAN log.
+ *
+ * File: `<diagnostics>/events/session_<n>.jsonl`. The first line is the session's header (schema [SCHEMA], the session's
+ * running number, its start as a clock time, the build, the adapter kind, the link kind, the phone); every later line
+ * starts `{"t":<seconds since the session started>,"seq":<n>,"k":"<kind>"` and ends, while a drive is being recorded,
+ * with the recorder's position (`"pos":[lat,lon]`, always the last field, so an export without the drive can cut it).
+ * `t` is on [DiagnosticLogger]'s session clock, the raw log's own, so a line can be set beside the frames around it.
+ *
+ * Rules a new line follows:
+ *  - never a VIN, a MAC, a device or network name or a TPMS sensor ID; a frame's bytes only as the raw log holds them
+ *    (what [DiagnosticLogger.logFrame] returns, after its masking); text from outside the app goes through
+ *    [LogText.sanitize] first;
+ *  - nothing is written in demo mode ([DemoMode.isActive]): a simulated session is never stored;
+ *  - [emit] never blocks and never throws. Lines go through a fixed queue to one writer thread; a full queue drops the
+ *    line and counts it ([Counts.queueDropped]), so a stalled disk costs events and never a CAN frame;
+ *  - every limit is counted and exported ([Counts], LOG LIMITS): [MAX_SESSION_BYTES] per session (the last
+ *    [RESERVED_BYTES] are kept for [RESERVED_KINDS]), and on the phone the newest [MAX_SESSIONS] sessions, none older
+ *    than [MAX_AGE_MS], [MAX_TOTAL_BYTES] in all, pruned oldest first when a session starts.
+ */
+object EventLog {
+    const val SCHEMA = "openrs.events/1"
+    /** Sub-folder of the diagnostics folder: nothing else lists or deletes it. */
+    const val DIR = "events"
+    const val MAX_SESSION_BYTES = 20L * 1024 * 1024
+    const val RESERVED_BYTES = 2L * 1024 * 1024
+    const val MAX_SESSIONS = 20
+    const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+    const val MAX_TOTAL_BYTES = 50L * 1024 * 1024
+    const val QUEUE_LINES = 256
+    /** Kinds that keep writing into the reserved end of a session's allowance. */
+    val RESERVED_KINDS = setOf("change", "cmd.sent", "cmd.reply", "cmd.result", "session.end", "limit")
+
+    private const val PREFIX = "session_"
+    private const val SUFFIX = ".jsonl"
+    private const val COUNTER_FILE = "next"
+    private const val CONTROL_WAIT_MS = 2_000L
+
+    /** What a session's log no longer holds; reset when a session starts. */
+    data class Counts(val queueDropped: Long = 0, val capDropped: Long = 0, val writeFailed: Boolean = false)
+
+    /** One kept session, as the export copies it: [bytes] is the file's length when it was listed (whole lines only). */
+    data class SessionFile(val number: Int, val file: File, val bytes: Long, val current: Boolean)
+
+    /**
+     * What the session's first line says beside its number and start: the phone's offset from UTC in minutes, the build,
+     * the adapter kind and the link kind (never a name or an address), the Android API level and the phone's make and
+     * model.
+     */
+    data class Header(val utcOffsetMin: Int, val app: String, val adapter: String, val link: String, val android: Int, val phone: String)
+
+    private sealed interface Msg
+    private class Line(val text: String, val reserved: Boolean) : Msg
+    private class Start(val dir: File, val startedAtMs: Long, val header: Header) : Msg
+    private object End : Msg
+    private class Barrier(val done: CountDownLatch) : Msg
+    private class Clear(val dir: File, val done: CountDownLatch) : Msg
+
+    private val queue = ArrayBlockingQueue<Msg>(QUEUE_LINES)
+    private val lock = Any()
+    @Volatile private var open = false
+    private var seq = 0L                                   // guarded by lock
+    private val queueDropped = AtomicLong()
+    private val capDropped = AtomicLong()
+    @Volatile private var writeFailed = false
+    @Volatile private var thread: Thread? = null
+
+    /** The recorder's current position while a drive is being recorded, else null. Set once by the app. */
+    @Volatile var position: () -> Pair<Double, Double>? = { null }
+    /** Seconds-since-session clock: the raw log's. */
+    @Volatile internal var relMs: () -> Long = { DiagnosticLogger.sessionRelMs() }
+    @Volatile internal var wallClock: () -> Long = System::currentTimeMillis
+    /** Runs on the writer thread before each file write. Tests stall the writer here; production leaves it empty. */
+    @Volatile internal var beforeWrite: () -> Unit = {}
+
+    val counts: Counts get() = Counts(queueDropped.get(), capDropped.get(), writeFailed)
+    val isOpen: Boolean get() = open
+
+    // ── Session lifecycle (called by DiagnosticLogger) ───────────────────────
+
+    /**
+     * Starts a session's file under [diagnosticsDir]. [startedAtMs] is the clock time of the session clock's zero, so a
+     * line's clock time is that plus its `t`. No folder or no header (tests, a caller with nothing to say), or demo
+     * mode, starts none.
+     */
+    fun sessionStart(diagnosticsDir: File?, startedAtMs: Long, header: Header?) {
+        open = false
+        synchronized(lock) { seq = 0L }
+        queueDropped.set(0); capDropped.set(0); writeFailed = false
+        if (diagnosticsDir == null || header == null || DemoMode.isActive) return
+        ensureThread()
+        if (control(Start(File(diagnosticsDir, DIR), startedAtMs, header))) open = true
+    }
+
+    fun sessionEnd() {
+        if (!open) return
+        emit("session.end") {}
+        open = false
+        control(End)
+    }
+
+    /** Writes everything queued so far to disk; false when the writer didn't get there in time. */
+    fun flush(timeoutMs: Long = CONTROL_WAIT_MS): Boolean {
+        if (thread == null) return true
+        val done = CountDownLatch(1)
+        if (!control(Barrier(done))) return false
+        return done.await(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    /** Deletes every kept session under [diagnosticsDir], the running one included; the session counter is kept. */
+    fun clearSaved(diagnosticsDir: File): Boolean {
+        open = false
+        ensureThread()
+        val done = CountDownLatch(1)
+        if (!control(Clear(File(diagnosticsDir, DIR), done))) return false
+        return done.await(CONTROL_WAIT_MS, TimeUnit.MILLISECONDS)
+    }
+
+    // ── Writing a line ───────────────────────────────────────────────────────
+
+    /** Builds one line's fields in order. Values are numbers, booleans or quoted text, never nested objects. */
+    class Fields internal constructor(private val sb: StringBuilder) {
+        fun put(key: String, value: String?) = apply { sb.append(",\"").append(key).append("\":").append(if (value == null) "null" else JSONObject.quote(value)) }
+        fun put(key: String, value: Long) = apply { sb.append(",\"").append(key).append("\":").append(value) }
+        fun put(key: String, value: Boolean) = apply { sb.append(",\"").append(key).append("\":").append(value) }
+    }
+
+    /**
+     * Queues one line of [kind]. Never blocks, never throws; a line with no session open, or in demo mode, is not
+     * written. Returns the line's `t` in ms, for a caller that times a later line from this one.
+     */
+    fun emit(kind: String, fields: Fields.() -> Unit): Long {
+        val t = relMs()
+        if (!open || DemoMode.isActive) return t
+        try {
+            val sb = StringBuilder(96)
+            val pos = position()
+            synchronized(lock) {
+                // seq is given in queue order, so a gap in the file is a dropped line and nothing else
+                sb.append("{\"t\":").append(seconds(t)).append(",\"seq\":").append(++seq).append(",\"k\":\"").append(kind).append('"')
+                Fields(sb).fields()
+                if (pos != null) sb.append(",\"pos\":[").append(coordinate(pos.first)).append(',').append(coordinate(pos.second)).append(']')
+                sb.append("}\n")
+                if (!queue.offer(Line(sb.toString(), kind in RESERVED_KINDS))) queueDropped.incrementAndGet()
+            }
+        } catch (_: Exception) {
+            queueDropped.incrementAndGet()   // a logging failure never reaches the caller
+        }
+        return t
+    }
+
+    internal fun seconds(ms: Long): String = String.format(Locale.ROOT, "%d.%03d", ms / 1000, ms % 1000)
+    private fun coordinate(v: Double): String = String.format(Locale.ROOT, "%.6f", v)
+
+    /** A control message waits for room for a moment (never on the frame path); events never wait. */
+    private fun control(msg: Msg): Boolean =
+        try { queue.offer(msg, CONTROL_WAIT_MS, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { false }
+
+    // ── The writer thread ────────────────────────────────────────────────────
+
+    private fun ensureThread() {
+        if (thread != null) return
+        synchronized(lock) {
+            if (thread != null) return
+            thread = Thread({ Writer().run() }, "event-log").apply { isDaemon = true; start() }
+        }
+    }
+
+    private class Writer {
+        // Each write call is one whole line, and a BufferedOutputStream empties its buffer before a write that doesn't
+        // fit: the file only ever grows by whole lines (a process killed inside the OS write can still leave a cut one)
+        private var out: BufferedOutputStream? = null
+        private var written = 0L
+        private var capNoted = false
+        private var queueDropNoted = 0L
+
+        fun run() {
+            while (true) {
+                val msg = try { queue.take() } catch (_: InterruptedException) { return }
+                try {
+                    when (msg) {
+                        is Line -> line(msg)
+                        is Start -> start(msg)
+                        End -> close()
+                        is Barrier -> { out?.flush(); msg.done.countDown() }
+                        is Clear -> { close(); sessionFiles(msg.dir).forEach { it.second.delete() }; msg.done.countDown() }
+                    }
+                    if (queue.isEmpty()) out?.flush()
+                } catch (_: Exception) {
+                    failed()
+                }
+            }
+        }
+
+        private fun start(m: Start) {
+            close()
+            m.dir.mkdirs()
+            prune(m.dir, wallClock())
+            val n = nextNumber(m.dir)
+            val h = m.header
+            val sb = StringBuilder(256)
+            sb.append("{\"k\":\"session\",\"schema\":\"").append(SCHEMA).append("\",\"n\":").append(n)
+            Fields(sb).put("startedAtMs", m.startedAtMs).put("utcOffsetMin", h.utcOffsetMin.toLong()).put("app", h.app)
+                .put("adapter", h.adapter).put("link", h.link).put("android", h.android.toLong()).put("phone", h.phone)
+            sb.append("}\n")
+            written = 0L; capNoted = false; queueDropNoted = 0L
+            out = File(m.dir, "$PREFIX$n$SUFFIX").outputStream().buffered()
+            write(sb.toString().toByteArray(Charsets.UTF_8))
+        }
+
+        private fun line(m: Line) {
+            out ?: return
+            // Lines the queue refused since the last note: said with their count as soon as the writer is back (the gap
+            // in seq says which lines they were)
+            val dropped = queueDropped.get()
+            if (dropped > queueDropNoted) { note("queue", dropped - queueDropNoted); queueDropNoted = dropped }
+            val bytes = m.text.toByteArray(Charsets.UTF_8)
+            val limit = if (m.reserved) MAX_SESSION_BYTES else MAX_SESSION_BYTES - RESERVED_BYTES
+            if (written + bytes.size > limit) {
+                capDropped.incrementAndGet()
+                if (!capNoted) { capNoted = true; note("sessionBytes", 0) }
+                return
+            }
+            write(bytes)
+        }
+
+        private fun note(what: String, dropped: Long) {
+            val sb = StringBuilder(64).append("{\"t\":").append(seconds(relMs())).append(",\"k\":\"limit\",\"what\":\"").append(what).append('"')
+            if (dropped > 0) sb.append(",\"dropped\":").append(dropped)
+            write(sb.append("}\n").toString().toByteArray(Charsets.UTF_8))
+        }
+
+        private fun write(line: ByteArray) {
+            val w = out ?: return
+            beforeWrite()
+            w.write(line)
+            written += line.size
+        }
+
+        private fun close() {
+            try { out?.flush(); out?.close() } catch (_: Exception) { writeFailed = true }
+            out = null
+        }
+
+        /** A write failed: this session's file is given up, the export says so, and nothing reaches the caller. */
+        private fun failed() {
+            writeFailed = true
+            open = false
+            try { out?.close() } catch (_: Exception) { }
+            out = null
+        }
+    }
+
+    // ── Kept sessions ────────────────────────────────────────────────────────
+
+    /** The session files in [dir], oldest first, as (number, file). */
+    private fun sessionFiles(dir: File): List<Pair<Int, File>> =
+        (dir.listFiles { f -> f.name.startsWith(PREFIX) && f.name.endsWith(SUFFIX) } ?: emptyArray())
+            .mapNotNull { f -> f.name.removePrefix(PREFIX).removeSuffix(SUFFIX).toIntOrNull()?.let { it to f } }
+            .sortedBy { it.first }
+
+    /** Oldest first, until the new session fits: at most [MAX_SESSIONS] with it, none past [MAX_AGE_MS], [MAX_TOTAL_BYTES] in all. */
+    internal fun prune(dir: File, nowMs: Long) {
+        val kept = sessionFiles(dir).toMutableList()
+        fun drop(i: Int) { kept.removeAt(i).second.delete() }
+        var i = 0
+        while (i < kept.size) if (nowMs - kept[i].second.lastModified() > MAX_AGE_MS) drop(i) else i++
+        while (kept.size > MAX_SESSIONS - 1) drop(0)
+        while (kept.isNotEmpty() && kept.sumOf { it.second.length() } > MAX_TOTAL_BYTES - MAX_SESSION_BYTES) drop(0)
+    }
+
+    /** The next session number: one past the last given, kept in a small file so pruning every session doesn't restart it. */
+    private fun nextNumber(dir: File): Int {
+        val counter = File(dir, COUNTER_FILE)
+        val stored = try { counter.readText().trim().toIntOrNull() } catch (_: Exception) { null }
+        val n = maxOf(stored ?: 1, (sessionFiles(dir).lastOrNull()?.first ?: 0) + 1)
+        try { counter.writeText((n + 1).toString()) } catch (_: Exception) { }
+        return n
+    }
+
+    /**
+     * The kept sessions under [diagnosticsDir] for an export, oldest first, after a [flush]. A file's [SessionFile.bytes]
+     * is its length now; [copy] reads no further, so lines the running session adds during the export stay out of it.
+     */
+    fun sessionsForExport(diagnosticsDir: File): List<SessionFile> {
+        flush()
+        val files = sessionFiles(File(diagnosticsDir, DIR))
+        val newest = files.lastOrNull()?.first
+        return files.map { (n, f) -> SessionFile(n, f, f.length(), current = open && n == newest) }
+    }
+
+    /**
+     * Copies the whole lines within the first [SessionFile.bytes] of a session to [out], one line in memory at a time
+     * (#510: an export never holds a log whole). A last line without its line end (the process died inside a write) is
+     * left out. [keepPosition] false cuts each line's `"pos"` field: an export that doesn't hold the drive's route carries
+     * no position either.
+     */
+    fun copy(session: SessionFile, out: OutputStream, keepPosition: Boolean) {
+        session.file.inputStream().buffered().use { input ->
+            var left = session.bytes
+            val line = ByteArrayOutputStream(256)
+            while (left > 0) {
+                val b = input.read()
+                if (b < 0) break
+                left--
+                if (b != '\n'.code) { line.write(b); continue }
+                if (keepPosition) line.writeTo(out)
+                else out.write(withoutPosition(line.toString(Charsets.UTF_8.name())).toByteArray(Charsets.UTF_8))
+                out.write('\n'.code)
+                line.reset()
+            }
+        }
+    }
+
+    /** [line] without its trailing `"pos"` field. The field is only ever the last one, and no quoted value can hold `,"pos":[` unescaped. */
+    internal fun withoutPosition(line: String): String {
+        val at = line.lastIndexOf(",\"pos\":[")
+        return if (at < 0 || !line.endsWith("]}")) line else line.substring(0, at) + "}"
+    }
+
+    /**
+     * The index an export carries beside the session files: per session its number, the exported file's name, its start
+     * as a clock time, how long it ran, the gap since the session before it ended, the build, the adapter and the link.
+     */
+    fun indexJson(sessions: List<SessionFile>, nameOf: (SessionFile) -> String): String {
+        val root = JSONObject()
+        root.put("schema", SCHEMA)
+        val arr = org.json.JSONArray()
+        var prevEndMs: Long? = null
+        for (s in sessions) {
+            val head = firstLine(s)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val lengthMs = lastT(s)
+            val o = JSONObject()
+            o.put("n", s.number)
+            o.put("file", nameOf(s))
+            o.put("current", s.current)
+            o.put("bytes", s.bytes)
+            if (lengthMs != null) o.put("lengthS", lengthMs / 1000.0)
+            if (head != null) {
+                for (k in listOf("startedAtMs", "utcOffsetMin", "app", "adapter", "link", "android", "phone")) if (head.has(k)) o.put(k, head.get(k))
+                val started = head.optLong("startedAtMs", 0L)
+                if (started > 0L) {
+                    prevEndMs?.let { o.put("gapBeforeS", ((started - it).coerceAtLeast(0L)) / 1000.0) }
+                    prevEndMs = started + (lengthMs ?: 0L)
+                } else prevEndMs = null
+            } else prevEndMs = null
+            arr.put(o)
+        }
+        root.put("sessions", arr)
+        return root.toString(2)
+    }
+
+    private fun firstLine(s: SessionFile): String? = try {
+        s.file.bufferedReader(Charsets.UTF_8).use { it.readLine() }
+    } catch (_: Exception) { null }
+
+    /** The `t` of the session's last whole line within its exported bytes, in ms; null for a header-only or unreadable file. */
+    private fun lastT(s: SessionFile): Long? = try {
+        RandomAccessFile(s.file, "r").use { raf ->
+            val end = s.bytes.coerceAtMost(raf.length())
+            val from = (end - 4096).coerceAtLeast(0L)
+            val tail = ByteArray((end - from).toInt())
+            raf.seek(from); raf.readFully(tail)
+            String(tail, Charsets.UTF_8).trimEnd('\n').substringAfterLast('\n').let { last ->
+                Regex("^\\{\"t\":(\\d+)\\.(\\d{3}),").find(last)?.let { it.groupValues[1].toLong() * 1000 + it.groupValues[2].toLong() }
+            }
+        }
+    } catch (_: Exception) { null }
+}
