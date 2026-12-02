@@ -17,7 +17,7 @@ name: project-review
 # the app's statuses on the head naming its reviewer tag and report (a run of the same name can be another reviewer's).
 # Cancelled or never started (replaced while it waited): dispatch again. Failed because a REAL-GAP stands or the head
 # moved: that is the answer, final for that head; do not dispatch again. A withdrawal while another REAL-GAP stands
-# posts a failure ("Review REAL-GAP withdrawn: ..."): that run succeeded. Any other failure (no REAL-GAP of that
+# posts a failure ("REAL-GAP withdrawn: ..."): that run succeeded. Any other failure (no REAL-GAP of that
 # reviewer and report stands, the app not installed, a transport error): name it in the report and do not loop.
 #
 # The status is posted by the owner's own GitHub App, so a ruleset can require `project-review` from that app alone: a
@@ -27,7 +27,7 @@ name: project-review
 #
 # What a run does: a re-run of an old run never posts (dispatch again instead). In its last step it checks that the
 # pull request is open, comes from this repository, has staging or main as its base (or the owner's proof base, below),
-# and that its head is still the reviewed commit; then it posts success for `clear` and failure for `real-gap`. Every
+# and that its head is still the reviewed commit; then it posts pending or success for `clear` (two models, below) and failure for `real-gap`. Every
 # verdict carries a reviewer tag: 12 random hex characters that a review thread makes once, writes at the top of its
 # report file in the project's files, and reuses for every dispatch, so two reviewers never share a key even when their
 # report names match, and the tag links to nothing outside the review record. Nothing stops a thread from naming
@@ -37,23 +37,24 @@ name: project-review
 # REAL-GAPs stand comes from the app's whole history of `project-review` statuses on the head, oldest first, per
 # reviewer and report: a REAL-GAP adds its key, a withdrawal of that key removes it. While any stands, a `clear` is
 # refused (a second reviewer's clear cannot overwrite it; a fix goes forward to a new head). `withdrawn-gap` withdraws
-# the same reviewer's REAL-GAP of the same report, and is refused for any other: it posts success when no REAL-GAP is
-# left, and otherwise a failure that records the withdrawal, so one withdrawal never hides another gap. A status of the
+# the same reviewer's REAL-GAP of the same report, and is refused for any other: when no REAL-GAP is left it posts
+# pending or success by the same two-model count as a clear, and otherwise a failure that records the withdrawal, so one withdrawal never hides another gap. A status of the
 # app's that this run cannot read fails the run, so a later change to the status texts must keep reading the old ones,
 # or every head that carries one fails for good. The status's text is the verdict, the reviewer tag, the report's file
 # name (a short pattern) and the pull request's number and base, so no free text reaches the public status. If the
 # app's own post comes back from another login than `<app slug>[bot]`, the history above would read nothing, so the
 # run fails loudly (after the post) instead of letting later clears pass.
 #
-# Two models (Q231, the owner's ask 2026-12-01): every pull request is reviewed independently by the two models that did
-# not write it. Each verdict names the reviewer's model and the writer's (`model`, `writer`), and its status text carries
-# them as `<model>/<writer>`. A model never reviews its own model's work, one reviewer tag keeps one model, and every
-# verdict on a head must name the same writer; the run refuses otherwise. The first clear posts pending ("Review clear
-# 1/2"), and only a clear from the second model posts success ("Review clear 2/2"), so the required check stays unmet
-# until both have cleared the same head. A REAL-GAP from either still blocks every clear, as before. A withdrawal that
-# leaves no REAL-GAP posts "REAL-GAP withdrawn n/2", success only at 2/2. Statuses from before Q231 carry no models: their
-# REAL-GAPs and withdrawals still count, their clears count for no model. Like the tag, the model is a rule the
-# reviewers keep (every thread is the owner's account), checked against the review reports.
+# Two models (Q231, revised by Q232, the owner's words 2026-12-02): every pull request is reviewed independently by Fable
+# and by Opus, each in its own review session that did not write the change and does not read the other's report.
+# Sonnet no longer reviews. Each verdict names the reviewer's model (`model`: opus or fable), and its status text carries
+# it. One reviewer tag keeps one model; the run refuses a tag that gave a verdict on the head as the other model. The
+# first clear posts pending ("Review clear 1/2"), and only a clear from the other model posts success ("Review clear
+# 2/2"), so the required check stays unmet until both models have cleared the same head. A REAL-GAP from either still
+# blocks every clear, as before. A withdrawal that leaves no REAL-GAP posts "REAL-GAP withdrawn n/2", success only at
+# 2/2. Statuses from before Q231 carry no model: their REAL-GAPs and withdrawals still count, their clears count for no
+# model. That the reviewing session is not the writing one, and the model it names, are rules the reviewers keep (every
+# thread is the owner's account), checked against the review reports.
 #
 # No checkout, no `uses:` and no GITHUB_TOKEN permission: this workflow needs no actions.lock entry, runs nothing of a
 # pull request and no third-party code with the key. Its tests: .github/scripts/test-project-review.rb.
@@ -61,7 +62,7 @@ name: project-review
 # The run's name is public. GitHub does not enforce `type: number` on a REST dispatch, so the number reaches the name
 # only through this guard: a whole number from 1 to 999999 shows as its digits, anything else as "refused (not a
 # number)", and a few values (such as "0x10") stop the run before it starts. The input check in the second step then fails
-# the run, so it posts nothing. The verdict, the model and the writer are choices, which GitHub does enforce.
+# the run, so it posts nothing. The verdict and the model are choices, which GitHub does enforce.
 run-name: >-
   project-review: pull request ${{ inputs.pr >= 1 && inputs.pr <= 999999 && !contains(format('{0}', fromJSON(inputs.pr)), '.') && format('{0}', fromJSON(inputs.pr)) || 'refused (not a number)' }}, ${{ inputs.verdict }} by ${{ inputs.model }}
 
@@ -93,12 +94,7 @@ on:
         description: "The model the reviewing session ran on (its get_session check)"
         required: true
         type: choice
-        options: [ opus, fable, sonnet ]
-      writer:
-        description: "The model the session that wrote the change ran on"
-        required: true
-        type: choice
-        options: [ opus, fable, sonnet ]
+        options: [ opus, fable ]
 
 permissions: {}
 
@@ -128,7 +124,6 @@ jobs:
           REVIEWER: ${{ inputs.reviewer }}
           REPORT: ${{ inputs.report }}
           MODEL: ${{ inputs.model }}
-          WRITER: ${{ inputs.writer }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] || fail "a re-run of an old run never posts: dispatch again"
@@ -137,9 +132,7 @@ jobs:
           [[ "$REVIEWER" =~ ^[0-9a-f]{12}$ ]] || fail "reviewer: the reviewer tag, 12 lower-case hex characters"
           [[ "$REPORT" =~ ^[a-z0-9][a-z0-9._-]{0,43}$ ]] || fail "report: a report file name (a-z, 0-9, . _ -), at most 44"
           case "$VERDICT" in clear|real-gap|withdrawn-gap) ;; *) fail "verdict: clear, real-gap or withdrawn-gap" ;; esac
-          case "$MODEL" in opus|fable|sonnet) ;; *) fail "model: opus, fable or sonnet" ;; esac
-          case "$WRITER" in opus|fable|sonnet) ;; *) fail "writer: opus, fable or sonnet" ;; esac
-          [ "$MODEL" != "$WRITER" ] || fail "a reviewer never reviews a change written on its own model (Q231)"
+          case "$MODEL" in opus|fable) ;; *) fail "model: opus or fable (Q232)" ;; esac
 
       - name: Check the head and post the verdict
         env:
@@ -149,7 +142,6 @@ jobs:
           REVIEWER: ${{ inputs.reviewer }}
           REPORT: ${{ inputs.report }}
           MODEL: ${{ inputs.model }}
-          WRITER: ${{ inputs.writer }}
           REPO: ${{ github.repository }}
           API: ${{ github.api_url }}
           APP_ID: ${{ vars.PROJECT_REVIEW_APP_ID }}
@@ -207,14 +199,14 @@ jobs:
               <<< "$list" >> "$seen" || fail "the head's statuses could not be read"
             [ "$(jq 'length' <<< "$list")" = 100 ] || break
           done
-          # Q231: every verdict names the reviewer's model and the writer's model. A clear counts once per model, and the
-          # status turns success only when REQUIRED models other than the writer's have each cleared this head with no
-          # REAL-GAP standing; until then a clear posts pending. One-reviewer statuses from before Q231 (no models in the
-          # text) still count as REAL-GAPs and withdrawals, but a clear of theirs counts for no model.
+          # Q231/Q232: every verdict names the reviewer's model. A clear counts once per model, and the status turns
+          # success only when both Opus and Fable have each cleared this head with no REAL-GAP standing; until then a clear
+          # posts pending. One-reviewer statuses from before Q231 (no model in the text) still count as REAL-GAPs and
+          # withdrawals, but a clear of theirs counts for no model.
           hist=$(jq -cs '
             (add // []) | reverse
-            | reduce .[] as $s ({gaps: {}, clears: {}, tags: {}, writers: {}};
-                ((($s.description // "") | capture("^(?<k>Review found a REAL-GAP|Review REAL-GAP withdrawn|Review clear \\(REAL-GAP withdrawn\\)|REAL-GAP withdrawn|Review clear)(?<n> [0-2]/2)?: (?<r>(?<t>[0-9a-f]{12})/[a-z0-9][a-z0-9._-]{0,43})(?<v> (?<m>opus|fable|sonnet)/(?<w>opus|fable|sonnet))? \\(PR ")) // {k: ""}) as $m
+            | reduce .[] as $s ({gaps: {}, clears: {}, tags: {}};
+                ((($s.description // "") | capture("^(?<k>Review found a REAL-GAP|Review REAL-GAP withdrawn|Review clear \\(REAL-GAP withdrawn\\)|REAL-GAP withdrawn|Review clear)(?<n> [0-2]/2)?: (?<r>(?<t>[0-9a-f]{12})/[a-z0-9][a-z0-9._-]{0,43})(?<v> (?<m>opus|fable))? \\(PR ")) // {k: ""}) as $m
                 | $s.state as $st
                 | if ($m.v // "") == "" then
                     if   $m.k == "Review found a REAL-GAP" and ($m.n // "") == "" and $st == "failure" then .gaps[$m.r] = true
@@ -225,7 +217,7 @@ jobs:
                   else
                     (($m.n // "") | ltrimstr(" ") | .[0:1]) as $n
                     | (if $n == "2" then "success" else "pending" end) as $want
-                    | .tags[$m.t][$m.m] = true | .writers[$m.w] = true
+                    | .tags[$m.t][$m.m] = true
                     | if   $m.k == "Review found a REAL-GAP" and $n == "" and $st == "failure" then .gaps[$m.r] = true | .clears |= del(.[$m.r])
                       elif $m.k == "REAL-GAP withdrawn" and $n == "" and $st == "failure" then .gaps |= del(.[$m.r])
                       elif $m.k == "REAL-GAP withdrawn" and $n != "" and $st == $want then .gaps |= del(.[$m.r])
@@ -233,16 +225,13 @@ jobs:
                       else error("unreadable") end
                   end)' "$seen") || fail "a project-review status of the app's on the head could not be read: fails closed"
           standing=$(jq -r '.gaps | keys | join(" ")' <<< "$hist")
-          writers=$(jq -r '.writers | keys | join(" ")' <<< "$hist")
           tag_models=$(jq -r --arg t "$REVIEWER" '.tags[$t] // {} | keys | join(" ")' <<< "$hist")
           echo "Standing REAL-GAPs on ${SHA:0:8}: ${standing:-none}; models cleared: $(jq -r '[.clears[]] | unique | join(" ")' <<< "$hist")"
-          [ "$MODEL" != "$WRITER" ] || fail "a reviewer on $MODEL never reviews a change written on $MODEL (Q231)"
-          [ -z "$writers" ] || [ "$writers" = "$WRITER" ] || fail "this head's earlier verdicts name the writer's model as $writers, not $WRITER: check which model wrote it"
           [ -z "$tag_models" ] || [ "$tag_models" = "$MODEL" ] || fail "reviewer tag $REVIEWER already gave a verdict on this head as $tag_models: one tag, one model"
           where="(PR $PR to $base)"
           key="$REVIEWER/$REPORT"
-          models="$MODEL/$WRITER"
-          REQUIRED=2                     # models other than the writer's that must each clear the head
+          models="$MODEL"
+          REQUIRED=2                     # Opus and Fable must each clear the head (Q232)
           cleared() {                    # cleared [MODEL]: distinct models with a clear standing, counting MODEL for this key
             jq -r --arg k "$key" --arg m "${1:-}" '[(.clears | del(.[$k]) | .[]), ($m | select(. != ""))] | unique | length' <<< "$hist"
           }

@@ -22,11 +22,11 @@ wf = File.exist?(path) ? YAML.safe_load(text, aliases: false) : {}
 on = wf["on"] || wf[true] || {}                   # YAML 1.1 reads a bare `on:` key as true
 inputs = on.dig("workflow_dispatch", "inputs") || {}
 check.(on.is_a?(Hash) && on.keys == ["workflow_dispatch"], "by hand only (workflow_dispatch)")
-check.(inputs.keys == %w[pr sha verdict reviewer report model writer] && inputs.values.all? { |i| i["required"] == true } &&
+check.(inputs.keys == %w[pr sha verdict reviewer report model] && inputs.values.all? { |i| i["required"] == true } &&
        inputs.dig("pr", "type") == "number" && inputs.dig("verdict", "type") == "choice" &&
        inputs.dig("verdict", "options") == %w[clear real-gap withdrawn-gap] &&
-       %w[model writer].all? { |k| inputs.dig(k, "type") == "choice" && inputs.dig(k, "options") == %w[opus fable sonnet] },
-       "inputs: pr (a number), sha, verdict (clear, real-gap, withdrawn-gap), reviewer, report, model and writer (opus, fable, sonnet); all required")
+       inputs.dig("model", "type") == "choice" && inputs.dig("model", "options") == %w[opus fable],
+       "inputs: pr (a number), sha, verdict (clear, real-gap, withdrawn-gap), reviewer, report, model (opus, fable: Q232); all required")
 # GitHub does not enforce `type: number` on a REST dispatch (the proof, 2026-11-23: pr=abc queued a run named "pull
 # request abc"), so the name takes the number only through a guard, tried live on a branch dispatch: a whole number
 # from 1 to 999999 shows as its canonical digits (" 571" and "1e3" as 571 and 1000), anything else as "refused (not a
@@ -63,7 +63,7 @@ check.(text.include?("waits for its own run") && text.include?("to complete, and
        text.include?("naming its reviewer tag and report"),
        "the header tells the reviewer to wait for its run, then read back, to stop on a refusal or any other failure, and that a partial withdrawal's failure is a success")
 check.(text.include?("a mismatch counts as no status"), "the header says a status that names another pull request or base counts as none")
-check.(text.scan("${{ inputs.").size == text.scan(/^\s+(PR|SHA|VERDICT|REVIEWER|REPORT|MODEL|WRITER): \$\{\{ inputs\.\w+ \}\}$/).size + 4,
+check.(text.scan("${{ inputs.").size == text.scan(/^\s+(PR|SHA|VERDICT|REVIEWER|REPORT|MODEL): \$\{\{ inputs\.\w+ \}\}$/).size + 4,
        "inputs appear only in env, the run's name and the concurrency group")
 
 # --- the steps' own text, against a fake GitHub -------------------------------------------------------------------------
@@ -100,12 +100,12 @@ SH
 SHA = "0123456789abcdef0123456789abcdef01234567"
 TOKEN = "ghs_installation_token_for_the_test"
 KEY = OpenSSL::PKey::RSA.new(2048)
-GOOD = { "PR" => "473", "SHA" => SHA, "VERDICT" => "clear", "REVIEWER" => "a1b2c3d4e5f6", "REPORT" => "review-report-473-fable.md", "MODEL" => "fable", "WRITER" => "opus", "GITHUB_RUN_ATTEMPT" => "1",
+GOOD = { "PR" => "473", "SHA" => SHA, "VERDICT" => "clear", "REVIEWER" => "a1b2c3d4e5f6", "REPORT" => "review-report-473-fable.md", "MODEL" => "fable", "GITHUB_RUN_ATTEMPT" => "1",
          "GITHUB_RUN_ID" => "4242", "GITHUB_SERVER_URL" => "https://github.com" }
 RUN_URL = "https://github.com/klexical/openRS_/actions/runs/4242/attempts/1"
 WHERE = "(PR 473 to main)"
 KEY0 = "a1b2c3d4e5f6/review-report-473-fable.md"
-MW = "fable/opus"   # GOOD's model/writer, as the status text carries them (Q231)
+MW = "fable"   # GOOD's model, as the status text carries it (Q231, Q232)
 as_key = ->(k) { r, f = k.split("/", 2); { "REVIEWER" => r, "REPORT" => f } }
 
 run_step = lambda do |step, env, answers = {}|
@@ -141,7 +141,7 @@ check.(ok, "inputs: a number, a full SHA, a verdict and a report name pass")
   "no reviewer tag" => { "REVIEWER" => "" },
   "another verdict" => { "VERDICT" => "approve" }, "a re-run (attempt 2)" => { "GITHUB_RUN_ATTEMPT" => "2" },
   "no run attempt" => { "GITHUB_RUN_ATTEMPT" => "" }, "another model" => { "MODEL" => "haiku" }, "no model" => { "MODEL" => "" },
-  "another writer" => { "WRITER" => "gpt" }, "the model reviewing its own model's work" => { "MODEL" => "opus" } }.each do |what, bad|
+  "sonnet, which no longer reviews (Q232)" => { "MODEL" => "sonnet" } }.each do |what, bad|
   ok, = run_step.(steps[1] || {}, GOOD.merge(bad))
   check.(!ok, "inputs: #{what} fails")
 end
@@ -264,53 +264,51 @@ ok, _, calls = run_step.(post, GOOD, pr.("open", "staging", SHA))
 check.(ok && posts.(calls).size == 1, "a pull request to staging is posted")
 ok, _, calls = run_step.(post, GOOD, pr.("open", "scratch/project-review-proof", SHA))
 check.(ok && posts.(calls).size == 1, "a pull request to the owner's proof base is posted")
-long = GOOD.merge("PR" => "999999", "REPORT" => "r" * 44, "VERDICT" => "real-gap", "MODEL" => "sonnet", "WRITER" => "fable")
+long = GOOD.merge("PR" => "999999", "REPORT" => "r" * 44, "VERDICT" => "real-gap", "MODEL" => "fable")
 ok, _, calls = run_step.(post, long, pr.("open", "scratch/project-review-proof", SHA).merge(
   "statuses" => [mine.merge("description" => "Review found a REAL-GAP: a1b2c3d4e5f6/#{"r" * 44} (PR 999999 to scratch/project-review-proof)")]))
 d = posts.(calls).first ? JSON.parse(posts.(calls).first[3])["description"] : ""
 check.(ok && d.length <= 140 && d.end_with?("(PR 999999 to scratch/project-review-proof)"), "the longest description fits GitHub's 140 characters (#{d.length})")
 # --- Q231: two models, the two that did not write the change ---------------------------------------------------------
 s2 = ->(state, desc) { { "context" => "project-review", "state" => state, "creator" => BOT, "description" => desc } }
-SON = "0000000000cc/review-473-sonnet.md"
+OPU = "0000000000cc/review-473-opus.md"
 FAB2 = "0000000000dd/review-473-fable-b.md"
-son_clear = s2.("pending", "Review clear 1/2: #{SON} sonnet/opus #{WHERE}")
-ok, _, calls = run_step.(post, GOOD, { "statuses" => [son_clear] })
+opus_clear = s2.("pending", "Review clear 1/2: #{OPU} opus #{WHERE}")
+ok, _, calls = run_step.(post, GOOD, { "statuses" => [opus_clear] })
 check.(ok && posted.(calls) == ["success", "Review clear 2/2: #{KEY0} #{MW} #{WHERE}"],
-       "Q231: Sonnet cleared, then Fable clears (writer Opus): success, 2 of 2")
-ok, _, calls = run_step.(post, GOOD.merge(as_key.(SON)).merge("MODEL" => "sonnet"), { "statuses" => [s2.("pending", "Review clear 1/2: #{KEY0} #{MW} #{WHERE}")] })
-check.(ok && posted.(calls) == ["success", "Review clear 2/2: #{SON} sonnet/opus #{WHERE}"], "Q231: the same in the other order")
+       "Q232: Opus cleared, then Fable clears: success, 2 of 2")
+ok, _, calls = run_step.(post, GOOD.merge(as_key.(OPU)).merge("MODEL" => "opus"), { "statuses" => [s2.("pending", "Review clear 1/2: #{KEY0} #{MW} #{WHERE}")] })
+check.(ok && posted.(calls) == ["success", "Review clear 2/2: #{OPU} opus #{WHERE}"], "Q231: the same in the other order")
 ok, _, calls = run_step.(post, GOOD.merge(as_key.(FAB2)), { "statuses" => [s2.("pending", "Review clear 1/2: #{KEY0} #{MW} #{WHERE}")] })
 check.(ok && posted.(calls) == ["pending", "Review clear 1/2: #{FAB2} #{MW} #{WHERE}"],
-       "Q231: two reviewers on the same model count as one model: still pending, 1 of 2")
-ok, _, calls = run_step.(post, GOOD, { "statuses" => [s2.("success", "Review clear: #{SON} #{WHERE}")] })
+       "Q232: two Fable reviewers count as one model: still pending, 1 of 2")
+ok, _, calls = run_step.(post, GOOD, { "statuses" => [s2.("success", "Review clear: #{OPU} #{WHERE}")] })
 check.(ok && posted.(calls) == ["pending", "Review clear 1/2: #{KEY0} #{MW} #{WHERE}"],
        "Q231: a one-reviewer clear from before Q231 counts for no model: pending, 1 of 2")
-ok, _, calls = run_step.(post, GOOD.merge("MODEL" => "opus"), { "statuses" => [son_clear] })
-check.(!ok && posts.(calls).empty?, "Q231: a reviewer on the writer's own model is refused, nothing posted")
-ok, _, calls = run_step.(post, GOOD.merge("WRITER" => "sonnet"), { "statuses" => [son_clear.merge("description" => "Review clear 1/2: #{SON} opus/fable #{WHERE}")] })
-check.(!ok && posts.(calls).empty?, "Q231: a writer that disagrees with the head's earlier verdicts is refused")
-ok, _, calls = run_step.(post, GOOD.merge("REVIEWER" => "0000000000cc"), { "statuses" => [son_clear] })
+ok, _, calls = run_step.(post, GOOD, { "statuses" => [opus_clear.merge("description" => "Review clear 1/2: #{OPU} sonnet #{WHERE}")] })
+check.(!ok && posts.(calls).empty?, "Q232: a status naming Sonnet as the reviewer's model is unreadable: fails closed, nothing posted")
+ok, _, calls = run_step.(post, GOOD.merge("REVIEWER" => "0000000000cc"), { "statuses" => [opus_clear] })
 check.(!ok && posts.(calls).empty?, "Q231: one reviewer tag giving verdicts as two models is refused")
-son_gap = s2.("failure", "Review found a REAL-GAP: #{SON} sonnet/opus #{WHERE}")
-ok, _, calls = run_step.(post, GOOD, { "statuses" => [son_gap] })
+opus_gap = s2.("failure", "Review found a REAL-GAP: #{OPU} opus #{WHERE}")
+ok, _, calls = run_step.(post, GOOD, { "statuses" => [opus_gap] })
 check.(!ok && posts.(calls).empty?, "Q231: one model's REAL-GAP blocks the other model's clear")
-ok, _, calls = run_step.(post, GOOD, { "statuses" => [son_gap, son_clear] })
+ok, _, calls = run_step.(post, GOOD, { "statuses" => [opus_gap, opus_clear] })
 check.(!ok && posts.(calls).empty?, "Q231: a reviewer's REAL-GAP after its own clear takes that clear back and blocks")
-ok, _, calls = run_step.(post, GOOD.merge(as_key.(SON)).merge("MODEL" => "sonnet", "VERDICT" => "withdrawn-gap"),
-                         { "statuses" => [son_gap, s2.("pending", "Review clear 1/2: #{KEY0} #{MW} #{WHERE}")] })
-check.(ok && posted.(calls) == ["pending", "REAL-GAP withdrawn 1/2: #{SON} sonnet/opus #{WHERE}"],
-       "Q231: Fable cleared, Sonnet's REAL-GAP withdrawn: pending, 1 of 2 (Sonnet's own clear is still owed)")
-ok, _, calls = run_step.(post, GOOD.merge(as_key.(SON)).merge("MODEL" => "sonnet"),
-                         { "statuses" => [s2.("pending", "REAL-GAP withdrawn 1/2: #{SON} sonnet/opus #{WHERE}"), son_gap,
+ok, _, calls = run_step.(post, GOOD.merge(as_key.(OPU)).merge("MODEL" => "opus", "VERDICT" => "withdrawn-gap"),
+                         { "statuses" => [opus_gap, s2.("pending", "Review clear 1/2: #{KEY0} #{MW} #{WHERE}")] })
+check.(ok && posted.(calls) == ["pending", "REAL-GAP withdrawn 1/2: #{OPU} opus #{WHERE}"],
+       "Q232: Fable cleared, Opus's REAL-GAP withdrawn: pending, 1 of 2 (Opus's own clear is still owed)")
+ok, _, calls = run_step.(post, GOOD.merge(as_key.(OPU)).merge("MODEL" => "opus"),
+                         { "statuses" => [s2.("pending", "REAL-GAP withdrawn 1/2: #{OPU} opus #{WHERE}"), opus_gap,
                                           s2.("pending", "Review clear 1/2: #{KEY0} #{MW} #{WHERE}")] })
-check.(ok && posted.(calls) == ["success", "Review clear 2/2: #{SON} sonnet/opus #{WHERE}"],
-       "Q231: then Sonnet clears: success, 2 of 2")
-{ "a 2/2 clear posted as pending" => s2.("pending", "Review clear 2/2: #{SON} sonnet/opus #{WHERE}"),
-  "a 1/2 clear posted as success" => s2.("success", "Review clear 1/2: #{SON} sonnet/opus #{WHERE}"),
-  "a 0/2 clear" => s2.("pending", "Review clear 0/2: #{SON} sonnet/opus #{WHERE}"),
-  "a REAL-GAP with a count" => s2.("failure", "Review found a REAL-GAP 1/2: #{SON} sonnet/opus #{WHERE}"),
-  "a pre-Q231 withdrawal kind with models" => s2.("failure", "Review REAL-GAP withdrawn: #{SON} sonnet/opus #{WHERE}"),
-  "a counted clear with no models" => s2.("pending", "Review clear 1/2: #{SON} #{WHERE}") }.each do |what, odd|
+check.(ok && posted.(calls) == ["success", "Review clear 2/2: #{OPU} opus #{WHERE}"],
+       "Q232: then Opus clears: success, 2 of 2")
+{ "a 2/2 clear posted as pending" => s2.("pending", "Review clear 2/2: #{OPU} opus #{WHERE}"),
+  "a 1/2 clear posted as success" => s2.("success", "Review clear 1/2: #{OPU} opus #{WHERE}"),
+  "a 0/2 clear" => s2.("pending", "Review clear 0/2: #{OPU} opus #{WHERE}"),
+  "a REAL-GAP with a count" => s2.("failure", "Review found a REAL-GAP 1/2: #{OPU} opus #{WHERE}"),
+  "a pre-Q231 withdrawal kind with models" => s2.("failure", "Review REAL-GAP withdrawn: #{OPU} opus #{WHERE}"),
+  "a counted clear with no models" => s2.("pending", "Review clear 1/2: #{OPU} #{WHERE}") }.each do |what, odd|
   ok, _, calls = run_step.(post, GOOD, { "statuses" => [odd] })
   check.(!ok && posts.(calls).empty?, "Q231: #{what}: fails closed, nothing posted")
 end
