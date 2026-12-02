@@ -1,7 +1,8 @@
 name: Commit identity
 
-# Every commit of a pull request to staging or main carries the owner's noreply address as author and committer, and no
-# `Claude-Session:` line, except that a merge made on GitHub may carry GitHub's committer address; commits already on
+# Every commit of a pull request to staging or main carries the owner's noreply address as author, the owner's or
+# Claude's (noreply@anthropic.com) address as committer, and no `Claude-Session:` line; a merge made on GitHub may
+# carry GitHub's committer address; commits already on
 # staging or main are not checked again. Fails the PR otherwise. No secret is used; the script and its test run here.
 # The second job runs the privacy scan's own tests, with no secret; the scan itself is privacy-scan.yml.
 

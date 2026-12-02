@@ -246,8 +246,10 @@ staging and main: a change lands on both in one round (two PRs), or on staging a
 
 Commits carry the committer's GitHub noreply e-mail (`<id>+<login>@users.noreply.github.com`). The owner's account blocks
 pushes that would publish a private address (GH007), and fixing that afterwards means rewriting commits. The Commit
-identity check (`.github/workflows/commit-identity.yml`) fails a pull request whose new commits are not the owner's
-noreply identity or carry a `Claude-Session:` line.
+identity check (`.github/workflows/commit-identity.yml`) fails a pull request whose new commits are not authored by the
+owner's noreply identity, are committed by anyone but the owner or Claude (`noreply@anthropic.com`), or carry a
+`Claude-Session:` line. Cloud sessions sign commits with a key GitHub knows only under `noreply@anthropic.com`, so a
+commit shows Verified only when that is its committer: author the owner, committer Claude.
 
 Release procedures, the release checklist, the changelog format and release notes: `.claude/rules/build-release.md`.
 Release facts live in `android/CHANGELOG.md` and on the Releases page, open work in the issue tracker; this file takes no

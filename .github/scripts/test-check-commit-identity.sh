@@ -8,6 +8,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CHECK=${CHECK:-$HERE/check-commit-identity.sh}
 OWNER=263109723+klexical@users.noreply.github.com
 GH=noreply@github.com
+CLAUDE=noreply@anthropic.com
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
 g() { git -C "$T/r" -c commit.gpgsign=false "$@"; }
@@ -37,6 +38,14 @@ repo; commit someone@example.com $OWNER "author elsewhere"
 range 1 "an author email other than the owner's fails"
 repo; commit $OWNER someone@example.com "committer elsewhere"
 range 1 "a committer email other than the owner's fails"
+repo; commit $OWNER $CLAUDE "signed in the cloud"
+range 0 "Claude's committer address with the owner as author passes (the cloud signature then verifies)"
+repo; commit $CLAUDE $CLAUDE "Claude as author"
+range 1 "Claude as author fails: the author stays the owner"
+repo; commit $OWNER NOREPLY@anthropic.com "case"
+range 1 "Claude's committer address is compared exactly, case included"
+repo; commit $OWNER someone@anthropic.com "another anthropic address"
+range 1 "another anthropic.com committer address fails"
 repo; commit $OWNER $GH "a web edit"
 range 1 "GitHub's committer on a commit that is not a merge fails"
 repo; commit $OWNER $OWNER "fine"; commit 263109723+KLEXICAL@users.noreply.github.com $OWNER "case"
@@ -99,6 +108,9 @@ pr 1 "a new merge with GitHub's committer and another author fails" staging feat
 history; g checkout -q -b feature staging; commit $OWNER $OWNER "work"
 g checkout -q -b side staging; commit $OWNER $OWNER "side"; g checkout -q feature; merge $OWNER other@example.com side
 pr 1 "a new merge with another committer fails" staging feature
+history; g checkout -q -b feature staging; commit $OWNER $CLAUDE "work"
+g checkout -q -b side staging; commit $OWNER $OWNER "side"; g checkout -q feature; merge $OWNER $CLAUDE side
+pr 0 "a new merge made in the cloud (owner author, Claude committer) passes" staging feature
 
 # ── usage ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 out=$(bash "$CHECK" 2>&1); rc=$?
