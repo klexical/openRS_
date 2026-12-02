@@ -148,6 +148,35 @@ class GarageOnePageTest {
         assertTrue("with no link the card offers no scan: ${garageSays(VehicleState())}", "SCAN" !in garageSays(VehicleState()))
     }
 
+    /**
+     * The emulator's large-font check reads two text boxes under 3 dp apart on one line as run together. The title takes
+     * the row's spare width, so its box must end short of the count's.
+     */
+    @Test fun `the export card's title box ends short of its ready count`() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        activity.setContent {
+            Box(Modifier.fillMaxSize()) {
+                GaragePage(debugLines = emptyList(), vs = live, p = UserPrefs(), snackbarHostState = SnackbarHostState())
+            }
+        }
+        idleFrames(6)
+        val compose = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        val boxes = mutableMapOf<String, androidx.compose.ui.geometry.Rect>()
+        fun walk(n: SemanticsNode) {
+            n.config.getOrNull(SemanticsProperties.Text)?.forEach { boxes.putIfAbsent(it.text, n.boundsInRoot) }
+            n.children.forEach { walk(it) }
+        }
+        walk((compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
+        val density = activity.resources.displayMetrics.density
+        controller.pause().stop().destroy()
+        idleFrames(8)
+        val title = boxes.getValue("Export logs")
+        val count = boxes.entries.first { it.key.endsWith(" READY") }.value
+        assertTrue("the count is on the title's line: $title $count", count.top < title.bottom && title.top < count.bottom)
+        assertTrue("3 dp or more between the boxes: $title $count", (count.left - title.right) / density >= 3f)
+    }
+
     /** The adapter card and the crash history behind it are reachable without the car (the section used to vanish). */
     @Test fun `the adapter card shows with no link`() {
         val said = garageSays(VehicleState())
