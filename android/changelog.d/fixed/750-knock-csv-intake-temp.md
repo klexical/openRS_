@@ -1,0 +1,1 @@
+- **Knock CSV printed -99.0 for a missing intake temperature** — A knock event caught before an intake air temperature arrived printed `-99.0` in the `iat_c` column of the knock CSV. The field is now empty, as every other reading not received is. ([#750](https://github.com/klexical/openRS_/issues/750))

@@ -246,7 +246,7 @@ internal object DriveExportBuilder {
                 "${"%.2f".format(Locale.ROOT, ev.krDeg)}," +
                 "${ev.rpm}," +
                 "${if (ev.boostSource == "NONE") "" else "%.2f".format(Locale.ROOT, ev.boostPsi)}," +
-                "${"%.1f".format(Locale.ROOT, ev.iatC)}," +
+                "${field(receivedTempC(ev.iatC), "%.1f")}," +             // empty when no intake temperature was received (#750)
                 "${"%.1f".format(Locale.ROOT, ev.throttlePct)}," +
                 "${ev.gearEst}," +
                 "${ev.lat?.let { "%.6f".format(Locale.ROOT, it) } ?: ""}," +
