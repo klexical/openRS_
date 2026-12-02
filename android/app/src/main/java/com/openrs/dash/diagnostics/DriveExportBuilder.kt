@@ -35,6 +35,9 @@ internal object DriveExportBuilder {
     private fun oilPtuMappingValue(mapping: String?): String = mapping ?: "not_recorded"
     private fun oilPtuMappingValue(drive: DriveEntity): String = oilPtuMappingValue(drive.oilPtuMapping)
 
+    /** The unit of the profile's `avgFuelMpg`: imperial gallons, as the figure has always been computed. */
+    const val AVG_FUEL_MPG_UNIT = "mpg (UK)"
+
     /**
      * The namespace of the GPX's `openrs:` extension elements: this repository's URL (#390; builds before it declared a URL
      * under another account). An identifier, not a link: nothing in the app or Sapphire reads it as of this change.
@@ -429,7 +432,9 @@ internal object DriveExportBuilder {
             put("tags", drive.tags)
             // T5A: fuel economy averages
             if (drive.avgFuelL100km > 0) put("avgFuelL100km", drive.avgFuelL100km)
-            if (drive.avgFuelMpg > 0) put("avgFuelMpg", drive.avgFuelMpg)
+            // The stored figure is imperial mpg (282.48 / L/100 km) and its name says no unit: the unit goes beside it.
+            // Additive: a reader that ignores it reads what it read before
+            if (drive.avgFuelMpg > 0) { put("avgFuelMpg", drive.avgFuelMpg); put("avgFuelMpgUnit", AVG_FUEL_MPG_UNIT) }
         }
         root.put("drive", driveObj)
 
