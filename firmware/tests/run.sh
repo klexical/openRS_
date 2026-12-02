@@ -29,7 +29,7 @@ cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src"
    "$here/test_ass_kill.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" -o "$out/test_ass_kill"
 "$out/test_ass_kill"
 # #642: start-stop is read from 0x2D8 before any press; one press only when it reads the other state, confirmed by the
-# flip, never a second; nothing pressed without a fresh reading; the start-up kill follows the same rule.
+# flip, never a second; nothing pressed without a fresh reading; the saved choice is applied once per drive by the same rule.
 cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src" \
    "$here/test_start_stop.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" -o "$out/test_start_stop"
 "$out/test_start_stop"

@@ -65,6 +65,8 @@ void frs_init(void) {
         abort();
     }
     frs_nvs_load(&s_state);
+    if (s_state.ss_choice == FRS_SS_CHOICE_NONE && s_state.ass_kill) s_state.ss_choice = FRS_SS_CHOICE_OFF;
+    s_state.ass_kill = (s_state.ss_choice == FRS_SS_CHOICE_OFF);
     frs_nvs_erase_restore_keys();
     frs_uds_init();
     ESP_LOGI(TAG, "openrs-fw %s — Focus RS module init", OPENRS_FW_VERSION);
@@ -152,6 +154,13 @@ void frs_parse_can_frame(uint32_t can_id, const uint8_t *data, uint8_t dlc) {
             !(data[FRS_ASS_BTN_BYTE] & FRS_ASS_BTN_BIT)) {
             memcpy(s_state.frame_260_template, data, 8);
             s_state.frame_260_valid = true;
+        }
+        break;
+
+    case FRS_CAN_ID_ENGINE_RPM:   // drive watch (#642): ((byte 4 & 0x0F) << 8 | byte 5) × 2 rpm
+        if (dlc >= 6) {
+            s_state.rpm = (uint16_t)((((data[4] & 0x0F) << 8) | data[5]) * 2);
+            s_state.rpm_frames++;
         }
         break;
 
@@ -673,6 +682,16 @@ bool frs_set_esc(uint8_t esc_mode) {
 // once only when that state differs from the one asked for, then needs a 0x2D8 frame after the press showing the bit
 // flipped. Never a second press: a slow first press would be undone by it.
 
+// Saves the start-stop choice (state + NVS), only when it changes.
+static void frs_ss_save_choice(uint8_t choice) {
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    bool changed = s_state.ss_choice != choice;
+    s_state.ss_choice = choice;
+    s_state.ass_kill = (choice == FRS_SS_CHOICE_OFF);
+    xSemaphoreGive(s_state_mutex);
+    if (changed) frs_nvs_save_ss_choice(choice);
+}
+
 static uint32_t frs_ss_frames(void) {
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     uint32_t n = s_state.ss_frames;
@@ -776,18 +795,70 @@ bool frs_set_start_stop(bool on) {
     s_pending_ss = on ? 1 : 0;
     xSemaphoreGive(s_state_mutex);
 
+    frs_ss_save_choice(on ? FRS_SS_CHOICE_ON : FRS_SS_CHOICE_OFF);   // the app's choice persists (owner, #642)
     xTaskCreate(frs_start_stop_task, "frs_ss", 2048, (void *)(uintptr_t)(on ? 1 : 0), 5, NULL);
     return true;
 }
 
-// The start-up kill setting (killASS): saved only. The press, if any, is the start-up task's, by state.
+// The older start-up kill setting (killASS): true saves "keep off", false clears the saved choice. Presses nothing now;
+// the drive watch applies the choice at the next drive start.
 void frs_set_ass_kill(bool enabled) {
+    frs_ss_save_choice(enabled ? FRS_SS_CHOICE_OFF : FRS_SS_CHOICE_NONE);
+    ESP_LOGI(TAG, "Start-stop choice (killASS): %s (saved only, nothing pressed now)", enabled ? "keep off" : "none");
+}
+
+// ── Start-stop drive watch (#642, owner: the app's choice persists) ──────────────
+// Once per drive, the saved choice goes through frs_ss_apply (read 0x2D8, press once only if it differs, confirm). A
+// drive starts when 0x090 shows the engine running for FRS_SS_RUN_MS, after the adapter started or after 0x090 was
+// silent for FRS_SS_OFF_GAP_MS. An auto-stop keeps 0x090 coming, so a restart is not a new drive, and a console press
+// mid-drive stands until the next one. Locked links (#640): nothing pressed that drive. Busy: tried at the next poll.
+static bool     s_drv_armed = true;
+static uint32_t s_drv_frames, s_drv_gap_ms, s_drv_run_ms;
+
+void frs_ss_drive_tick(void) {
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-    s_state.ass_kill = enabled;
+    uint32_t frames = s_state.rpm_frames;
+    uint16_t rpm = s_state.rpm;
+    uint8_t choice = s_state.ss_choice;
     xSemaphoreGive(s_state_mutex);
 
-    frs_nvs_save_ass_kill(enabled);
-    ESP_LOGI(TAG, "Auto S/S kill at start-up: %s (setting only, nothing pressed now)", enabled ? "ON" : "OFF");
+    if (frames == s_drv_frames) {
+        s_drv_run_ms = 0;
+        if (s_drv_gap_ms < FRS_SS_OFF_GAP_MS) s_drv_gap_ms += FRS_SS_DRIVE_POLL_MS;
+        if (s_drv_gap_ms >= FRS_SS_OFF_GAP_MS && !s_drv_armed) {
+            s_drv_armed = true;
+            ESP_LOGI(TAG, "Start-stop drive watch: 0x090 silent %dms — the next engine run is a new drive", FRS_SS_OFF_GAP_MS);
+        }
+        return;
+    }
+    s_drv_frames = frames;
+    s_drv_gap_ms = 0;
+    s_drv_run_ms = rpm >= FRS_SS_RUN_RPM ? s_drv_run_ms + FRS_SS_DRIVE_POLL_MS : 0;
+    if (!s_drv_armed || s_drv_run_ms < FRS_SS_RUN_MS) return;
+
+    if (choice == FRS_SS_CHOICE_NONE) { s_drv_armed = false; return; }
+    if (frs_car_commands_locked()) {
+        ESP_LOGW(TAG, "Start-stop drive watch: a link password is a factory default — nothing pressed (#640)");
+        s_drv_armed = false;
+        return;
+    }
+    xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+    bool busy = s_pending_ss != 0xFF || s_pending_esc != 0xFF;
+    if (!busy) s_pending_ss = choice == FRS_SS_CHOICE_ON ? 1 : 0;
+    xSemaphoreGive(s_state_mutex);
+    if (busy) return;   // another 0x260 press is running: try at the next poll
+    s_drv_armed = false;
+    uint8_t r = frs_ss_apply(choice == FRS_SS_CHOICE_ON, FRS_SS_FRESH_WAIT_MS);
+    frs_ss_finish(r);
+    ESP_LOGI(TAG, "Start-stop drive watch: keep %s, result %d", choice == FRS_SS_CHOICE_ON ? "on" : "off", r);
+}
+
+static void frs_ss_drive_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        frs_ss_drive_tick();
+        vTaskDelay(pdMS_TO_TICKS(FRS_SS_DRIVE_POLL_MS));
+    }
 }
 
 // ── Launch control (NVS-only, no CAN write) ──────────────────
@@ -815,8 +886,8 @@ void frs_set_sleep_threshold(float volts) {
 
 // ── Boot apply task ──────────────────────────────────────────
 // Waits for the CAN templates (the bus is up) and logs it. It sends no drive mode or ESC press (#628) and no ABS UDS
-// probe (#643). With the start-stop kill setting on, it reads start-stop from 0x2D8 and presses once only if that reads
-// on (#642, owner decision; frs_ss_apply). The adapter runs this when it starts, not at every ignition. Older firmware restored the last app-set drive mode and
+// probe (#643). Start-stop is the drive watch's (frs_ss_drive_tick, started by frs_boot_apply): once per drive, by
+// state (#642, owner decisions). Older firmware restored the last app-set drive mode and
 // ESC here — Drift and ESC Off included — pressed start-stop blind (a press toggles; the firmware reads no start-stop
 // state), and sent TesterPresent + ReadDID to 0x760 while reporting the ABS module reachable whatever the answer.
 // A frame reaches the car only on a request from the app.
@@ -838,7 +909,6 @@ static void frs_boot_apply_task(void *arg) {
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     bool f305 = s_state.frame_305_valid;
     bool f260 = s_state.frame_260_valid;
-    bool ass_kill = s_state.ass_kill;
     xSemaphoreGive(s_state_mutex);
 
     if (!f305 || !f260) {
@@ -850,21 +920,6 @@ static void frs_boot_apply_task(void *arg) {
     }
 
     ESP_LOGI(TAG, "Boot apply: templates ready after %dms", waited);
-    if (ass_kill && frs_car_commands_locked()) {
-        ESP_LOGW(TAG, "Boot apply: start-stop kill is on, but a link password is a factory default — no press (#640)");
-    } else if (ass_kill) {
-        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
-        bool busy = s_pending_ss != 0xFF || s_pending_esc != 0xFF;
-        if (!busy) s_pending_ss = 0;
-        xSemaphoreGive(s_state_mutex);
-        if (busy) {
-            ESP_LOGW(TAG, "Boot apply: start-stop kill skipped — a 0x260 press is in progress");
-        } else {
-            uint8_t r = frs_ss_apply(false, FRS_SS_BOOT_WAIT_MS);
-            frs_ss_finish(r);
-            ESP_LOGI(TAG, "Boot apply: start-stop kill result %d", r);
-        }
-    }
 
     ESP_LOGI(TAG, "Boot apply: complete");
     vTaskDelete(NULL);
@@ -872,6 +927,7 @@ static void frs_boot_apply_task(void *arg) {
 
 void frs_boot_apply(void) {
     xTaskCreate(frs_boot_apply_task, "frs_boot", 3072, NULL, 4, NULL);
+    xTaskCreate(frs_ss_drive_task, "frs_ssdrv", 3072, NULL, 4, NULL);
 }
 
 // ── BLE command channel (AT+FRS) ─────────────────────────────
@@ -889,14 +945,15 @@ int frs_handle_at_command(const char *cmd, char *resp_buf, int resp_buf_size) {
         frs_state_t snap = frs_get_state_copy();
         return snprintf(resp_buf, resp_buf_size,
             "+FRS:driveMode=%d,escMode=%d,lcEnabled=%s,assKill=%s,"
-            "battMv=%lu,sleepMv=%u,ssState=%s,ssResult=%u\r",
+            "battMv=%lu,sleepMv=%u,ssState=%s,ssResult=%u,ssKeep=%s\r",
             snap.drive_mode, snap.esc_mode,
             snap.lc_enabled ? "true" : "false",
             snap.ass_kill   ? "true" : "false",
             (unsigned long)snap.battery_mv,
             (unsigned)snap.sleep_threshold_mv,
             snap.ss_frames == 0 ? "unknown" : (snap.ss_off ? "off" : "on"),
-            (unsigned)snap.ss_result);
+            (unsigned)snap.ss_result,
+            snap.ss_choice == FRS_SS_CHOICE_ON ? "on" : snap.ss_choice == FRS_SS_CHOICE_OFF ? "off" : "none");
     }
 
     // AT+FRS=key,value → set command (same logic as POST /api/frs)

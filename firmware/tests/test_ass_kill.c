@@ -1,5 +1,6 @@
-// Host test (#642): turning the start-stop kill on saves the setting and sends no button press. The setting is the
-// start-up kill's; the press, if any, is the start-up task's, after it reads start-stop from 0x2D8 (test_start_stop.c). Runs the real focusrs.c against host stubs for FreeRTOS /
+// Host test (#642): turning the start-stop kill on saves the choice "keep off" and sends no button press. The press,
+// if any, is the drive watch's at the next drive start, after it reads start-stop from 0x2D8 (test_start_stop.c).
+// Runs the real focusrs.c against host stubs for FreeRTOS /
 // TWAI / ESP log; NVS, UDS and CAN TX are stubbed here. Nothing is built for or flashed to an adapter.
 // Run: firmware/tests/run.sh
 #include <stdio.h>
@@ -22,6 +23,7 @@ void frs_nvs_load(frs_state_t *s) { (void)s; }
 void frs_nvs_erase_restore_keys(void) {}
 void frs_nvs_save_lc(bool e) { (void)e; }
 void frs_nvs_save_ass_kill(bool e) { saved_ass = e; }
+void frs_nvs_save_ss_choice(uint8_t c) { saved_ass = (c == 1); }
 void frs_nvs_save_sleep_threshold(uint16_t mv) { (void)mv; }
 void frs_uds_init(void) {}
 void frs_uds_handle_response(uint32_t id, const uint8_t *d, uint8_t n) { (void)id; (void)d; (void)n; }

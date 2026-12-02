@@ -134,7 +134,7 @@ static esp_err_t frs_get_handler(httpd_req_t *req)
     snprintf(json, sizeof(json),
         "{\"driveMode\":%d,\"escMode\":%d,"
         "\"lcEnabled\":%s,\"assKill\":%s,\"battMv\":%lu,\"sleepMv\":%u,"
-        "\"canTxErrors\":%d,\"canBusOff\":%s,\"ssState\":\"%s\",\"ssResult\":%u}",
+        "\"canTxErrors\":%d,\"canBusOff\":%s,\"ssState\":\"%s\",\"ssResult\":%u,\"ssKeep\":\"%s\"}",
         s->drive_mode, s->esc_mode,
         s->lc_enabled ? "true" : "false",
         s->ass_kill   ? "true" : "false",
@@ -143,7 +143,8 @@ static esp_err_t frs_get_handler(httpd_req_t *req)
         s->can_tx_errors,
         s->can_bus_off    ? "true" : "false",
         s->ss_frames == 0 ? "unknown" : (s->ss_off ? "off" : "on"),
-        (unsigned)s->ss_result);
+        (unsigned)s->ss_result,
+        s->ss_choice == FRS_SS_CHOICE_ON ? "on" : s->ss_choice == FRS_SS_CHOICE_OFF ? "off" : "none");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, strlen(json));
 }

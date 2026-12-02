@@ -142,8 +142,9 @@ paths:
 - **The adapter sends nothing to the car at start-up (#628, #643, owner decisions)** — `frs_boot_apply_task` restores
   no drive mode or ESC, presses no start-stop button and sends no ABS UDS probe (`absReachable` is gone); the
   firmware saves neither mode (it erases the `rs_bootmode` / `rs_esc` keys older firmware left) and a drive-mode or ESC
-  press happens only on a request from the app. The one start-up press is the start-stop kill's (#642, owner decision),
-  under the start-stop rule below; a `killASS` request only saves the setting (`test_ass_kill.c`).
+  press happens only on a request from the app. The one press the adapter makes by itself is the start-stop drive
+  watch's (#642, owner decisions), under the start-stop rule below; a `killASS` request only saves the choice
+  (`test_ass_kill.c`).
   Any new start-up action that sends a frame to the car is the owner's decision first. Host test: `test_boot_apply.c`
   in `firmware/tests/run.sh`; the car check is #628's
 - **Car commands need changed link passwords (#640, owner decision)** — the firmware refuses drive-mode, ESC and
@@ -157,6 +158,10 @@ paths:
   firmware never presses it blind. It reads start-stop from 0x2D8 byte 0 bit 7 (set = switched off: the button's light
   on the owner's car, and Ford's general Focus manual, not the RS supplement), presses once only when a 0x2D8 frame
   received after the request reads the other state, needs two 0x2D8 frames in a row after the press showing the flip
-  (a press counted twice flips it back), and never presses a second time; no fresh frame within 1 s = nothing pressed. The start-up kill follows the same rule, once per
-  adapter start (not per ignition), and only with the setting on and the links unlocked. Start-stop and ESC presses
-  never overlap (both inject 0x260). Host test: `test_start_stop.c`; not checked on a car where start-stop actually runs
+  (a press counted twice flips it back), and never presses a second time; no fresh frame within 1 s = nothing pressed.
+  The app's last accepted choice is saved on the adapter (owner: it persists; NVS `rs_ass_kill`, 1 = keep off as older
+  `killASS`, 2 = keep on) and the drive watch applies it by the same rule once per drive: a drive starts when 0x090
+  shows the engine above 400 rpm for 2 s after the adapter started or after 0x090 was silent 10 s. An auto-stop keeps
+  0x090 coming, so a console press mid-drive stands until the next drive (owner). Locked links: nothing pressed that
+  drive. Whether 0x090 goes silent at ignition off, and 0x2D8 with the engine off, are car checks (#642). Start-stop
+  and ESC presses never overlap (both inject 0x260). Host test: `test_start_stop.c`; not checked on a car where start-stop actually runs
