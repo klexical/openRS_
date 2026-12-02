@@ -43,6 +43,9 @@ class GarageOnePageTest {
 
     private val live = VehicleState(isConnected = true, escStatus = EscStatus.fromInt(0))
 
+    /** The cards read the session's scan record, which is process-wide: a class run before this one may have left a scan. */
+    @org.junit.Before fun noScanYet() = DiagnosticLogger.dtcScans.newSession()
+
     /** Every text, content description and state description of GaragePage's composition (unmerged tree). */
     private fun garageSays(vs: VehicleState): List<String> {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
