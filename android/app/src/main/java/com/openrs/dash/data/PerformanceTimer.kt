@@ -13,8 +13,8 @@ import kotlin.math.max
  * filtered by the ABS module and updates at ~100 Hz vs 10 Hz GPS.
  *
  * Usage: call [arm] from UI, then feed speed updates via [onSpeedUpdate].
- * The timer auto-starts on first movement and auto-finishes at 100 mph
- * (or user can manually finish at 60 via [finishAt60]).
+ * The timer starts on the first frame at or above 3 km/h after the car was seen below it (so the time is from
+ * 3 km/h, not from rest), finishes at 100 mph (or at 60 by hand, [finishAt60]) and abandons a run after [MAX_RUN_MS].
  */
 object PerformanceTimer {
 
@@ -61,11 +61,21 @@ object PerformanceTimer {
     @Volatile private var trackBoostPeaks: Map<BoostSource, Double> = emptyMap()
     @Volatile private var split60Captured = false
     @Volatile private var split60Ms: Long = 0
+    /** Armed and seen below [START_THRESHOLD_KPH] since: the car was at rest, so the next faster frame is the launch. */
+    @Volatile private var seenAtRest = false
 
     private const val SPEED_60_MPH_KPH = 96.5606
     private const val SPEED_100_MPH_KPH = 160.934
     private const val ARM_MAX_SPEED_KPH = 5.0
     private const val START_THRESHOLD_KPH = 3.0
+    /**
+     * A run that has not finished after this long is abandoned (#718): it stayed RUNNING for the rest of the connection,
+     * and a 60 mph reached minutes later was recorded as a 0-60 time. A chosen value, several times a real 0-100 mph run.
+     */
+    const val MAX_RUN_MS = 60_000L
+
+    /** The run's clock; tests replace it. */
+    @Volatile internal var nanoTime: () -> Long = System::nanoTime
 
     fun arm(): Boolean {
         if (_state.value != State.IDLE && _state.value != State.FINISHED) return false
@@ -77,6 +87,7 @@ object PerformanceTimer {
         trackBoostPeaks = emptyMap()
         split60Captured = false
         split60Ms = 0
+        seenAtRest = false
         _state.value = State.ARMED
         return true
     }
@@ -97,23 +108,31 @@ object PerformanceTimer {
 
         return when (_state.value) {
             State.ARMED -> {
-                if (speedKph > ARM_MAX_SPEED_KPH) {
-                    // Moving too fast to start a clean run — disarm
+                if (speedKph < START_THRESHOLD_KPH) {
+                    seenAtRest = true
+                    return false to false
+                }
+                // Armed while already moving (never seen at rest): too fast for a clean run — disarm. Once the car has
+                // been seen at rest, the first frame at or above the start threshold is the launch, whatever its speed:
+                // a hard launch, or a gap between frames, can pass the 3-5 km/h window with no frame in it (#718)
+                if (!seenAtRest && speedKph > ARM_MAX_SPEED_KPH) {
                     cancel()
                     return false to false
                 }
-                if (speedKph >= START_THRESHOLD_KPH) {
-                    startNanos = System.nanoTime()
-                    trackLaunchRpm = rpm
-                    trackPeakRpm = rpm
-                    trackBoostPeaks = emptyMap()
-                    trackBoost(boost)
-                    _state.value = State.RUNNING
-                }
+                startNanos = nanoTime()
+                trackLaunchRpm = rpm
+                trackPeakRpm = rpm
+                trackBoostPeaks = emptyMap()
+                trackBoost(boost)
+                _state.value = State.RUNNING
                 false to false
             }
             State.RUNNING -> {
-                val elapsed = (System.nanoTime() - startNanos) / 1_000_000
+                val elapsed = (nanoTime() - startNanos) / 1_000_000
+                if (elapsed > MAX_RUN_MS) {                 // abandoned: no result, back to idle
+                    cancel()
+                    return false to false
+                }
                 _elapsedMs.value = elapsed
                 trackPeakRpm = max(trackPeakRpm, rpm)
                 trackBoost(boost)
