@@ -123,6 +123,17 @@ static void car_ms(void) {
     }
 }
 
+// A real 0x305 frame that arrives in the instant the mutex is released at [late_frame_ms] (0 = none): the receive
+// path running between two holds of the state mutex.
+static uint32_t late_frame_ms;
+void host_sem_give(void) {
+    if (!late_frame_ms || now_ms != late_frame_ms) return;
+    late_frame_ms = 0;
+    uint8_t f[8] = {0, 0, 0, 0, 0x09, 0, 0, 0};
+    on_wire(false);
+    frs_parse_can_frame(FRS_CAN_ID_DRIVE_MODE_BTN, f, 8);
+}
+
 void host_task_delay(TickType_t ticks) { for (TickType_t i = 0; i < ticks; i++) { now_ms++; car_ms(); } }
 static TaskFunction_t pending_fn; static void *pending_arg;
 BaseType_t host_task_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, int prio, TaskHandle_t *h) {
@@ -196,6 +207,16 @@ int main(void) {
     CHECK(request(FRS_MODE_NORMAL, FRS_MODE_DRIFT, SAMPLER, 87, 0), "request accepted");
     CHECK(pressed_frames == 0 && car_mode == FRS_MODE_NORMAL, "no live 0x305: no press frame is sent");
     CHECK(now_ms < 200 + FRS_DM_PRESS_SYNC_WAIT_MS + 100 + 3000, "no live 0x305: no confirm wait");
+    // 4b. The same wait, but one real frame arrives in the instant the wait gives up. The receive path has already
+    //     answered it with a pressed frame, so the press has started: it is held like any press, never cut after that
+    //     one frame and reported as "not sent".
+    uint32_t gave_up_ms = now_ms - 3000;
+    late_frame_ms = gave_up_ms;
+    CHECK(request(FRS_MODE_NORMAL, FRS_MODE_DRIFT, SAMPLER, 87, 0), "request accepted");
+    CHECK(late_frame_ms == 0, "the late frame was delivered");
+    CHECK(pressed_frames >= 10, "a real frame as the wait gives up: the press it started is held, not cut after one frame");
+    late_frame_ms = 0;
+    request(FRS_MODE_NORMAL, FRS_MODE_NORMAL, SAMPLER, 87, 0);   // settle
     live_305 = 1;
     CHECK(request(FRS_MODE_NORMAL, FRS_MODE_SPORT, SAMPLER, 87, 0) && car_mode == FRS_MODE_SPORT,
           "the next request is accepted and carried out");
