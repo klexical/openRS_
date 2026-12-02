@@ -42,6 +42,6 @@ fun GaragePage(
         onRequestCapture = onRequestCapture,
         onResetSession = onResetSession,
         snackbarHostState = snackbarHostState,
-        afterDtcScanner = { GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState) },
+        afterDtcScanner = { extras -> GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState, adapterExtras = extras) },
     )
 }

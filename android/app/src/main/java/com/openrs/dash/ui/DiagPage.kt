@@ -49,13 +49,16 @@ import androidx.compose.ui.unit.sp
 import com.openrs.dash.data.ChargeTarget
 import com.openrs.dash.data.DtcProgressCallback
 import com.openrs.dash.data.DtcResult
+import com.openrs.dash.data.DtcScanRecord
 import com.openrs.dash.data.DtcScanResult
+import com.openrs.dash.data.DtcScanStatus
 import com.openrs.dash.data.DtcStatus
 import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.diagnostics.DiagnosticExporter
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.diagnostics.DiagnosticLogger
+import com.openrs.dash.diagnostics.ExportLogContents
 import com.openrs.dash.ui.Tokens.CardBorder
 import com.openrs.dash.ui.anim.pageEntrance
 import com.openrs.dash.ui.anim.pressClick
@@ -80,8 +83,8 @@ import kotlin.math.roundToInt
     onRequestCapture: ((Boolean) -> Boolean)? = null,
     onResetSession: () -> Unit = {},
     snackbarHostState: androidx.compose.material3.SnackbarHostState? = null,
-    /** GARAGE's car modules and adapter sections, drawn between the DTC scanner and the tools. */
-    afterDtcScanner: @Composable () -> Unit = {},
+    /** GARAGE's RS features and adapter cards, drawn under the CAR card; they place the Adapter sheet's extras. */
+    afterDtcScanner: @Composable (adapterExtras: @Composable () -> Unit) -> Unit = {},
 ) {
     val ctx    = LocalContext.current
     val scope  = rememberCoroutineScope()
@@ -134,10 +137,8 @@ import kotlin.math.roundToInt
     val inv = remember(vs.framesPerSecond) { DiagnosticLogger.frameInventorySnapshot }
 
     // Collapsible section states (persisted in SharedPreferences)
-    var diagExpanded        by rememberSectionExpanded("GARAGE_DIAG_DETAIL", default = false)
-    var dtcExpanded         by rememberSectionExpanded("DIAG_DTC_SCANNER")
     var developerExpanded   by rememberSectionExpanded("DIAG_DEVELOPER", default = false)
-    var crashExpanded       by rememberSectionExpanded("DIAG_CRASH_HISTORY", default = false)
+    var carSheetOpen by remember { mutableStateOf(false) }
     var didProberExpanded   by rememberSectionExpanded("DIAG_DID_PROBER", default = false)
     var canOutputExpanded   by rememberSectionExpanded("DIAG_CAN_OUTPUT", default = false)
     var frameInvExpanded    by rememberSectionExpanded("DIAG_FRAME_INV", default = false)
@@ -176,94 +177,8 @@ import kotlin.math.roundToInt
         val sessionMs  = remember(vs.framesPerSecond) { DiagnosticLogger.sessionDurationMs }
         val issueCount = inv.values.sumOf { it.validationIssues.size }
 
-        // ── Car health (GARAGE opens here): link, fault codes and the PCM's charging figure, then the snapshot ──
-        SectionLabel("CAR HEALTH", modifier = pageEntrance(1, pageEntered))
-        Spacer(Modifier.height(4.dp))
-        run {
-            val chgAvail = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
-            val chgShown = chgAvail == TempAvail.AVAILABLE || chgAvail == TempAvail.STALE
-            ReadoutGrid(
-                rows = listOf(listOf(
-                    Readout("STATUS", if (vs.isConnected) "LIVE" else "— —"),
-                    Readout("DTCs", if (dtcResults != null) "$dtcCount" else "— —",
-                        color = if (dtcCount > 0) Orange else Color.Unspecified),
-                    // PCM 0x0304 as reported, the charging target (#365): the same label as the detail's BATTERY panel
-                    Readout(ChargeTarget.DIAG_LABEL, if (chgShown) "${"%.2f".format(vs.batteryVoltage)} V" else "— —",
-                        sub = if (chgAvail == TempAvail.STALE) "STALE" else null),
-                )),
-                level = if (dtcCount > 0) Level.CRIT else Level.NORMAL,
-            )
-        }
-        if (issueCount > 0) {
-            Spacer(Modifier.height(6.dp))
-            MonoLabel("⚠ $issueCount validation issue(s) — capture snapshot to review", 11.sp, Warn)
-        }
-        Spacer(Modifier.height(Tokens.CardGap))
-        Box(
-            Modifier.fillMaxWidth()
-                .background(
-                    if (!exporting) Brush.horizontalGradient(listOf(accent.copy(0.1f), accent.copy(0.05f)))
-                    else Brush.horizontalGradient(listOf(Dim.copy(0.1f), Dim.copy(0.05f))),
-                    RoundedCornerShape(10.dp)
-                )
-                .border(CardBorder, if (!exporting) accent.copy(0.3f) else Dim.copy(0.3f), RoundedCornerShape(10.dp))
-                .clickable(enabled = !exporting) {
-                    exporting = true
-                    scope.launch(Dispatchers.IO) {
-                        val shared = DiagnosticExporter.share(ctx)
-                        withContext(Dispatchers.Main) {
-                            exporting = false
-                            if (!shared) snackbarHostState?.showSnackbar(DiagnosticExporter.SNAPSHOT_EXPORT_FAILED)
-                        }
-                    }
-                }
-                .heightIn(min = 48.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            // Inside the button at any font size: wrapped between words and centred (at font 2.0 it ran past the left edge)
-            androidx.compose.material3.Text(
-                if (exporting) "BUILDING..." else "↑  CAPTURE & SHARE SNAPSHOT",
-                Modifier.padding(horizontal = 12.dp), fontSize = 12.sp, fontFamily = JetBrainsMonoFamily,
-                color = textColor(if (!exporting) actionInk(accent) else Dim), fontWeight = FontWeight.Bold,
-                letterSpacing = 0.3.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        InstrumentMeta("Exports ZIP (summary + raw log + JSON) via share sheet.",
-            modifier = Modifier.padding(bottom = 4.dp))
-
-        Spacer(Modifier.height(Tokens.SectionGap))
-
-        // ── DTC Scanner (collapsible, expanded by default) ────────────────
-        SectionLabel("DTC SCANNER", collapsible = true, expanded = dtcExpanded,
-            onToggle = { dtcExpanded = !dtcExpanded },
-            modifier = pageEntrance(2, pageEntered))
-        AnimatedVisibility(
-            visible = dtcExpanded,
-            enter = expandVertically(spring(stiffness = Spring.StiffnessLow)) + fadeIn(),
-            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()
-        ) {
-            Column {
-                Spacer(Modifier.height(4.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // Scan button
-                    Box(
-                        Modifier.weight(1f)
-                            .background(
-                                if (!dtcBusy && vs.isConnected && onScanDtcs != null)
-                                    Brush.horizontalGradient(listOf(accent.copy(0.12f), accent.copy(0.06f)))
-                                else Brush.horizontalGradient(listOf(Dim.copy(0.1f), Dim.copy(0.05f))),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .border(
-                                1.dp,
-                                if (!dtcBusy && vs.isConnected && onScanDtcs != null) accent.copy(0.35f) else Dim.copy(0.2f),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .pressClick(
-                                enabled = (dtcScanning)
-                                    || (!dtcBusy && vs.isConnected && onScanDtcs != null)
-                            ) {
+        // ── What the scanner's button and the Export logs card's SCAN / RESCAN both do: start a scan, or stop the running one ──
+        val toggleScan: () -> Unit = {
                                 if (dtcScanning) {
                                     dtcScanTicket?.let { DiagnosticLogger.dtcScans.cancel(it, System.currentTimeMillis()) }
                                     dtcScanJob?.cancel()
@@ -328,6 +243,84 @@ import kotlin.math.roundToInt
                                       }
                                     }
                                 }
+        }
+
+        // ── Export logs: what the export will hold, then the one export button (GARAGE opens here) ──
+        val driveState by com.openrs.dash.OpenRSDashApp.instance.driveState.collectAsState()
+        var crashesCleared by remember { mutableStateOf(0) }
+        val crashCount = remember(crashesCleared) { DiagnosticExporter.crashFiles(ctx).size }
+        // One read of the session's scan record for both cards: the export row and the CAR headline say the same thing,
+        // also on a page composed after the scan (another tab visited, or the scan made on connect)
+        val scanRecord by DiagnosticLogger.dtcScans.record.collectAsState()
+        val contents = ExportLogContents.of(
+            connected = vs.isConnected, sessionMs = sessionMs, logLines = DiagnosticLogger.slcanLineCount,
+            scan = scanRecord, scanning = dtcScanning, driveRecording = driveState.isRecording,
+            crashCount = crashCount, validationIssues = issueCount,
+        )
+        ExportLogsCard(
+            contents = contents, exporting = exporting,
+            actionsEnabled = !dtcBusy && vs.isConnected && onScanDtcs != null,
+            onAction = { toggleScan() },
+            onExport = {
+                exporting = true
+                scope.launch(Dispatchers.IO) {
+                    val shared = DiagnosticExporter.share(ctx)
+                    withContext(Dispatchers.Main) {
+                        exporting = false
+                        if (!shared) snackbarHostState?.showSnackbar(DiagnosticExporter.SNAPSHOT_EXPORT_FAILED)
+                    }
+                }
+            },
+            modifier = pageEntrance(1, pageEntered),
+        )
+        Spacer(Modifier.height(Tokens.CardGap))
+
+        // ── CAR: the fault-code result is the headline; the card opens the Car sheet ──
+        run {
+            val chgAvail = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
+            val chgShown = chgAvail == TempAvail.AVAILABLE || chgAvail == TempAvail.STALE
+            val socAvail = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
+            val socShown = socAvail == TempAvail.AVAILABLE || socAvail == TempAvail.STALE
+            GarageCarCard(
+                headline = carHeadline(scanRecord, dtcScanning, dtcScanElapsed, vs.isConnected),
+                readouts = listOf(
+                    // PCM 0x0304 as reported, the charging target (#365): the same label as the Car sheet's BATTERY panel
+                    Readout(ChargeTarget.DIAG_LABEL, if (chgShown) "${"%.2f".format(vs.batteryVoltage)} V" else "— —",
+                        sub = if (chgAvail == TempAvail.STALE) "STALE" else null),
+                    Readout("SoC", if (socShown) "${vs.batterySoc.roundToInt()}%" else "— —",
+                        sub = if (socAvail == TempAvail.STALE) "STALE" else null),
+                    // Live-only: the last frame stays in VehicleState after a drop
+                    Readout("ENGINE", if (vs.isConnected) engineStatusLabel(vs.engineState360) else "— —"),
+                ),
+                onOpen = { carSheetOpen = true },
+                modifier = pageEntrance(2, pageEntered),
+            )
+        }
+
+        // ── Fault-code scanner: drawn in the Car sheet ──
+        val scannerContent: @Composable () -> Unit = {
+            Column {
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Scan button
+                    Box(
+                        Modifier.weight(1f)
+                            .background(
+                                if (!dtcBusy && vs.isConnected && onScanDtcs != null)
+                                    Brush.horizontalGradient(listOf(accent.copy(0.12f), accent.copy(0.06f)))
+                                else Brush.horizontalGradient(listOf(Dim.copy(0.1f), Dim.copy(0.05f))),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .border(
+                                1.dp,
+                                if (!dtcBusy && vs.isConnected && onScanDtcs != null) accent.copy(0.35f) else Dim.copy(0.2f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .pressClick(
+                                enabled = (dtcScanning)
+                                    || (!dtcBusy && vs.isConnected && onScanDtcs != null)
+                            ) {
+                                toggleScan()
                             }
                             .padding(vertical = 13.dp),
                         contentAlignment = Alignment.Center
@@ -758,49 +751,9 @@ import kotlin.math.roundToInt
             )
         }
 
-        Spacer(Modifier.height(Tokens.SectionGap))
-
-        afterDtcScanner()
-
-        Spacer(Modifier.height(Tokens.SectionGap))
-
-        // ── Diagnostics detail (tools, collapsed by default) ────────────────
-        SectionLabel("DIAGNOSTICS", collapsible = true, expanded = diagExpanded,
-            onToggle = { diagExpanded = !diagExpanded },
-            modifier = pageEntrance(3, pageEntered))
-        AnimatedVisibility(
-            visible = diagExpanded,
-            enter = expandVertically(spring(stiffness = Spring.StiffnessLow)) + fadeIn(),
-            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()
-        ) {
+        // ── Car detail (vehicle, battery, buttons): drawn in the Car sheet ──
+        val carDetailContent: @Composable () -> Unit = {
             Column {
-                // rc.2 hierarchy: split the former 4×4 equal-weight grid into
-                // three labeled sub-groups. The reader can now skim:
-                //   HEALTH       — is telemetry alive and how much?
-                //   VEHICLE      — what's the car doing right now?
-                //   BATTERY      — the long-tail owner concern
-                // Design pass: each group is one readings panel (was 15 cards). Values read in ink; colour only
-                // marks an existing limit — DTCs found, SoC < 70 / < 50 %, e-brake on, ESC-off button held.
-                // (LIVE, +charge current and SoC ≥ 70 % were green.)
-                Spacer(Modifier.height(4.dp))
-                ReadoutGrid(
-                    rows = listOf(
-                        listOf(
-                            Readout("STATUS", if (vs.isConnected) "LIVE" else "— —"),
-                            Readout("FPS", if (vs.isConnected) "${vs.framesPerSecond.roundToInt()}" else "— —"),  // held rate isn't a live one
-                            Readout("DTCs", if (dtcResults != null) "$dtcCount" else "— —",
-                                color = if (dtcCount > 0) Orange else Color.Unspecified),
-                        ),
-                        listOf(
-                            Readout("SESSION", DiagnosticLogger.formatDuration(sessionMs)),
-                            Readout("FRAMES", "$frameCount"),
-                            Readout("IDs", "${inv.size}"),
-                        ),
-                    ),
-                    level = if (dtcCount > 0) Level.CRIT else Level.NORMAL,
-                    captions = mapOf(0 to "HEALTH")
-                )
-                Spacer(Modifier.height(Tokens.CardGap))
                 if (!vs.isConnected) {
                     // When disconnected the VEHICLE / BATTERY / BUTTONS rows would be all dashes — one line instead.
                     Box(
@@ -880,7 +833,25 @@ import kotlin.math.roundToInt
                 )
                 }  // end else (connected)
 
-                Spacer(Modifier.height(12.dp))
+            }
+        }
+
+        // ── The Adapter sheet's lower half: this session's counters, the session reset and the crash history ──
+        val adapterExtras: @Composable () -> Unit = {
+            Column {
+                ReadoutGrid(
+                    rows = listOf(
+                        listOf(
+                            Readout("SESSION", DiagnosticLogger.formatDuration(sessionMs)),
+                            Readout("FPS", if (vs.isConnected) "${vs.framesPerSecond.roundToInt()}" else "— —"),  // held rate isn't a live one
+                        ),
+                        listOf(
+                            Readout("FRAMES", "$frameCount"),
+                            Readout("IDs", "${inv.size}"),
+                        ),
+                    ),
+                    captions = mapOf(0 to "THIS SESSION")
+                )
                 // ── Reset Session ────────────────────────────────────────────────
                 if (vs.isConnected) {
                     var confirmReset by remember { mutableStateOf(false) }
@@ -934,15 +905,24 @@ import kotlin.math.roundToInt
                         }
                     }
                 }
+                Spacer(Modifier.height(Tokens.SectionGap))
+                InstrumentLabel("CRASH HISTORY")
+                Spacer(Modifier.height(6.dp))
+                CrashHistorySection(onCleared = { crashesCleared++ })
             }
         }
+
+        Spacer(Modifier.height(Tokens.CardGap))
+
+        afterDtcScanner(adapterExtras)
+
 
         Spacer(Modifier.height(Tokens.SectionGap))
 
         // ── Developer (collapsed by default; wraps expert-tier tools) ─────────
         SectionLabel("DEVELOPER", collapsible = true, expanded = developerExpanded,
             onToggle = { developerExpanded = !developerExpanded },
-            modifier = pageEntrance(4, pageEntered))
+            modifier = pageEntrance(3, pageEntered))
         AnimatedVisibility(
             visible = developerExpanded,
             enter = expandVertically(spring(stiffness = Spring.StiffnessLow)) + fadeIn(),
@@ -955,20 +935,6 @@ import kotlin.math.roundToInt
                 }.padding(start = 12.dp)
             ) {
 
-        Spacer(Modifier.height(Tokens.SectionGap))
-
-        // ── Crash History (collapsed by default) ─────────────────────────────
-        SectionLabel("CRASH HISTORY", collapsible = true, expanded = crashExpanded,
-            onToggle = { crashExpanded = !crashExpanded })
-        AnimatedVisibility(
-            visible = crashExpanded,
-            enter = expandVertically(spring(stiffness = Spring.StiffnessLow)) + fadeIn(),
-            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()
-        ) {
-            Column { CrashHistorySection() }
-        }
-
-        Spacer(Modifier.height(Tokens.SectionGap))
 
         // ── DID Prober (collapsed by default) ────────────────────────────────
         SectionLabel("DID PROBER", collapsible = true, expanded = didProberExpanded,
@@ -1074,6 +1040,15 @@ import kotlin.math.roundToInt
 
             } // DEVELOPER column
         } // DEVELOPER AnimatedVisibility
+
+        if (carSheetOpen) {
+            GarageSheet("Car", "Fault codes, vehicle, battery and buttons.", onDismiss = { carSheetOpen = false }) {
+                InstrumentLabel("FAULT CODES")
+                scannerContent()
+                Spacer(Modifier.height(Tokens.SectionGap))
+                carDetailContent()
+            }
+        }
     }
 }
 
@@ -1123,6 +1098,31 @@ internal fun ignitionStatusLabel(v: Int): String = when (v) {
     7   -> "Running"
     9   -> "Crank"
     else -> "$v"
+}
+
+/**
+ * The CAR card's headline. "No fault codes" only when every module gave a valid reply: a module whose codes are unknown is
+ * named, and a scan no module answered says nothing about codes (#215).
+ */
+internal fun carHeadline(record: DtcScanRecord?, scanning: Boolean, elapsedS: Int, connected: Boolean): CarHeadline {
+    if (scanning) return CarHeadline("Scanning for fault codes", "${elapsedS}s", Level.NORMAL)
+    // A scan this screen did not start (the scan on connect) is running: say so, with no time of our own
+    if (record?.status == DtcScanStatus.RUNNING) return CarHeadline("Scanning for fault codes", "", Level.NORMAL)
+    if (record == null) return CarHeadline("Fault codes not checked",
+        if (connected) "Scan from Export logs, or open details" else "Connect to the car to scan", Level.NORMAL)
+    val total = record.modules.size
+    val unknown = ExportLogContents.unknownModules(record)
+    val coverage = if (unknown.isEmpty()) "$total of $total modules scanned" else "Not scanned: ${unknown.joinToString(", ")}"
+    val n = record.codes.size
+    // A scan that was cut short says so: its missing modules were not asked, which is not "no module answered"
+    val cutShort = ExportLogContents.cutShort(record.status)
+    return when {
+        n > 0 -> CarHeadline(if (n == 1) "1 fault code" else "$n fault codes", coverage, Level.CRIT)
+        cutShort != null -> CarHeadline("Fault-code scan not finished", "$cutShort · ${record.modulesAnswered} of $total modules scanned", Level.WARN)
+        unknown.size == total -> CarHeadline("Fault codes unknown", "No module answered the scan", Level.WARN)
+        unknown.isNotEmpty() -> CarHeadline("No fault codes found", coverage, Level.WARN)
+        else -> CarHeadline("No fault codes", coverage, Level.NORMAL)
+    }
 }
 
 /** Why a module's codes are unknown after a scan (#215). */
@@ -1196,7 +1196,7 @@ private fun DtcRow(
 // ── Crash History Section ──────────────────────────────────────────────────
 
 @Composable
-private fun CrashHistorySection() {
+private fun CrashHistorySection(onCleared: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val dateFmt = remember { java.text.SimpleDateFormat("MMM dd, HH:mm:ss", java.util.Locale.getDefault()) }
@@ -1247,6 +1247,7 @@ private fun CrashHistorySection() {
                             DiagnosticExporter.clearCrashHistory(ctx)
                             withContext(Dispatchers.Main) {
                                 crashFiles = emptyList()
+                                onCleared()
                             }
                         }
                     }

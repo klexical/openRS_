@@ -39,6 +39,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import com.openrs.dash.OpenRSDashApp
 import com.openrs.dash.can.FirmwareStartupRestore
 import com.openrs.dash.can.WicanApi
@@ -54,111 +58,111 @@ import kotlinx.coroutines.launch
 // the Mode stage. ThemePicker (Settings) and escChipEnabled (Mode stage) also live here.
 // ═══════════════════════════════════════════════════════════════════════════
 /**
- * GARAGE's CAR MODULES and ADAPTER sections, drawn by DiagPage below the DTC scanner. GARAGE has no drive mode or ESC control:
+ * GARAGE's RS FEATURES and ADAPTER cards, drawn by DiagPage under the CAR card. GARAGE has no drive mode or ESC control:
  * the Mode stage, opened from the header control, is the one place that changes either (owner's choice, after #668), so
- * nothing here sends a command to the car.
+ * nothing here sends a command to the car. The ADAPTER card opens the Adapter sheet: the device's details and reboot, then
+ * [adapterExtras] (this session's counters, the session reset and the crash history, which DiagPage owns).
  */
 @Composable fun GarageModulesAndAdapter(
     vs: VehicleState,
     snackbarHostState: SnackbarHostState,
+    adapterExtras: @Composable () -> Unit = {},
 ) {
     val isFw   by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
     val fwLabel by OpenRSDashApp.instance.firmwareVersionLabel.collectAsState()
     val devStatus by OpenRSDashApp.instance.deviceStatus.collectAsState()
+    val prefs by UserPrefsStore.prefs.collectAsState()
     val scope  = rememberCoroutineScope()
     val accent = LocalThemeAccent.current
+    var adapterSheetOpen by remember { mutableStateOf(false) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(SectionGap)) {
+    Column(verticalArrangement = Arrangement.spacedBy(CardGap)) {
         // ══════════════════════════════════════════════════════════════════
-        // Car modules
+        // RS features
         // ══════════════════════════════════════════════════════════════════
-        SectionLabel("CAR MODULES")
-
-        data class ModuleInfo(val label: String, val state: Boolean?, val timedOut: Boolean, val subtitle: String)
-        val modules = listOf(
-            ModuleInfo("RDU",  vs.rduEnabled,  false, "Rear Drive Unit"),
-            ModuleInfo("PDC",  vs.pdcEnabled,  false, "Pull Drift Comp"),
-            ModuleInfo("FENG", vs.fengEnabled, vs.fengTimedOut, "Engine Sound")
-        )
-        val allModulesEmpty = modules.all { it.state == null && !it.timedOut }
-
-        if (!vs.isConnected) {
-            Box(
-                Modifier.fillMaxWidth()
-                    .background(Surf2, RoundedCornerShape(8.dp))
-                    .border(CardBorder, Brd, RoundedCornerShape(8.dp))
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                MonoLabel("— CONNECT TO POPULATE —", 11.sp, Mid, letterSpacing = 0.2.sp)
-            }
-            return@Column
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(CardGap)) {
-            // Design pass: one FEATURES panel (was five cards). States read neutral — OFF / PROBING were amber, which
-            // signals a problem; ON takes an accent dot.
-            // #289: Launch Control shows only the cluster's "LC" (fresh 0x420 bit 2, LaunchControl) or "—". The 0x731 probe
-            // DIDs (DE00 armed, DE01 setpoint, DE02 Auto Start-Stop) are undocumented, at the keyless module's address:
-            // diagnostics only, and the probe still runs. No Auto Start-Stop row (owner: "Drop the row"; it had no other
-            // source). The firmware banner under ADAPTER names the firmware feature, not this row.
-            data class Feature(val name: String, val code: String?, val glyph: String, val state: String, val color: Color)
-            val lcShown = com.openrs.dash.data.LaunchControl.shown(vs, com.openrs.dash.ui.wallClockMs(500L))
-            val lcState = if (lcShown) Triple("●", "LC", actionInk(accent))
-                          else Triple("", "—", Dim)
-            val features = buildList {
-                add(Feature("Launch Control", null, lcState.first, lcState.second, lcState.third))
-                if (!allModulesEmpty) modules.forEach { (label, state, timedOut, subtitle) ->
-                    val (g, txt, col) = when {
-                        state == true  -> Triple("●", "ON", Frost)
-                        state == false -> Triple("○", "OFF", Mid)
-                        timedOut       -> Triple("○", "N/A", Dim)
-                        else           -> Triple("…", "PROBING", Dim)
-                    }
-                    add(Feature(subtitle, label, g, txt, col))
+        Column(
+            Modifier.fillMaxWidth()
+                .background(Surf2, Tokens.CardShape)
+                .border(CardBorder, Brd, Tokens.CardShape)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            GarageCardHead("RS FEATURES", opens = false)
+            Spacer(Modifier.height(8.dp))
+            data class ModuleInfo(val label: String, val state: Boolean?, val timedOut: Boolean, val subtitle: String)
+            val modules = listOf(
+                ModuleInfo("RDU",  vs.rduEnabled,  false, "Rear Drive Unit"),
+                ModuleInfo("PDC",  vs.pdcEnabled,  false, "Pull Drift Comp"),
+                ModuleInfo("FENG", vs.fengEnabled, vs.fengTimedOut, "Engine Sound")
+            )
+            if (!vs.isConnected) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                    MonoLabel("— CONNECT TO POPULATE —", 11.sp, Mid, letterSpacing = 0.2.sp)
                 }
-            }
-            Column(Modifier.fillMaxWidth().instrumentSurface().padding(horizontal = 14.dp, vertical = 4.dp)) {
-                features.forEachIndexed { i, f ->
-                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Brd.copy(alpha = borderAlpha(0.35f))))
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            UIText(f.name, 14.sp, Frost, FontWeight.SemiBold)
-                            f.code?.let { InstrumentMeta(it) }
+            } else {
+                // States read neutral: OFF / PROBING are not problems; ON takes an accent dot.
+                // #289: Launch Control shows only the cluster's "LC" (fresh 0x420 bit 2, LaunchControl) or "—". The 0x731 probe
+                // DIDs (DE00 armed, DE01 setpoint, DE02 Auto Start-Stop) are undocumented, at the keyless module's address:
+                // diagnostics only, and the probe still runs. No Auto Start-Stop row (owner: "Drop the row"; it had no other
+                // source). The firmware line on the ADAPTER card names the firmware feature, not this row.
+                data class Feature(val name: String, val code: String?, val glyph: String, val state: String, val color: Color)
+                val lcShown = com.openrs.dash.data.LaunchControl.shown(vs, com.openrs.dash.ui.wallClockMs(500L))
+                val lcState = if (lcShown) Triple("●", "LC", actionInk(accent)) else Triple("", "—", Dim)
+                val features = buildList {
+                    modules.forEach { (label, state, timedOut, subtitle) ->
+                        val (g, txt, col) = when {
+                            state == true  -> Triple("●", "ON", Frost)
+                            state == false -> Triple("○", "OFF", Mid)
+                            timedOut       -> Triple("○", "N/A", Dim)
+                            else           -> Triple("…", "PROBING", Dim)
                         }
-                        // The dot carries the accent when on; the word stays readable ink / neutral
-                        MonoLabel(f.glyph, 12.sp, if (f.color == Frost) accent else f.color, FontWeight.Bold)
-                        Spacer(Modifier.width(6.dp))
-                        MonoLabel(f.state, 11.sp, textColor(f.color), FontWeight.Bold, 0.3.sp)
+                        add(Feature(subtitle, label, g, txt, col))
                     }
+                    add(Feature("Launch Control", null, lcState.first, lcState.second, lcState.third))
                 }
-                if (allModulesEmpty) {
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Brd.copy(alpha = borderAlpha(0.35f))))
-                    Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                        InstrumentMeta("···  probing modules  ···")
+                // Two tiles a row; a tile grows with its text at large fonts and its row-mate keeps the same height
+                features.chunked(2).forEachIndexed { r, pair ->
+                    if (r > 0) Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { f ->
+                            Column(
+                                Modifier.weight(1f).fillMaxHeight()
+                                    .background(Surf3, RoundedCornerShape(10.dp))
+                                    .border(CardBorder, Brd, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                UIText(f.name, 13.sp, Mid)
+                                Spacer(Modifier.height(4.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    // The dot carries the accent when on; the word stays readable ink / neutral
+                                    if (f.glyph.isNotEmpty()) {
+                                        MonoLabel(f.glyph, 12.sp, if (f.color == Frost) accent else f.color, FontWeight.Bold)
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    MonoLabel(f.state, 12.sp, textColor(f.color), FontWeight.Bold, 0.3.sp)
+                                }
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
-            InstrumentMeta("Polled via extended diagnostic session (60 s cycle).")
         }
 
         // ══════════════════════════════════════════════════════════════════
         // Adapter
         // ══════════════════════════════════════════════════════════════════
-        SectionLabel("ADAPTER")
-
-        Column(verticalArrangement = Arrangement.spacedBy(CardGap)) {
-            // Firmware banner
-            // Information, not success / alarm: neutral surface; only the check mark keeps Ok.
-            Row(
-                Modifier.fillMaxWidth()
-                    .instrumentSurface()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .background(Surf2, Tokens.CardShape)
+                .border(CardBorder, Brd, Tokens.CardShape)
+                .clip(Tokens.CardShape)
+                .clickable(role = Role.Button, onClickLabel = "Open adapter details") { adapterSheetOpen = true }
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            GarageCardHead("ADAPTER", opens = true)
+            Spacer(Modifier.height(8.dp))
+            // Information, not success / alarm: only the check mark keeps Ok.
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (isFw) {
                     MonoLabel("✓", 13.sp, Ok, FontWeight.Bold)
                     Spacer(Modifier.width(8.dp))
@@ -170,10 +174,19 @@ import kotlinx.coroutines.launch
             }
             // #628: firmware older than USB v1.62 / PRO v1.3 restores the last drive mode and ESC at start-up
             if (isFw && !com.openrs.dash.demo.DemoMode.isActive && FirmwareStartupRestore.mayRestoreModes(fwLabel)) {
-                MonoLabel(FirmwareStartupRestore.WARNING, 11.sp, Warn, letterSpacing = 0.2.sp,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp))
+                Spacer(Modifier.height(6.dp))
+                MonoLabel(FirmwareStartupRestore.WARNING, 11.sp, Warn, letterSpacing = 0.2.sp)
             }
+            Spacer(Modifier.height(4.dp))
+            val via = if (prefs.connectionMethod == "BLUETOOTH") "Bluetooth" else "Wi-Fi"
+            val port = devStatus?.takeIf { it.obdPortVoltage > 0 }?.let { " · OBD port %.1f V".format(it.obdPortVoltage) } ?: ""
+            UIText("Set to $via$port", 12.sp, Dim)
+        }
+    }
 
+    if (adapterSheetOpen) {
+        GarageSheet("Adapter", "The device, this session and the app's crash history. Connection settings are in Settings.",
+            onDismiss = { adapterSheetOpen = false }) {
             // Device info from WiCAN /check_status (WiFi only)
             devStatus?.let { ds ->
                 Column(
@@ -230,8 +243,11 @@ import kotlinx.coroutines.launch
                                     modifier = Modifier.clickable {
                                         showRebootConfirm = false
                                         scope.launch {
-                                            WicanApi.reboot(ctx, adapterHost)
-                                            snackbarHostState.showSnackbar("Adapter rebooting…")
+                                            rebootAndSay(
+                                                reboot = { WicanApi.reboot(ctx, adapterHost) },
+                                                closeSheet = { adapterSheetOpen = false },
+                                                say = { snackbarHostState.showSnackbar(it) },
+                                            )
                                         }
                                     }.padding(12.dp))
                             },
@@ -246,7 +262,9 @@ import kotlinx.coroutines.launch
                         )
                     }
                 }
+                Spacer(Modifier.height(SectionGap))
             }
+            adapterExtras()
         }
     }
 }
@@ -307,3 +325,17 @@ import kotlinx.coroutines.launch
  */
 internal fun escChipEnabled(current: EscStatus, chip: EscStatus, canControl: Boolean, hasCommandPath: Boolean): Boolean =
     canControl && hasCommandPath && current.isKnown && chip.isKnown && current != chip
+
+/** The message bar's words once the adapter has been told to reboot. */
+internal const val ADAPTER_REBOOTING = "Adapter rebooting…"
+
+/**
+ * REBOOT ADAPTER lives in the Adapter sheet, a window of its own drawn over the activity, and the message bar belongs
+ * to the activity (ui-compose.md, "Snackbars go above the bottom nav", #268): the sheet closes before the message is
+ * shown, or the only confirmation of the reboot would sit under it.
+ */
+internal suspend fun rebootAndSay(reboot: suspend () -> Unit, closeSheet: () -> Unit, say: suspend (String) -> Unit) {
+    reboot()
+    closeSheet()
+    say(ADAPTER_REBOOTING)
+}
