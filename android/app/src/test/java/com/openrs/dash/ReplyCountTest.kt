@@ -51,6 +51,27 @@ class ReplyCountTest {
         assertEquals(1, m.positive); assertEquals(1, m.noReply); assertEquals(0, m.late); assertEquals(0, m.unmatched)
     }
 
+    @Test fun `TIP asked twice per round - the next TIP's answer is its own, the lost one before it counts as no reply (#736)`() {
+        val c = ReplyCount()
+        c.request(req("7E0", "033E"), 0, sent, 40)                                            // lost
+        c.request(req("7E0", "033E"), 600, sent, 640)                                         // 0.6 s later, same round
+        c.reply(0x7E8, pos("033E"), 650)                                                     // its own answer, 50 ms
+        val m = c.pcm(10_000)
+        assertEquals(1, m.positive); assertEquals(1, m.noReply); assertEquals(0, m.late); assertEquals(0, m.unmatched)
+        assertEquals("answered in 50 ms, not 650", 50L, m.longestMs)
+        assertEquals(1, m.longestMissRun); assertEquals(0x033E, m.longestMissRunDid)
+    }
+
+    @Test fun `TIP asked twice per round - an answer logged before its line is still the next TIP's, not the lost one's (#736)`() {
+        val c = ReplyCount()
+        c.request(req("7E0", "033E"), 0, sent, 40)                                            // lost
+        c.reply(0x7E8, pos("033E"), 645)                                                     // the next TIP's answer…
+        c.request(req("7E0", "033E"), 600, DiagnosticLogger.WRITE_POSSIBLY_DELIVERED, 680)    // …logged before its line
+        val m = c.pcm(10_000)
+        assertEquals(1, m.positive); assertEquals(1, m.noReply); assertEquals(0, m.late); assertEquals(0, m.unmatched)
+        assertEquals(45L, m.longestMs)
+    }
+
     @Test fun `a rejection names no DID - it answers the newest request that began before it`() {
         val c = ReplyCount()
         c.request(req("7E0", "03ED"), 0, sent, 0); c.request(req("7E0", "03EE"), 150, sent, 190)
