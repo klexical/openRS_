@@ -47,16 +47,16 @@ class LiveTelemetry(
     /** The latest readings — read-only. */
     val readings: StateFlow<VehicleState> = state.asStateFlow()
 
-    /** Knock events this connection (header / PERF badge): freshly polled KR showing > 1° retard on any cylinder. */
+    /** Knock events this connection (header / PERF badge): one per freshly polled KR reading showing > 1° retard, per cylinder (#744). */
     val knockCount: StateFlow<Int> = knocks.asStateFlow()
 
     /** A 0–60 / 0–100 run that a frame just finished; the caller decides where it goes (the demo guard stays at the save). */
     data class FinishedRun(val result: PerformanceTimer.TimerResult, val ambientTempC: Double, val atMs: Long)
 
-    /** Stamp of the last KR reading already counted from a real OBD reply. */
-    private var lastKrCountedMs = 0L
+    /** Per cylinder (index 0 = cylinder 1): the stamp of its last KR reading already examined from a real OBD reply. */
+    private val krCountedMs = LongArray(KnockCapture.KR_TAGS.size)
     /** The same for simulated replies (demo mode keeps its own, as it always did). */
-    private var lastSimKrCountedMs = 0L
+    private val simKrCountedMs = LongArray(KnockCapture.KR_TAGS.size)
 
     // ── Feeds ────────────────────────────────────────────────────────────────
 
@@ -87,9 +87,8 @@ class LiveTelemetry(
         if (canId == ID_SPEED) {                                    // speed from 0x130, ~100 Hz
             // A run this frame ended (100 mph, or a 0-60 closed by itself, #746) is saved by the caller; one ended by
             // hand is saved where it was tapped (PERF)
-            if (PerformanceTimer.onSpeedUpdate(wp.speedKph, wp.rpm, boost).finished) {
-                PerformanceTimer.result.value?.let { finished = FinishedRun(it, wp.ambientTempC, now) }
-            }
+            PerformanceTimer.onSpeedUpdate(wp.speedKph, wp.rpm, boost).finishedRun
+                ?.let { finished = FinishedRun(it, wp.ambientTempC, now) }
         }
         return FrameOutcome(decodedHere, finished)
     }
@@ -104,7 +103,7 @@ class LiveTelemetry(
      */
     fun onObdReply(obdState: VehicleState, fixLat: Double? = null, fixLng: Double? = null) {
         state.update { current -> ObdMerge.merge(current, obdState) }
-        lastKrCountedMs = countKnock(obdState, lastKrCountedMs)
+        countKnock(obdState, krCountedMs)
         val now = wallClock()
         KnockSessionLog.onState(state.value, now, fixLat, fixLng)
         BoostSession.onState(state.value, now)
@@ -134,17 +133,25 @@ class LiveTelemetry(
         if (feedLogs) {
             KnockSessionLog.onState(vs, nowMs)
             BoostSessionLog.onState(vs, nowMs)
-            lastSimKrCountedMs = countKnock(vs, lastSimKrCountedMs)
+            countKnock(vs, simKrCountedMs)
         }
     }
 
-    /** Counts a KR reading newer than [countedMs] showing > 1° retard (retard is POSITIVE, raw / −512); returns the new mark. */
-    private fun countKnock(vs: VehicleState, countedMs: Long): Long {
-        val krStamp = KnockCapture.KR_TAGS.maxOf { vs.fieldLastUpdateMs[it] ?: 0L }
-        if (krStamp <= countedMs) return countedMs
-        val kr = maxOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4)
-        if (kr > 1.0) knocks.update { it + 1 }
-        return krStamp
+    /**
+     * Counts each cylinder's KR reading that is newer than that cylinder's own mark in [countedMs] and shows > 1° retard
+     * (retard is POSITIVE, raw / −512), and moves the mark. Per cylinder, as the knock log is ([KnockCapture]): a reply
+     * is the poller's whole state, so it still holds the other cylinders' last readings, and one cylinder's fresh stamp
+     * says nothing new about them (#744).
+     */
+    private fun countKnock(vs: VehicleState, countedMs: LongArray) {
+        var fresh = 0
+        for (i in KnockCapture.KR_TAGS.indices) {
+            val stamp = vs.fieldLastUpdateMs[KnockCapture.KR_TAGS[i]] ?: 0L
+            if (stamp <= countedMs[i]) continue
+            countedMs[i] = stamp
+            if (KnockCapture.krFor(vs, i + 1) > 1.0) fresh++
+        }
+        if (fresh > 0) knocks.update { it + fresh }
     }
 
     // ── Reset events ─────────────────────────────────────────────────────────

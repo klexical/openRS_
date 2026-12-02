@@ -121,10 +121,13 @@ object PerformanceTimer {
     }
 
     /**
-     * What one speed frame did: the 60 mph split just captured, 100 mph just reached, and [finished] when this frame
-     * ended the run with a result (100 mph, or a run closed on its 0-60 split, #746) — the caller saves that run.
+     * What one speed frame did: the 60 mph split just captured, 100 mph just reached, and [finishedRun] when this frame
+     * ended the run with a result (100 mph, or a run closed on its 0-60 split, #746) — the caller saves that run. The
+     * run is handed over here, read under the lock: [result] can be cleared by an ARM tap before the caller reads it.
      */
-    data class SpeedOutcome(val sixty: Boolean = false, val hundred: Boolean = false, val finished: Boolean = false)
+    data class SpeedOutcome(val sixty: Boolean = false, val hundred: Boolean = false, val finishedRun: TimerResult? = null) {
+        val finished: Boolean get() = finishedRun != null
+    }
 
     private val NOTHING = SpeedOutcome()
 
@@ -174,8 +177,7 @@ object PerformanceTimer {
                     }
                 } else if (speedKph < SPLIT_RELEASE_KPH || elapsed > MAX_RUN_MS) {
                     // The run has its 0-60 and will not be a 0-100 (#746): it finishes with the split, without a tap
-                    finishWithSplit()
-                    return SpeedOutcome(finished = true)
+                    return SpeedOutcome(finishedRun = finishWithSplit())
                 }
                 _elapsedMs.value = elapsed
                 trackPeakRpm = max(trackPeakRpm, rpm)
@@ -198,17 +200,19 @@ object PerformanceTimer {
                     hundred = true
                     val cur = _best100Ms.value
                     if (cur == null || elapsed < cur) _best100Ms.value = elapsed
-                    _result.value = TimerResult(
+                    val run = TimerResult(
                         zeroTo60Ms = split60Ms,
                         zeroTo100Ms = elapsed,
                         peakRpm = trackPeakRpm,
                         boostPeaks = trackBoostPeaks,
                         launchRpm = trackLaunchRpm
                     )
+                    _result.value = run
                     _state.value = State.FINISHED
+                    return SpeedOutcome(sixty, hundred, run)
                 }
 
-                SpeedOutcome(sixty, hundred, finished = hundred)
+                SpeedOutcome(sixty, hundred)
             }
             else -> NOTHING
         }
@@ -233,14 +237,16 @@ object PerformanceTimer {
     }
 
     /** The run ends as a 0-60: its split and the peaks up to here. */
-    private fun finishWithSplit() {
-        _result.value = TimerResult(
+    private fun finishWithSplit(): TimerResult {
+        val run = TimerResult(
             zeroTo60Ms = split60Ms,
             peakRpm = trackPeakRpm,
             boostPeaks = trackBoostPeaks,
             launchRpm = trackLaunchRpm
         )
+        _result.value = run
         _state.value = State.FINISHED
+        return run
     }
 
     /** Reset session bests (called on adapter disconnect). */

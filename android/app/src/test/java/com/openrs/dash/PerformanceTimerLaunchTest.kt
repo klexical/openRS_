@@ -102,6 +102,25 @@ class PerformanceTimerLaunchTest {
         assertEquals("ARM is offered again", true, PerformanceTimer.arm())
     }
 
+    @Test fun `the frame that ends a run hands the run over, so an ARM tap right after cannot lose it`() {
+        PerformanceTimer.arm()
+        frame(0.0); frame(4.0)
+        nowMs += 5_200L; frame(97.0)
+        nowMs += 3_000L
+        val closed = frame(80.0)                     // the run closes on its split
+        PerformanceTimer.arm()                       // the tap lands before the frame path saves: the shown result is cleared
+        assertNull(PerformanceTimer.result.value)
+        assertEquals(5_200L, closed.finishedRun?.zeroTo60Ms)
+
+        frame(0.0); frame(4.0)
+        nowMs += 5_000L; frame(97.0)
+        nowMs += 6_000L
+        val hundred = frame(161.0)
+        PerformanceTimer.arm()
+        assertEquals(11_000L, hundred.finishedRun?.zeroTo100Ms)
+        assertNull("a frame that ends nothing hands nothing over", frame(0.0).finishedRun)
+    }
+
     @Test fun `finishing at 60 by hand says it finished the run`() {
         PerformanceTimer.arm()
         frame(0.0); frame(4.0)
