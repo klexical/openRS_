@@ -2,14 +2,18 @@ import type { TripPoint } from '../types/session'
 import { boostKeyOf } from './boost'
 
 // Chart values for recorded readings. A sample without a reading becomes `null`, which Recharts draws as a
-// gap — never a 0 dip. Genuine zeros (0 rpm, 0 % throttle, an empty tank, 0 °C) stay plotted.
+// gap — never a 0 dip. Genuine zeros (0 rpm, 0 % throttle, 0 °C) stay plotted; fuel 0.0 is no reading (#523).
 // Sentinels follow the app's recorder: temperatures −99 ("not yet received"), polled values −1.
 
 /** Temperature (°C) or null — anything ≤ −90 is the −99 sentinel. */
 export const tempReading = (v: number): number | null => (Number.isFinite(v) && v > -90 ? v : null)
 
-/** Non-negative polled value (fuel %, throttle %, tyre pressure) or null for the −1 sentinel. */
+/** Non-negative polled value (throttle %, tyre pressure) or null for the −1 sentinel. */
 export const pctReading = (v: number): number | null => (Number.isFinite(v) && v >= 0 ? v : null)
+
+/** Fuel level (%) or null. A level at or below 0 is not yet received (#523): the app holds 0.0 until 0x380 arrives,
+ *  older exports wrote it, and the app reads only a level above 0 (can-decoding.md, "Fuel level 0.0 or below"). */
+export const fuelReading = (v: number): number | null => (Number.isFinite(v) && v > 0 ? v : null)
 
 /** Any other number — only NaN / Infinity from a malformed row, or a field the point has no reading for (null), is missing. */
 export const numReading = (v: number | null): number | null => (v != null && Number.isFinite(v) ? v : null)
@@ -33,7 +37,7 @@ export function tripChartData(points: TripPoint[]): TripChartRow[] {
     ptuTempC: tempReading(p.ptuTempC),
     latG: numReading(p.latG),
     longG: numReading(p.longG),
-    fuelPct: pctReading(p.fuelPct),
+    fuelPct: fuelReading(p.fuelPct),
     wsFL: numReading(p.wheelSpeedFL),
     wsFR: numReading(p.wheelSpeedFR),
     wsRL: numReading(p.wheelSpeedRL),
