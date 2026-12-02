@@ -54,7 +54,8 @@ paths:
   raised when it learns the new contract.
 - **Adapter lines and diagnostic logs are bounded, and the export says when a limit was reached (#253)** — every received
   line, WebSocket upgrade, session event list, inventory, trace, SLCAN log and probe list has a cap, and reaching one is
-  counted in LOG LIMITS / `logLimits` (`BufferBoundsTest`). A new log or collection in `DiagnosticLogger` gets a cap and a
+  counted in LOG LIMITS / `logLimits` (`BufferBoundsTest`). The SLCAN log's cap is a size, and it drops the oldest lines
+  (see "The raw log is compressed while it is recorded"). A new log or collection in `DiagnosticLogger` gets a cap and a
   count the same way.
 - **Public export fixtures carry synthetic times only (#253)** — the Sapphire fixtures under
   `web/src/lib/__fixtures__/android-export-rc8/` use the stamp `…_20260101_000000` and `exportedAt` 1767225600000
@@ -137,3 +138,18 @@ paths:
   minute, at most 60 rows (`uiRollUpLines`). Counts and offsets only, reset with the #421 counters at `sessionStart`;
   additive (no schema bump; Sapphire's import reads only `relMs` / `fps`). A new key here is a change to what is exported:
   the owner's call (`UiSampleExportTest`)
+- **The raw log is compressed while it is recorded (#767)** — `RawLogStore` writes it under `diagnostics/rawlog/s<n>/` as
+  gzip segments, and an export inflates them back into the same `slcan_log_<ts>.log` text (no schema bump; readers
+  unchanged).
+  - **What is kept.** A session's folder is made by its first received frame, so a connection that never heard the car
+    keeps nothing and pushes no earlier session out. A session holds 300 MiB compressed at most and drops its oldest
+    segments past that (the end of a drive is what is kept; LOG LIMITS gives the time the kept log starts at). Nothing is
+    written under 1 GiB of free storage, and the gap is a `# RAW LOG PAUSED` line. The newest 3 sessions stay; one older
+    than 30 days goes, never the newest. These numbers are the owner's decision: change one only on the owner's word.
+  - **A dead process.** The open segment is sync-flushed about once a second and is a gzip stream with no trailer until
+    it closes; `RawLogStore.copy` gives every whole line before the cut and never joins a cut line to the next
+    (`RawLogStoreTest`, "a log cut at any byte"). A new reader of the segments must tolerate the missing trailer the same
+    way.
+  - **Limits.** Earlier sessions' raw logs are kept but are in no export yet, and nothing on screen clears them (#767).
+    Not run on a phone: the compression ratio comes from a desktop run over one export's frame mix, and the flush each
+    second has not been timed on a phone (#767).

@@ -37,6 +37,7 @@ import org.junit.rules.TemporaryFolder
 @OptIn(ExperimentalCoroutinesApi::class)
 class IsoTpAndLimitsPinTest {
     @get:Rule val tmp = TemporaryFolder()
+    @org.junit.After fun rawLogSeams() { DiagnosticLogger.resetRawLogSeams(); DiagnosticLogger.sessionClock = System::currentTimeMillis }
     @Before fun session() { DiagnosticLogger.sessionStart("test", 0, prefs = null); KnockSessionLog.reset(50_000L) }
 
     private fun bytes(vararg b: Int) = ByteArray(b.size) { b[it].toByte() }
@@ -113,13 +114,17 @@ class IsoTpAndLimitsPinTest {
     }
 
     private fun overflowEverything(): Unit = kotlinx.coroutines.runBlocking {
+        // A raw log whose segments close after every flush and whose session holds a few of them: the size cap is reached
+        DiagnosticLogger.rawLogLimits = com.openrs.dash.diagnostics.RawLogStore.Limits(sessionBytes = 150, segmentBytes = 1)
         DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = tmp.newFolder())
         repeat(10_001) { DiagnosticLogger.logFrame(0x0F8, byteArrayOf(1), VehicleState(), "d", null) }
         repeat(7_201) { DiagnosticLogger.fps(1.0) }
         repeat(51) { n -> runDidProbeScan("M$n", 0x7E0, 0x7E8, listOf(1), { _, _, _ -> null }, { false }) { } }
         for (i in 0 until 4_100) DiagnosticLogger.logUnknownFrame(0x10000000 + i, byteArrayOf(1))
-        DiagnosticLogger::class.java.getDeclaredField("slcanLinesWritten").apply { isAccessible = true }.setLong(null, 2_000_000L)
-        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(1))
+        var now = System.currentTimeMillis()
+        DiagnosticLogger.sessionClock = { now }
+        repeat(40) { now += 1_100; DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(1)) }   // a flush, and so a segment, per line
+        DiagnosticLogger.sessionClock = System::currentTimeMillis
         DiagnosticLogger.countOverlongLine(); DiagnosticLogger.countOverlongLine()
         repeat(3) { DiagnosticLogger.countCommandReplyDropped() }
         repeat(5) { DiagnosticLogger.countDtcFrameDropped() }
@@ -151,18 +156,18 @@ class IsoTpAndLimitsPinTest {
         assertFalse(text, text.contains("no limit reached"))
     }
 
-    // An SLCAN write failure loses lines: the export must say so, and the later cap must still be reported and marked
-    private fun failingWriter() = object : java.io.BufferedWriter(java.io.StringWriter()) {
-        var failing = true
-        val written = StringBuilder()
-        override fun write(str: String) { if (failing) throw java.io.IOException("disk full"); written.append(str) }
-        override fun flush() = Unit
+    // An SLCAN write failure loses lines: the export must say so. The raw log stops for the session at the first failure
+    // (a gzip stream can't be continued after a failed write), so no cap is claimed for lines that were never written
+    private fun failingFile(): (java.io.File) -> java.io.OutputStream = { _ ->
+        object : java.io.OutputStream() {
+            override fun write(b: Int) = throw java.io.IOException("disk full")
+            override fun write(b: ByteArray, off: Int, len: Int) = throw java.io.IOException("disk full")
+        }
     }
-    private fun field(name: String) = DiagnosticLogger::class.java.getDeclaredField(name).apply { isAccessible = true }
 
     @Test fun `an SLCAN write failure is reported, never "no limit reached"`() {
+        DiagnosticLogger.rawLogOpenFile = failingFile()
         DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = tmp.newFolder())
-        field("slcanWriter").set(null, failingWriter())
         DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(1))
         val limits = JSONObject(DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("logLimits")
         assertTrue(limits.toString(), limits.getBoolean("slcanWriteFailed"))
@@ -174,19 +179,14 @@ class IsoTpAndLimitsPinTest {
         assertFalse(JSONObject(DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("logLimits").getBoolean("slcanWriteFailed"))
     }
 
-    @Test fun `the SLCAN cap is reported and marked even after an earlier write failure`() {
+    @Test fun `after a write failure the raw log stops for the session and says so once`() {
+        DiagnosticLogger.rawLogOpenFile = failingFile()
         DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = tmp.newFolder())
-        val w = failingWriter()
-        field("slcanWriter").set(null, w)
-        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(1))
-        w.failing = false
-        field("slcanLinesWritten").setLong(null, 2_000_000L)
-        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(2))
-        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(3))
-        assertEquals("one marker", 1, w.written.split("# LOG CAP REACHED").size - 1)
+        repeat(3) { DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(it.toByte())) }
+        assertEquals(1, DiagnosticLogger.sessionEvents.count { it.type == "SLCAN" && it.message.contains("write failed") })
         val limits = JSONObject(DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("logLimits")
-        assertTrue(limits.getBoolean("slcanCapReached"))
         assertTrue(limits.getBoolean("slcanWriteFailed"))
+        assertFalse("no cap is claimed for lines never written", limits.getBoolean("slcanCapReached"))
     }
 
     @Test fun `a session under every counted limit says so in those words`() {

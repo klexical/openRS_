@@ -123,14 +123,7 @@ object DiagnosticExporter {
                 addEntry("diagnostic_detail_$ts.json", detailJson.toByteArray(Charsets.UTF_8))
 
                 // SLCAN raw log if one was recorded this session
-                val slcanFile = DiagnosticLogger.slcanLogFile
-                if (slcanFile != null && slcanFile.exists() && slcanFile.length() > 0) {
-                    val name = "slcan_log_$ts.log"
-                    zip.putNextEntry(ZipEntry(name))
-                    slcanFile.inputStream().buffered().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                    entries += name to inferType(name)
-                }
+                addRawLog(zip, ts)?.let { entries += it }
 
                 // Active drive (when a drive is being recorded at export time).
                 // Sapphire's import expects drive_*.csv / drive_*.gpx filenames.
@@ -288,15 +281,7 @@ object DiagnosticExporter {
 
                 // SLCAN log (separate toggle from diagnostics — can be large)
                 if (includeDiagnostics && ExportComponent.SLCAN_LOG in components) {
-                    DiagnosticLogger.flushSlcan()
-                    val slcanFile = DiagnosticLogger.slcanLogFile
-                    if (slcanFile?.exists() == true && slcanFile.length() > 0) {
-                        val name = "slcan_log_$ts.log"
-                        zip.putNextEntry(ZipEntry(name))
-                        slcanFile.inputStream().buffered().use { it.copyTo(zip) }
-                        zip.closeEntry()
-                        entries += name to inferType(name)
-                    }
+                    addRawLog(zip, ts)?.let { entries += it }
                 }
 
                 // Fault-code report: the caller's results when it passes any, else the session's scan as the GARAGE
@@ -553,6 +538,20 @@ object DiagnosticExporter {
 
     /** The summary header's platform line (#373), from the same two values as [putBuildIdentity]. */
     internal fun platformText(): String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+
+    /**
+     * This session's raw log as `slcan_log_<ts>.log`: the text the recorder compressed, written back as whole lines
+     * ([RawLogStore.copy]: a line cut by a dead process is left out, never joined to the next). None when the session
+     * has received no frame. Returns the manifest's entry.
+     */
+    private fun addRawLog(zip: ZipOutputStream, ts: String): Pair<String, String>? {
+        val session = DiagnosticLogger.rawLogSession?.takeIf { it.segments.isNotEmpty() } ?: return null
+        val name = "slcan_log_$ts.log"
+        zip.putNextEntry(ZipEntry(name))
+        RawLogStore.copy(session, zip)
+        zip.closeEntry()
+        return name to inferType(name)
+    }
 
     /** Build manifest.json listing all files in the ZIP with typed metadata. */
     private fun buildManifest(files: List<Pair<String, String>>): String {

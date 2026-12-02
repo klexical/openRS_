@@ -159,6 +159,7 @@ diagnostics/
   DiagnosticLogger.kt     — Thread-safe singleton: frame inventory (opt B), decode trace, SLCAN log (opt C)
                             SLCAN log also holds the app's requests: `# TX` lines with a time taken before the write and
                             the write's result (`logTxLine`, `txStamp`, #209); lines dropped at the cap are counted
+                            The log's lines go to RawLogStore; `rawLogSession` / `rawLogText` read them back
                             Pre-allocated hex lookup table; hex conversion outside lock for reduced contention
                             VIN masking at one write-time choke point (#260): 0x40A C1 pages, 0x405 pages 10/11/12,
                             0xF190 replies incl. consecutive frames (page rule), plus any frame holding 4+ consecutive bytes of
@@ -168,6 +169,8 @@ diagnostics/
                             TPMS sensor IDs (BCM 0x280B / 0x280F–0x2812 replies + any known ID, #562) and 0x398's last six bytes
                             (#527) masked at the same choke point, each counted in LOG LIMITS
                             sessionTransport field: transport label for diagnostic reports and share intents
+  RawLogStore.kt          — The raw log on disk (#767): gzip segments per session under diagnostics/rawlog/, size cap
+                            keeping the newest part, free-space floor, newest 3 sessions; `copy` writes it back as text
   DiagnosticExporter.kt   — ZIP orchestrator + share intents + crash history; delegates format generation
                             to DiagnosticReportBuilder and DriveExportBuilder; rc.6 adds drive_knock_session_*.csv (KnockSessionLog)
                             putBuildIdentity: the build + the Android release and API level, nothing else about the
