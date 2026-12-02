@@ -912,6 +912,9 @@ internal fun logLimitsText(l: DiagnosticLogger.LogLimits, knockDropped: Int, li:
     if (l.slcanLowSpaceLines > 0) add("  Phone storage was low: ${l.slcanLowSpaceLines} line(s) are not in the raw log")
     if (l.slcanWriteFailed) add("  SLCAN log write failed: lines may be missing from the raw log")
     if (knockDropped > 0) add("  $knockDropped older session knock event(s) rolled off: drive_knock_session holds the newest only")
+    if (l.eventLog.queueDropped > 0) add("  ${l.eventLog.queueDropped} event log line(s) dropped while its writer was behind: gaps in seq mark them")
+    if (l.eventLog.capDropped > 0) add("  ${l.eventLog.capDropped} event log line(s) past the session's size limit are not in the event log")
+    if (l.eventLog.writeFailed) add("  event log write failed: this session's event log stops early")
     if (size == 1) {
         val buffersHit = li.overlongLines + li.linesDropped + li.commandRepliesDropped + li.dtcFramesDropped > 0
         add(if (buffersHit) "  no log limit reached; lines were refused or dropped, see Buffers above" else "  no counted limit reached")
@@ -940,6 +943,9 @@ internal fun logLimitsJson(l: DiagnosticLogger.LogLimits, knockDropped: Int): JS
     put("tpmsFramesMaskedContent", l.tpmsFramesMaskedContent)
     put("frames398Masked", l.frames398Masked)                  // #527, additive
     put("knockSessionDropped", knockDropped)
+    put("eventLogQueueDropped", l.eventLog.queueDropped)       // #252, additive
+    put("eventLogCapDropped", l.eventLog.capDropped)
+    put("eventLogWriteFailed", l.eventLog.writeFailed)
 }
 
 internal fun linkIntegrityJson(li: DiagnosticLogger.LinkIntegrity, nrcUnattributed: Int): JSONObject = JSONObject().apply {

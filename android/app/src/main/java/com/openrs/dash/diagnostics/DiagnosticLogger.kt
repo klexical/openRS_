@@ -354,6 +354,8 @@ object DiagnosticLogger {
         val probeSessionsDropped: Long = 0, val inventoryFramesNotListed: Long = 0, val slcanCapReached: Boolean = false, val slcanWriteFailed: Boolean = false,
         val vinFramesMaskedPage: Long = 0, val vinFramesMaskedContent: Long = 0, val slcanLinesDropped: Long = 0,
         val tpmsFramesMaskedPage: Long = 0, val tpmsFramesMaskedContent: Long = 0, val frames398Masked: Long = 0,
+        /** The event log's own counts (#252): lines its queue refused, lines past the session's size limit, a failed write. */
+        val eventLog: EventLog.Counts = EventLog.Counts(),
         /** The session-clock time the kept raw log starts at once the size cap dropped its beginning; -1 = it is whole. */
         val slcanStartsAtMs: Long = -1,
         /** Lines not written while the phone was under the free-space floor; counted in [slcanLinesDropped] too. */
@@ -400,7 +402,7 @@ object DiagnosticLogger {
         val raw = rawLog?.counts ?: RawLogStore.Counts()
         LogLimits(traceDropped, eventsDropped, fpsDropped, probeSessionsDropped, inventoryNotListed, raw.startsAtMs >= 0, raw.writeFailed,
             vinFramesMaskedPage, vinFramesMaskedContent, raw.capDroppedLines + raw.lowSpaceLines,
-            tpmsFramesMaskedPage, tpmsFramesMaskedContent, frames398Masked, raw.startsAtMs, raw.lowSpaceLines)
+            tpmsFramesMaskedPage, tpmsFramesMaskedContent, frames398Masked, EventLog.counts, raw.startsAtMs, raw.lowSpaceLines)
     }
 
     /** Identity of the current session — [sessionStart] returns it; adapter-status writes carry it (#233). */
@@ -492,9 +494,9 @@ object DiagnosticLogger {
     /**
      * Reset and begin a new diagnostic session.
      *
-     * @param logDir  If provided, a SLCAN raw log file is opened here at
-     *                "session_slcan.log". Pass [android.content.Context.filesDir]
-     *                resolved to a "diagnostics" sub-folder from the calling service.
+     * @param logDir  If provided, the session's raw log is kept under it ([RawLogStore], in "rawlog/").
+     *                Pass [android.content.Context.filesDir] resolved to a "diagnostics" sub-folder
+     *                from the calling service.
      */
     /**
      * Starts a diagnostic session and returns its token. [adapterStatusReason] is the session's initial adapter-status
@@ -504,6 +506,8 @@ object DiagnosticLogger {
     fun sessionStart(
         host: String, port: Int, prefs: UserPrefs?, logDir: File? = null, transport: String = "",
         adapterStatusReason: String = AdapterStatusRecord.NO_REQUEST,
+        /** The event log's session header (#252); null starts no event log (tests that don't read one). */
+        eventHeader: EventLog.Header? = null,
     ): Long {
         val token: Long
         val carried: List<String>
@@ -584,6 +588,9 @@ object DiagnosticLogger {
                 )
             }
         }
+        // Outside the lock: starting the event log's file can wait a moment for its writer. Its lines' `t` is this session's clock
+        CommandLog.newSession()
+        EventLog.sessionStart(logDir, sessionStartMs, eventHeader)
         event("SESSION", "Started — $safeHost:$port")
         carried.forEach { event(EVENT_LINK_PREV, it) }
         return token
@@ -591,6 +598,7 @@ object DiagnosticLogger {
 
     fun sessionEnd() {
         event("SESSION", "Ended after ${formatDuration(sessionDurationMs)}")
+        EventLog.sessionEnd()
         synchronized(lock) {
             rawLog?.close(relativeMs())
             uiTimingCounting = false   // #421: no frames counted between sessions; the counts stay for the export
@@ -817,13 +825,14 @@ object DiagnosticLogger {
     /** The raw log keeps candump's fields, so a masked byte reads 00. */
     private fun ByteArray.maskedCompactHex(bits: Int) = copyOf().also { c -> for (i in c.indices) if (bits and (1 shl i) != 0) c[i] = 0 }.toCompactHex()
 
+    /** Returns the frame's data as the raw log holds it: compact hex, a masked byte reading 00. */
     fun logFrame(
         canId: Int,
         rawData: ByteArray,
         newState: VehicleState,
         decoded: String,
         issue: String?
-    ) {
+    ): String {
         // Pre-compute hex + SLCAN line outside lock — no allocations under contention
         if (newState.vin.isNotEmpty()) knownVin = newState.vin.toByteArray(Charsets.US_ASCII)
         learnSensorIds(newState)
@@ -866,6 +875,7 @@ object DiagnosticLogger {
             // ── Option C: SLCAN raw log ──────────────────────────────────────
             writePreformattedSlcanLine(relMs, slcanLine, received = true)
         }
+        return compactHex
     }
 
     /**
@@ -1091,6 +1101,8 @@ object DiagnosticLogger {
     @Volatile internal var sessionClock: () -> Long = System::currentTimeMillis
 
     private fun relativeMs() = (sessionClock() - sessionStartMs).coerceAtLeast(0L)
+    /** Now on the session clock, in ms: the time base the raw log and the event log share. */
+    fun sessionRelMs(): Long = relativeMs()
 
     fun formatDuration(ms: Long): String {
         val s = ms / 1000
