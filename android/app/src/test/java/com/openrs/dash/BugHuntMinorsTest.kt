@@ -31,7 +31,11 @@ import java.util.Locale
 @RunWith(RobolectricTestRunner::class)
 class BugHuntMinorsTest {
     private val locale = Locale.getDefault()
-    @After fun restore() { Locale.setDefault(locale) }
+    @After fun restore() {
+        Locale.setDefault(locale)
+        // The installer test leaves the shared updater state in Error: put it back for the classes that run after
+        UpdateManager.reset()
+    }
 
     @Test fun `HUD - no overlay permission means no window and no start`() {
         var added = false
