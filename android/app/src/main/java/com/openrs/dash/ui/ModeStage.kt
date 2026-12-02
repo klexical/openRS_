@@ -154,6 +154,7 @@ internal fun ModeStage(
     modifier: Modifier = Modifier,
     startStopSupported: Boolean = false,
     onClose: () -> Unit = {},
+    wallClock: () -> Long = System::currentTimeMillis,   // the clock 0x2D8's receipt is stamped by; tests replace it
 ) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -286,7 +287,7 @@ internal fun ModeStage(
                 DiagnosticLogger.event("SS_CMD", "Sending startStop=${if (on) "on" else "off"}")
                 // The adapter's OK is acceptance only: the car confirms on CAN 0x2D8 (#642)
                 val outcome = StartStopCommand.execute(firmwareApi, on, { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value },
-                    supported = { startStopSupported })
+                    clock = wallClock, supported = { startStopSupported })
                 DiagnosticLogger.event("SS_CMD", StartStopCommand.describe(on, outcome))
                 pendingSs = null                      // before the message, which suspends until it ends
                 ModeStageRules.startStopOutcomeMessage(on, outcome)?.let { snackbarHostState.showSnackbar(it) }
@@ -384,7 +385,8 @@ internal fun ModeStage(
                             Spacer(Modifier.height(10.dp))
                             SectionRule(icon = false, title = "START-STOP")
                             Spacer(Modifier.height(6.dp))
-                            val latched = if (connected) vs.startStop.latched else null
+                            // The car's report while 0x2D8 keeps arriving; a held value reads as unknown (#748)
+                            val latched = if (connected) com.openrs.dash.data.StartStop.reported(vs, wallClockMs(500L, wallClock)) else null
                             StartStopButtons(
                                 latched = latched, accent = accent, pending = pendingSs,
                                 enabledFor = { !busy && ModeStageRules.startStopChipEnabled(latched, canTap, firmwareApi != null && startStopSupported) },

@@ -403,7 +403,26 @@ data class VehicleState(
 data class StartStop(
     val buttonPressed: Boolean = false,
     val latched: Boolean? = null,
-)
+) {
+    companion object {
+        /** Receipt of the latest 0x2D8 frame, stamped at most once a second (CanDecoder.stampFresh). */
+        const val TAG = "startStop2D8"
+        /**
+         * [latched] is the car's report only while 0x2D8 keeps arriving (#748): a stamp older than this is a held value.
+         * A chosen value: the firmware's own limit for a 0x2D8 frame (1 s) plus the app's 1 s stamp throttle.
+         */
+        const val FRESH_MS = 2_000L
+
+        /**
+         * What the car reports now: [latched] while its frame is at most [FRESH_MS] old, else null (unknown). The Mode
+         * stage and [com.openrs.dash.can.StartStopCommand] read this, never the held value; DIAG shows the held value raw.
+         */
+        fun reported(vs: VehicleState, nowMs: Long): Boolean? {
+            val at = vs.fieldLastUpdateMs[TAG] ?: return null
+            return if (nowMs - at in 0L..FRESH_MS) vs.startStop.latched else null
+        }
+    }
+}
 
 /**
  * Cluster warning lamps (#199). `null` = unknown. The six IPC lamps (Mode 22 via the IPC ECU, DIDs not yet known) have no

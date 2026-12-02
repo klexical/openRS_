@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
@@ -115,7 +116,7 @@ class ModeStageControlTest {
             val snack = remember { SnackbarHostState() }
             Box(Modifier.fillMaxSize()) {
                 ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack,
-                    startStopSupported = startStopFirmware, onClose = { closes++ })
+                    startStopSupported = startStopFirmware, onClose = { closes++ }, wallClock = { wallMs })
             }
         }
         idleFrames(400)
@@ -230,7 +231,30 @@ class ModeStageControlTest {
         node(a, tag).config[SemanticsActions.OnClick].action!!.invoke()
         idleFrames(200)
     }
-    private fun withStartStop(latched: Boolean?) = car(DriveMode.NORMAL, EscStatus.ON).copy(startStop = StartStop(latched = latched))
+    /** The stage's wall clock: fixed, so a 0x2D8 frame stamped at it stays fresh however long the render takes. */
+    private var wallMs = 1_700_000_000_000L
+    /** The car after one 0x2D8 frame through the production decode and stamping; null = no 0x2D8 on this connection. */
+    private fun withStartStop(latched: Boolean?): VehicleState {
+        val base = car(DriveMode.NORMAL, EscStatus.ON)
+        if (latched == null) return base
+        val decoded = CanDecoder.decode(0x2D8, byteArrayOf(if (latched) 0x80.toByte() else 0x00, 0), base)!!
+        return CanDecoder.stampFresh(0x2D8, base, decoded, wallMs)
+    }
+
+    @Test fun `0x2D8 stopped with the link up - the held state is unknown, buttons off, nothing sends (#748)`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = true), r)
+        assertFalse(disabled(a, "startStopButton_ON"))
+        assertTrue("the car's report is shown while it arrives", hasText(root(a), "Car reports start-stop off"))
+        wallMs += StartStop.FRESH_MS + 100L          // no 0x2D8 frame since
+        live = live.copy(rpm = 900.0)                // any other frame recomposes the stage
+        idleFrames(40)
+        assertTrue(disabled(a, "startStopButton_ON"))
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        assertFalse("a held report is not shown as the car's", hasText(root(a), "Car reports start-stop off"))
+        press(a, "startStopButton_ON", 60)
+        assertEquals(emptyList<Boolean>(), r.startStop)
+    }
 
     @Test fun `start-stop on - one tap on OFF sends off`() {
         val r = Recorder()

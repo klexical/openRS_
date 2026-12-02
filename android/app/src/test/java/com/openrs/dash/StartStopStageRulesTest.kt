@@ -1,6 +1,9 @@
 package com.openrs.dash
 
+import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.FirmwareFailure
+import com.openrs.dash.data.StartStop
+import com.openrs.dash.data.VehicleState
 import com.openrs.dash.can.StartStopCommand
 import com.openrs.dash.ui.ModeStageRules
 import org.junit.Assert.assertEquals
@@ -11,6 +14,24 @@ import org.junit.Test
 
 /** The Mode stage's start-stop wording and chip rule (#642, the owner's approved wording). */
 class StartStopStageRulesTest {
+    @Test fun `the car's start-stop report is its 0x2D8 frame while that frame is at most 2 s old (#748)`() {
+        val t = 1_700_000_000_000L
+        val blank = VehicleState(isConnected = true)
+        fun frame(vs: VehicleState, off: Boolean, at: Long) =
+            CanDecoder.stampFresh(0x2D8, vs, CanDecoder.decode(0x2D8, byteArrayOf(if (off) 0x80.toByte() else 0), vs)!!, at)
+        assertNull("no 0x2D8 on this connection", StartStop.reported(blank, t))
+        val first = frame(blank, off = true, at = t)
+        assertEquals(true, StartStop.reported(first, t))
+        assertEquals(true, StartStop.reported(first, t + StartStop.FRESH_MS))
+        assertNull("the frames stopped: a held value is not the car's report", StartStop.reported(first, t + StartStop.FRESH_MS + 1))
+        assertEquals("DIAG's raw value is still the held one", true, first.startStop.latched)
+        assertNull("the phone's clock stepped back", StartStop.reported(first, t - 1))
+        // Frames that keep arriving keep it known: the receipt is stamped again once the 1 s throttle has passed
+        val later = frame(frame(first, off = true, at = t + 500), off = false, at = t + 1_500)
+        assertEquals(false, StartStop.reported(later, t + 3_000))
+        assertNull("a value with no receipt", StartStop.reported(blank.copy(startStop = StartStop(latched = true)), t))
+    }
+
     @Test fun `0x2D8 bit 7 set is start-stop off, clear is on, no frame is unknown`() {
         assertEquals(false, ModeStageRules.startStopOn(true))
         assertEquals(true, ModeStageRules.startStopOn(false))
