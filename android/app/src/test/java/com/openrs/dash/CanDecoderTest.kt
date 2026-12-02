@@ -1215,7 +1215,7 @@ class CanDecoderTest {
 
     @Test
     fun `0x2D8 byte0 bit7 set reads latched`() {
-        val result = CanDecoder.decode(0x2D8, byteArrayOf(0x84.toByte(), 0, 0, 0, 0, 0, 0, 0), blank)
+        val result = CanDecoder.decode(0x2D8, byteArrayOf(0x80.toByte(), 0, 0, 0, 0, 0, 0, 0), blank)
         assertNotNull(result)
         assertEquals(true, result!!.startStop.latched)
     }
@@ -1237,7 +1237,7 @@ class CanDecoderTest {
 
     @Test
     fun `0x2D8 and 0x260 keep each other's start-stop field`() {
-        val latched = CanDecoder.decode(0x2D8, byteArrayOf(0x84.toByte()), blank.copy(startStop = StartStop(buttonPressed = true)))
+        val latched = CanDecoder.decode(0x2D8, byteArrayOf(0x80.toByte()), blank.copy(startStop = StartStop(buttonPressed = true)))
         assertTrue(latched!!.startStop.buttonPressed)
         val released = CanDecoder.decode(0x260, byteArrayOf(0x88.toByte(), 0, 0, 0, 0, 0), latched)
         assertFalse(released!!.startStop.buttonPressed)
