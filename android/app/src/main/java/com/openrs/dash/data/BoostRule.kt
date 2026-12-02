@@ -65,9 +65,9 @@ object BoostRule {
      * 2 × 1.5 s + 0.3 s = 3.3 s. TIP is asked twice per batch (#736, [PcmPollSchedule.tipTwice]), so that is three missed
      * TIP replies in a row on a link paced by the gap (Bluetooth GATT 13, where about 29 % went unanswered, in runs of two
      * and three), two on a reply-waiting link (each miss there holds its slot for the whole window; an answer that resolves
- * an older lost request of TIP also ends the newest one's wait, [PcmRequestLedger.Request.paced]). History: #357 (2.5 s switched the source on every miss), #736 (TIP once per
-     * batch: two misses in a row still did). A real loss of TIP still switches it, before the recorder's own 4 s limit
-     * (#279, 2 × PolledFreshness.FAST_REFRESH_MS).
+     * an older lost request of TIP also ends the newest one's wait, [PcmRequestLedger.Request.paced]). History: #357
+     * (2.5 s switched the source on every miss), #736 (TIP once per batch: two misses in a row still did). A real loss of
+     * TIP still switches it, before the recorder's own 4 s limit (#279, 2 × PolledFreshness.FAST_REFRESH_MS).
      */
     val TIP_FRESH_MS: Long = 2 * PcmPollSchedule.recordingBatchMs() + PcmRequestLedger.REPLY_WINDOW_MS
     const val LINK_FRESH_MS = 2_000L

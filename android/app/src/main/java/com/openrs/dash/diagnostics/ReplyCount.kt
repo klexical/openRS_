@@ -175,7 +175,9 @@ class ReplyCount {
     /**
      * A held positive (slower than [ANSWER_MS], or logged before its request's line) answers the newest waiting request
      * of its DID whose window holds it, whenever it settles, even with no other event for 2 s (#514's same count on a
-     * sparsely polled module); else it is late or unmatched.
+     * sparsely polled module); else it is late or unmatched. A positive logged before its request's line, from a write
+     * that returned more than [NO_REPLY_MS] after it, can still go to an older request of its DID that expires first: the
+     * counts stay the same, only that answer's time and the miss run move to the older request.
      */
     private fun settlePositive(m: Live, h: Held) {
         val w = ownerOf(m, h)
