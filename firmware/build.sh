@@ -87,6 +87,8 @@ if [ -n "$RC_SUFFIX" ] && [[ "$BASE_BIN" == *-rc.* ]]; then
 fi
 # The build stamp (+<commits since the release name was set>.g<commit>[.dirty]) goes into the version the firmware
 # reports, so an adapter and an export say exactly which build is flashed. The image name stays the release name.
+# OPENRS_FW_STAMP_REV (environment, optional) names the commit to stamp instead of HEAD (fw_version.py): CI's pull
+# request builds of GitHub's merge commit.
 BUILD_STAMP="$(python3 "$_HERE/patches/fw_version.py" "$TARGET" --stamp)" || { echo "ERROR: could not read the build stamp"; exit 1; }
 if [ -n "$RC_SUFFIX" ]; then
     OUTPUT_BIN="${BASE_BIN}-${RC_SUFFIX}.bin"

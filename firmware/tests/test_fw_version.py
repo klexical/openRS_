@@ -140,6 +140,53 @@ class BuildStampTest(unittest.TestCase):
         self.assertEqual(self.stamp(), "")
 
 
+class MergeBuildStampTest(unittest.TestCase):
+    """CI builds a pull request as GitHub's merge of it into the base, a commit that is never pushed. The stamp then
+    names the pull request's head (OPENRS_FW_STAMP_REV), and is .dirty when the merge brought firmware sources the head
+    does not have."""
+
+    def setUp(self):
+        self.repo = Repo()
+        self.addCleanup(self.repo.close)
+        self.repo.set_release("USB v1.63-rc.1")
+        git(self.repo.top, "branch", "-M", "base")
+        git(self.repo.top, "checkout", "-q", "-b", "pr")
+        self.head = self.repo.commit("firmware/pr.txt", "the change")
+        self.head_full = git(self.repo.top, "rev-parse", "HEAD")
+        git(self.repo.top, "checkout", "-q", "base")
+
+    def merge(self):
+        git(self.repo.top, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+        return git(self.repo.top, "rev-parse", "--short=7", "HEAD")
+
+    def stamp(self, rev):
+        return fw_version.build_stamp("usb", path=self.repo.path, rev=rev)
+
+    def test_base_unchanged_names_the_head_cleanly(self):
+        merged = self.merge()
+        self.assertEqual(self.stamp(self.head_full), "+1.g" + self.head)
+        self.assertNotEqual(merged, self.head)
+
+    def test_base_moved_outside_firmware_is_still_clean(self):
+        self.repo.commit("android/a.txt", "staging moved")
+        self.merge()
+        self.assertEqual(self.stamp(self.head_full), "+1.g" + self.head)
+
+    def test_base_moved_inside_firmware_is_dirty(self):
+        self.repo.commit("firmware/other.txt", "staging firmware change")
+        self.merge()
+        self.assertEqual(self.stamp(self.head_full), "+1.g" + self.head + ".dirty")
+
+    def test_no_rev_names_the_checked_out_commit(self):
+        merged = self.merge()
+        self.assertEqual(self.stamp(None), "+2.g" + merged)
+
+    def test_a_rev_not_in_the_clone_fails_the_build(self):
+        self.merge()
+        with self.assertRaises(SystemExit):
+            self.stamp("0123456789abcdef0123456789abcdef01234567")
+
+
 class ReportedVersionTest(unittest.TestCase):
     def test_release_name_then_stamp(self):
         name = fw_version.versions()["usb"]
