@@ -325,7 +325,9 @@ object CanDecoder {
         val tags = FRESH_TAGS[id] ?: return decoded
         if (id == ID_ESC_ABS) return stampEsc(previous, decoded, now)
         val last = previous.fieldLastUpdateMs[tags[0]] ?: 0L
-        return if (now - last >= CAN_STAMP_THROTTLE_MS) decoded.markFresh(*tags, now = now) else decoded
+        // A stamp later than now (the phone's clock stepped back) is due at once, or no frame would renew it until the
+        // clock passed it and every value would read as stopped meanwhile (#722)
+        return if (now - last in 0 until CAN_STAMP_THROTTLE_MS) decoded else decoded.markFresh(*tags, now = now)
     }
 
     /** Last 1 s report of 0x1C0: the throttle's own clock, separate from the `escStatus` stamp that a change also moves. */

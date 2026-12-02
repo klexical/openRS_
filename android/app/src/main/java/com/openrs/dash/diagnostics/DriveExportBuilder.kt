@@ -305,7 +305,7 @@ internal object DriveExportBuilder {
             appendLine("  Knock Pulls : $knocked of $total WOT pulls with KR > 0$pct")
         }
         com.openrs.dash.data.BoostSweepStats.from(points)?.let { bs ->
-            appendLine("  Boost Sweep : avg Δ ${"%+.1f".format(bs.avgDeltaPsi)} PSI, worst ${"%.1f".format(bs.worstDeltaPsi)} PSI @ ${bs.worstRpm} rpm, " +
+            appendLine("  Boost Sweep : avg Δ ${"%+.1f".format(bs.avgDeltaPsi)} PSI, worst ${"%.1f".format(bs.worstDeltaPsi)} PSI${bs.worstRpm?.let { " @ $it rpm" } ?: ""}, " +
                 "WGDC max ${"%.0f".format(bs.maxWgdc)}%" +
                 (bs.avgWgdcAtPeak?.let { ", ${"%.0f".format(it)}% at peak" } ?: ""))
             for (g in bs.byGear) {
@@ -510,7 +510,7 @@ internal object DriveExportBuilder {
             root.put("boostSweep", JSONObject().apply {
                 put("avgDeltaPsi", bs.avgDeltaPsi)
                 put("worstDeltaPsi", bs.worstDeltaPsi)
-                put("worstRpm", bs.worstRpm)
+                bs.worstRpm?.let { put("worstRpm", it) }   // left out when that point had no current RPM (#722)
                 put("maxWgdcPct", bs.maxWgdc)
                 put("wgdcSaturated", bs.wgdcSaturated)
                 put("loadedSamples", bs.sampleCount)

@@ -154,4 +154,16 @@ class RecorderHeldValuesTest {
         assertEquals("4200", row.getValue("rpm")); assertEquals("3", row.getValue("gear")); assertEquals("0.5000", row.getValue("lateral_g"))
         assertEquals("0.00", row.getValue("wheel_fl_kph"))
     }
+
+    // The receipt stamps are wall-clock times: after the phone's clock steps back, arriving frames must still renew them
+    @Test fun `frames arriving after the clock steps back are current readings`() {
+        val rpmFrame = byteArrayOf(0, 0, 0xC8.toByte(), 0, 0x05, 0xDC.toByte(), 0, 0)
+        fun frame(vs: VehicleState, now: Long) = CanDecoder.stampFresh(0x090, vs, CanDecoder.decode(0x090, rpmFrame, vs)!!, now)
+        val t0 = 1_000_000_000L
+        var vs = frame(VehicleState(isConnected = true), t0)
+        assertEquals(0, com.openrs.dash.data.PointGap.of(vs, t0) and com.openrs.dash.data.PointGap.RPM)
+        var now = t0 - 60_000L                               // the clock is set back a minute
+        repeat(1_500) { vs = frame(vs, now); now += 20L }    // 0x090 every 20 ms for 30 s
+        assertEquals("RPM frames are arriving", 0, com.openrs.dash.data.PointGap.of(vs, now) and com.openrs.dash.data.PointGap.RPM)
+    }
 }
