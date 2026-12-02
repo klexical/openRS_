@@ -448,7 +448,16 @@ object DiagnosticExporter {
      */
     suspend fun share(ctx: Context): Boolean {
         val driveSnapshot = try {
-            com.openrs.dash.OpenRSDashApp.instance.driveRecorder.snapshotActiveDrive()
+            val app = com.openrs.dash.OpenRSDashApp.instance
+            driveForExport(
+                recording = app.driveState.value.isRecording,
+                demo = com.openrs.dash.demo.DemoMode.isActive,
+                active = { app.driveRecorder.snapshotActiveDrive() },
+                latestSaved = {
+                    val dao = app.driveDb.driveDao()
+                    dao.latestFinishedDrive()?.let { it to dao.getPoints(it.id) }
+                },
+            )
         } catch (_: Exception) { null }
 
         val uri = export(ctx, driveSnapshot) ?: run {
@@ -458,7 +467,7 @@ object DiagnosticExporter {
         val slcanLines = DiagnosticLogger.slcanLineCount
         val slcanNote  = if (slcanLines > 0) "\n• slcan_log_*.log   — raw CAN frames and the app's requests ($slcanLines lines, read by can-utils' canplayer)" else ""
         val driveNote  = if (driveSnapshot != null)
-            "\n• drive_*.csv / .gpx / _summary  — active drive recording (Sapphire-compatible)" else ""
+            "\n• drive_*.csv / .gpx / _summary  — the drive being recorded, or the most recent saved drive (Sapphire-compatible)" else ""
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -469,6 +478,22 @@ object DiagnosticExporter {
         }
         startChooser(ctx, intent, "Share openRS_ Diagnostics")
         return true
+    }
+
+    /**
+     * The drive a GARAGE export carries (#708, the owner's choice): the drive being recorded, else the most recent saved
+     * one. A recording whose snapshot fails is never replaced by an older drive (the card says "being recorded"), and a
+     * demo session adds no saved drive: real drive data stays out of an export of simulated readings.
+     */
+    internal suspend fun driveForExport(
+        recording: Boolean,
+        demo: Boolean,
+        active: suspend () -> Pair<DriveEntity, List<DrivePointEntity>>?,
+        latestSaved: suspend () -> Pair<DriveEntity, List<DrivePointEntity>>?,
+    ): Pair<DriveEntity, List<DrivePointEntity>>? = when {
+        recording -> active()
+        demo -> null
+        else -> latestSaved()
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

@@ -28,6 +28,7 @@ object ExportLogContents {
     const val LOG_TITLE = "App and adapter log"
     const val SCAN_TITLE = "Fault-code scan"
     const val DRIVE_TITLE = "Drive being recorded"
+    const val LATEST_DRIVE_TITLE = "Latest drive"
     const val CRASH_TITLE = "Crash records"
 
     fun of(
@@ -37,6 +38,8 @@ object ExportLogContents {
         scan: DtcScanRecord?,
         scanning: Boolean,
         driveRecording: Boolean,
+        /** The most recent saved drive as the row names it; null when there is none (or in demo mode). */
+        latestDrive: String? = null,
         crashCount: Int,
         validationIssues: Int,
     ): Contents {
@@ -59,7 +62,8 @@ object ExportLogContents {
         }
 
         val drive = if (driveRecording) Row(State.READY, DRIVE_TITLE, "Included up to now")
-        else Row(State.NONE, DRIVE_TITLE, "None · saved drives export from TRIP")
+        else if (latestDrive != null) Row(State.READY, LATEST_DRIVE_TITLE, latestDrive)
+        else Row(State.NONE, LATEST_DRIVE_TITLE, "No drive saved yet")
 
         val crash = when (crashCount) {
             0 -> Row(State.NONE, CRASH_TITLE, "None to include")
