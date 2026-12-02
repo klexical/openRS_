@@ -114,22 +114,22 @@ class FuelUsedNoiseTest {
     }
 
     @Test fun `control - a drop well beyond the gauge's steps gives the same figure as before`() {
-        assertEquals(4.98, storedFuelUsed(80.0, 75.0, 70.0), 1e-9)                   // 10 % of 49.8 L
+        assertEquals(5.2, storedFuelUsed(80.0, 75.0, 70.0), 1e-9)                   // 10 % of 52 L
     }
 
     @Test fun `a start on the clamp is measured from the first reading below it`() {
-        // 100 (clamp) → 99.6 is the start; 99.6 → 97.6 = 2.0 % = 0.996 L. Before: 100 → 97.6 = 1.195 L
-        assertEquals(0.996, storedFuelUsed(100.0, 99.6, 99.2, 98.8, 98.4, 98.0, 97.6), 1e-9)
+        // 100 (clamp) → 99.6 is the start; 99.6 → 97.6 = 2.0 % = 1.04 L. Before: 100 → 97.6, 2.4 %
+        assertEquals(1.04, storedFuelUsed(100.0, 99.6, 99.2, 98.8, 98.4, 98.0, 97.6), 1e-9)
     }
 
     @Test fun `exactly four steps from an unclamped start give a figure, three give none (Q161)`() {
-        assertEquals(0.7968, storedFuelUsed(80.0, 79.6, 79.2, 78.8, 78.4), 1e-9)       // 1.6 % of 49.8 L
+        assertEquals(0.832, storedFuelUsed(80.0, 79.6, 79.2, 78.8, 78.4), 1e-9)       // 1.6 % of 52 L
         assertEquals(0.0, storedFuelUsed(80.0, 79.6, 79.2, 78.8), 0.0)
     }
 
     @Test fun `a start before the level was received (0) is measured from the first reading`() {
         // START at 0 (not received), then 79.6 → 78.0: four steps from the first reading
-        assertEquals(0.7968, storedFuelUsed(0.0, 79.6, 79.2, 78.8, 78.4, 78.0), 1e-9)
+        assertEquals(0.832, storedFuelUsed(0.0, 79.6, 79.2, 78.8, 78.4, 78.0), 1e-9)
     }
 
     @Test fun `TRIP's compare sheet shows a dash and no difference for a drive with no figure`() {
@@ -155,7 +155,7 @@ class FuelUsedNoiseTest {
     }
 
     @Test fun `control - with a fuel-used figure the average is as before`() {
-        sessionOverOneKm(80.0, 78.0)                                         // five steps: 0.996 L over about 1 km
+        sessionOverOneKm(80.0, 78.0)                                         // five steps: 1.04 L over about 1 km
         assertEquals(true, FuelEconomy.state.value.avgL100km > 10.0)
     }
 
@@ -165,7 +165,7 @@ class FuelUsedNoiseTest {
         FuelEconomy.reset()
         // Moving: the same drop standing still, within milliseconds, is faster than the car burns and is not fuel (#517)
         listOf(80.0, 75.0, 70.0).forEach { FuelEconomy.onUpdate(it, 60.0) }
-        assertEquals("control", 4.98, FuelEconomy.state.value.fuelUsedL, 1e-9)
+        assertEquals("control", 5.2, FuelEconomy.state.value.fuelUsedL, 1e-9)
     }
 
     @Test fun `the export's text prints a dash for no figure, never 0,00 L`() {

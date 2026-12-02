@@ -86,6 +86,8 @@ can/
                             stamped after the request on the same link generation confirms; one request at a time (Busy)
   FirmwareApi.kt          — FirmwareCommandSender interface + WiFiFirmwareApi (REST /api/frs) +
                             BleFirmwareApi (AT+FRS= over SLCAN transport). Both throw BusyException
+  LoggedCommandSender.kt  — Wraps the connection's FirmwareCommandSender: every command and its answer go to the event
+                            log (`cmd.sent`, `cmd.reply`, #252), a failure as its fixed text
   DriveCommand.kt         — Shared drive mode command flow: executeDriveModeChange() suspend function
                             Accepts FirmwareCommandSender → 2s settle → 15s CAN poll → offer (no further
                             command without the driver's tap, #252 S5)
@@ -168,6 +170,11 @@ diagnostics/
                             TPMS sensor IDs (BCM 0x280B / 0x280F–0x2812 replies + any known ID, #562) and 0x398's last six bytes
                             (#527) masked at the same choke point, each counted in LOG LIMITS
                             sessionTransport field: transport label for diagnostic reports and share intents
+  EventLog.kt             — The event log (#252): one JSON line per event in `diagnostics/events/session_<n>.jsonl`, written by
+                            one thread behind a fixed queue (`emit` never blocks); 20 MB per session, 20 sessions / 30 days /
+                            50 MB kept, pruned at session start; `copy` / `indexJson` for the export; nothing in demo mode
+  CommandLog.kt           — `CarControl` (drive mode, ESC, start-stop: how the car's report reads) + the event log's `ui`,
+                            `cmd.sent`, `cmd.reply`, `change` and `cmd.result` lines; `req` by the 20 s request window
   DiagnosticExporter.kt   — ZIP orchestrator + share intents + crash history; delegates format generation
                             to DiagnosticReportBuilder and DriveExportBuilder; rc.6 adds drive_knock_session_*.csv (KnockSessionLog)
                             putBuildIdentity: the build + the Android release and API level, nothing else about the

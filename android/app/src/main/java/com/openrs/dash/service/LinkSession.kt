@@ -6,6 +6,7 @@ import com.openrs.dash.data.LiveTelemetry
 import com.openrs.dash.data.PerfRunEntity
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.demo.DemoMode
+import com.openrs.dash.diagnostics.CommandLog
 import com.openrs.dash.diagnostics.DiagnosticLogger
 
 /**
@@ -117,8 +118,11 @@ internal class LinkSession(
         // Set inside the update lambda, which can run again when another writer got in first: the event is written once,
         // after the update, from the run that was applied
         var modeChange: String? = null
+        var controlChanges: List<CommandLog.Change> = emptyList()
+        var loggedData = ""
         val outcome = telemetry.onCanFrame(canId, fps) { current ->
             modeChange = null
+            controlChanges = emptyList()
             val decoded = CanDecoder.decode(canId, data, current)
             when {
                 decoded === current -> {
@@ -133,7 +137,8 @@ internal class LinkSession(
                     val now = System.currentTimeMillis()
                     val updated = CanDecoder.stampFresh(canId, current, decoded, now)
                     modeChange = DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, now)
-                    DiagnosticLogger.logFrame(canId, data, updated, CanDecoder.describeDecoded(canId, updated, data),
+                    controlChanges = CommandLog.changes(current, updated)
+                    loggedData = DiagnosticLogger.logFrame(canId, data, updated, CanDecoder.describeDecoded(canId, updated, data),
                         CanDecoder.validateDecoded(canId, updated))
                     updated
                 }
@@ -143,6 +148,9 @@ internal class LinkSession(
 
         // #628: log a mode change the app did not ask for (older firmware changed it at start-up unseen)
         modeChange?.let { DiagnosticLogger.event("DM_CHANGE", it) }
+        // #252: every change the car reports on a control goes to the event log, asked for or not, with the frame's bytes
+        // as the raw log holds them (an earlier session keeps its event log and no raw log)
+        for (change in controlChanges) CommandLog.changed(change, canId, loggedData)
 
         // #316 F5: this connection's own RPM — a 0x090 that decoded (a short one is refused by the decoder and is no reading)
         if (canId == CanDecoder.ID_ENGINE_RPM && outcome.decoded) rpmSeen = true

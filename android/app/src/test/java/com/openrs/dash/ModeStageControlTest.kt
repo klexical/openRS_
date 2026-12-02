@@ -283,4 +283,49 @@ class ModeStageControlTest {
         assertTrue(disabled(a, "startStopButton_OFF"))
         assertTrue(disabled(a, "startStopButton_ON"))
     }
+
+    // ── #252: the event log holds what the driver asked and what came of it ───────────────────────────────────────────
+
+    private fun withEventLog(block: (EventLogHarness) -> Unit) {
+        val h = EventLogHarness()
+        h.start()
+        try { block(h) } finally { h.close() }
+    }
+
+    @Test fun `a mode tap is in the event log with its command, and closing the stage mid-wait reads abandoned`() = withEventLog { h ->
+        val a = open(car(DriveMode.SPORT, EscStatus.ON), com.openrs.dash.can.LoggedCommandSender(Recorder()))
+        press(a, "modeButton_TRACK", 60)
+        val sent = h.events()
+        assertEquals(listOf("ui", "cmd.sent", "cmd.reply"), sent.map { it.getString("k") })
+        assertEquals(listOf("driveMode", "driveMode", "driveMode"), sent.map { it.getString("what") })
+        assertEquals("Track", sent[0].getString("target")); assertEquals("Track", sent[1].getString("target"))
+        assertEquals("the command names the tap it answers", sent[0].getLong("tap"), sent[1].getLong("tap"))
+        assertTrue(sent[2].getBoolean("ok"))
+        // The stage goes away during the wait for the car: no verdict is given (owner's rule), and the log says so
+        activities.forEach { it.pause().stop().destroy() }
+        activities.clear()
+        repeat(8) { idle(16) }
+        val result = h.events().last()
+        assertEquals("cmd.result", result.getString("k")); assertEquals("abandoned", result.getString("outcome"))
+        assertEquals(sent[0].getLong("tap"), result.getLong("tap")); assertEquals(sent[1].getLong("id"), result.getLong("id"))
+    }
+
+    @Test fun `a start-stop tap that changes nothing in the car is in the event log as already`() = withEventLog { h ->
+        val a = open(withStartStop(latched = true), com.openrs.dash.can.LoggedCommandSender(Recorder()))
+        tap(a, "startStopButton_OFF")
+        val events = h.events()
+        assertEquals(listOf("ui", "cmd.sent", "cmd.reply", "cmd.result"), events.map { it.getString("k") })
+        assertEquals(listOf("startStop", "startStop", "startStop", "startStop"), events.map { it.getString("what") })
+        assertEquals("off", events[0].getString("target")); assertEquals("already", events[3].getString("outcome"))
+        assertEquals(events[1].getLong("id"), events[3].getLong("id"))
+    }
+
+    @Test fun `an ESC request the app refuses is in the event log with no command`() = withEventLog { h ->
+        val a = open(car(DriveMode.NORMAL, EscStatus.OFF), com.openrs.dash.can.LoggedCommandSender(Recorder()))
+        OpenRSDashApp.instance.liveTelemetry.showForTest(car(DriveMode.NORMAL, EscStatus.UNKNOWN))   // the car's report is gone by the send
+        tap(a, "escButton_ON")
+        val events = h.events()
+        assertEquals("nothing was sent", listOf("ui", "cmd.result"), events.map { it.getString("k") })
+        assertEquals("refused", events[1].getString("outcome")); assertFalse(events[1].has("id"))
+    }
 }

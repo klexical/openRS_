@@ -148,3 +148,22 @@ paths:
 - **Press watch records positions, never values (#708)** — `PressWatch` writes which ID, byte and bits changed and how
   often, as PRESS session events; a changed byte's value is not written there (the raw log already holds the frames,
   under its own masking). It sends nothing and stops when the sheet closes (`PressWatchTest`)
+- **The event log (#252, owner decisions)** — `EventLog` writes one JSON line per event to `filesDir/diagnostics/events/
+  session_<n>.jsonl`, schema `openrs.events/1`, and an export copies every kept session plus `events_index_*.json`. Any
+  new line follows these, which no test can hold for a line not yet written:
+  - It goes through `EventLog.emit` (never blocks, never throws; drops are counted in LOG LIMITS) and its kind's fields
+    are added to `CommandLogTest`'s allowed-fields list on purpose.
+  - No VIN, MAC, device or network name or TPMS sensor ID. A frame's bytes only as `DiagnosticLogger.logFrame` returns
+    them (after the raw log's masking). Text from outside the app goes through `LogText.sanitize`; a failed command reads
+    its fixed `FirmwareFailure` text.
+  - By the owner's decision the log does carry clock time (the header's `startedAtMs` plus a line's `t`), the recorder's
+    position while a drive is being recorded, and the phone's make and model in the header: the one exception to "nothing
+    else about the phone" (#373). A line keeps its position only in an export that holds the route of the drive it was
+    written during (its clock time inside that drive's start to end, `EventLog.copy`); every other line, in every kept
+    session, loses it.
+    None of these goes into a test, a fixture, an issue or a pull request: made-up values only.
+  - Nothing is written in demo mode, and a demo export holds no event log.
+  - A `change` line says what the car reported, not who caused it: `req` names the app's command inside the 20 s window,
+    `likely` is a guess by name. A new command adds a `CarControl` entry and one line in `LoggedCommandSender`; every
+    sender the app builds is wrapped in it (`CanDataService.buildConnection`).
+  - `EventLog.clearSaved` deletes the kept sessions; no screen calls it yet (the button's wording is the owner's).

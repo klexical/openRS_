@@ -138,6 +138,42 @@ class LiveTelemetryTest {
         assertEquals(2, lt.knockCount.value)
     }
 
+    @Test fun `a knock reading is counted once, whichever cylinder answers next (#744)`() {
+        lt.onObdReply(krReply(2.0, now))                                    // cylinder 1 reads 2.0°
+        assertEquals(1, lt.knockCount.value)
+        // Cylinder 4 answers 0° next. The reply is the poller's whole state: it still holds cylinder 1's 2.0°
+        lt.onObdReply(lt.readings.value.copy(ignCorrCyl4 = 0.0).markFresh("ignCorrCyl4", now = now + 50))
+        assertEquals("cylinder 1's reading is not counted a second time", 1, lt.knockCount.value)
+        // A cylinder's own reading above 1° counts, also while another cylinder holds a larger one
+        lt.onObdReply(lt.readings.value.copy(ignCorrCyl4 = 1.5).markFresh("ignCorrCyl4", now = now + 100))
+        assertEquals(2, lt.knockCount.value)
+        lt.onObdReply(lt.readings.value.copy(ignCorrCyl4 = 0.0).markFresh("ignCorrCyl4", now = now + 150))
+        assertEquals(2, lt.knockCount.value)
+    }
+
+    @Test fun `a simulated tick counts each cylinder's reading above 1 degree once (#744)`() {
+        val tick = VehicleState(isConnected = true, ignCorrCyl1 = 2.0, ignCorrCyl2 = 0.5, ignCorrCyl3 = 1.5)
+            .markFresh("ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "ignCorrCyl4", now = now)
+        lt.onSimulated { tick }
+        lt.feedSimulated(now, feedLogs = true)
+        assertEquals(2, lt.knockCount.value)
+        lt.feedSimulated(now + 100, feedLogs = true)                        // the same stamps: the same readings
+        assertEquals(2, lt.knockCount.value)
+    }
+
+    @Test fun `a 0-60 run that ends by itself is returned to the caller, once (#746)`() {
+        lt.showForTest(VehicleState(isConnected = true, ambientTempC = 18.0))
+        assertTrue(PerformanceTimer.arm())
+        assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 0.0) }.finishedRun)
+        assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 4.0) }.finishedRun)
+        assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 100.0) }.finishedRun)  // the 60 mph split: still open for 100
+        val run = lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 80.0) }.finishedRun    // lifted: saved without a tap
+        assertNotNull(run)
+        assertNull(run!!.result.zeroTo100Ms)
+        assertEquals(18.0, run.ambientTempC, 0.0)
+        assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 70.0) }.finishedRun)
+    }
+
     @Test fun `a finished 0-100 run is returned to the caller with the wall clock's time and the ambient reading`() {
         lt.showForTest(VehicleState(isConnected = true, ambientTempC = 18.0))
         assertTrue(PerformanceTimer.arm())

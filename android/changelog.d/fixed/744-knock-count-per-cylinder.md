@@ -1,0 +1,1 @@
+- **Knock count counted one reading several times** — The KNOCK count in the header and on POWER added one for every polled cylinder's reply while any cylinder still held a reading above 1°, so one reading counted two to four times and the count ran ahead of the knock list. Each cylinder's reading now counts once. ([#744](https://github.com/klexical/openRS_/issues/744))

@@ -120,7 +120,7 @@ class BleFirmwareApi(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : FirmwareCommandSender {
     private val oneAtATime = Mutex()
-    /** When the last command that got no answer was written ([clock]); null once its answer came or its window passed. */
+    /** When the last command whose answer has not come was written ([clock]); null once its answer came or its window passed. */
     private var unansweredWriteAt: Long? = null
 
     override suspend fun setDriveMode(mode: Int): Result<Unit> =
@@ -163,13 +163,13 @@ class BleFirmwareApi(
                     FirmwareFailure.gattTail(e)))
         }
 
+        // Outstanding from the write on, not from the end of the wait (#747): a caller cancelled while it waits (the
+        // Mode stage closing) leaves the mark set, as an unanswered command does, and the next command is held for it
+        unansweredWriteAt = writtenAt
         val response = withTimeoutOrNull(REPLY_WAIT_MS) {
             connection.commandResponseChannel.receive()
-        }
-        if (response == null) {
-            unansweredWriteAt = writtenAt
-            return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
-        }
+        } ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
+        unansweredWriteAt = null
         return classifyReply(response)
     }
 
@@ -246,7 +246,21 @@ object FirmwareApi {
         else -> FirmwareFailure.FAILED
     }
 
+    /**
+     * The Wi-Fi network the open connection runs on (#324): `CanDataService` sets it when a Wi-Fi connection starts and
+     * clears it when the connection ends; null over Bluetooth and with no connection.
+     */
+    @Volatile var connectionNetwork: Network? = null
+
+    /**
+     * The network a request to the adapter is sent on: the connection's own adapter network while one is open (#751),
+     * so drive-mode, ESC and start-stop requests, the status request and the reboot reach the adapter the dashboard is
+     * reading and not whatever answers at its address on another joined Wi-Fi network. With no Wi-Fi connection (the
+     * reboot from GARAGE while disconnected or on Bluetooth): the default network if it is Wi-Fi, else the first Wi-Fi
+     * network listed, as before.
+     */
     internal fun findWifiNetwork(ctx: Context): Network? {
+        connectionNetwork?.let { return it }
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         val active = cm.activeNetwork
         if (active != null) {

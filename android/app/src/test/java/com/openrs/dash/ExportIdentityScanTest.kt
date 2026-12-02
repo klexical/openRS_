@@ -74,6 +74,29 @@ class ExportIdentityScanTest {
         service.stopConnection(com.openrs.dash.service.LinkStopReason.USER_DISCONNECT)
     }
 
+    /**
+     * #252: the event log of a session the real service started. Its header names the adapter's kind and the link's kind
+     * and no more of the adapter, and a command sent through the service's own sender is in it: the service wraps
+     * every sender it builds.
+     */
+    @Test fun `a Bluetooth session's event log names kind and link only, and holds a command sent through the service`() = runBlocking {
+        settings("BLUETOOTH")
+        val service = TestServices.create()
+        service.startConnection()
+        val answer = service.firmwareApi!!.setDriveMode(1)             // no link is up: a failure with its fixed text
+        assertTrue(answer.isFailure)
+        DiagnosticExporter.export(ctx)
+        val texts = zipText()
+        val index = org.json.JSONObject(texts.entries.single { it.key.startsWith("events_index_") }.value).getJSONArray("sessions")
+        val current = (0 until index.length()).map { index.getJSONObject(it) }.single { it.getBoolean("current") }
+        assertEquals("MeatPi Pro", current.getString("adapter")); assertEquals("Bluetooth", current.getString("link"))
+        val lines = texts.getValue(current.getString("file")).lines().filter { it.isNotEmpty() }.map { org.json.JSONObject(it) }
+        assertEquals(listOf("session", "cmd.sent", "cmd.reply"), lines.map { it.getString("k") })
+        assertEquals("Sport", lines[1].getString("target")); assertFalse(lines[2].getBoolean("ok"))
+        assertClean(texts)
+        service.stopConnection(com.openrs.dash.service.LinkStopReason.USER_DISCONNECT)
+    }
+
     @Test fun `a Wi-Fi session's status keeps its diagnostic fields and holds no device ID`() = runBlocking {
         settings("WIFI")
         val token = DiagnosticLogger.sessionStart("192.168.0.10", 35000, transport = "Wi-Fi TCP (MeatPi Pro)", prefs = null)
