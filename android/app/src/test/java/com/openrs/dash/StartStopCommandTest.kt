@@ -42,7 +42,7 @@ class StartStopCommandTest {
         while (testScheduler.currentTime < untilMs) { frame(off()); delay(150L) }
     }
     private suspend fun TestScope.run(api: Api, on: Boolean) =
-        StartStopCommand.execute(api, on, { vs }, connectionId = { gen }, clock = { testScheduler.currentTime })
+        StartStopCommand.execute(api, on, { vs }, connectionId = { gen }, clock = { testScheduler.currentTime }, supported = { true })
 
     @Test fun `on to off — confirmed when 0x2D8 flips after the request`() = runTest {
         var off = false
@@ -76,6 +76,16 @@ class StartStopCommandTest {
         assertTrue(run(api, on = true) is StartStopCommand.Outcome.Confirmed)
         assertEquals(listOf(true), api.sent)
         bus.cancel()
+    }
+
+    @Test fun `firmware without the start-stop command — unsupported, nothing sent`() = runTest {
+        // Older firmware over Wi-Fi answers OK to any key: the app must not send and then claim the choice was kept
+        frame(off = true)
+        val api = Api()
+        val o = StartStopCommand.execute(api, false, { vs }, connectionId = { gen }, clock = { testScheduler.currentTime },
+            supported = { false })
+        assertEquals(StartStopCommand.Outcome.Unsupported, o)
+        assertTrue(api.sent.isEmpty())
     }
 
     @Test fun `unknown state (no 0x2D8 on this connection) — refused, nothing sent`() = runTest {
@@ -126,7 +136,7 @@ class StartStopCommandTest {
             override suspend fun setDriveMode(mode: Int) = Result.success(Unit)
             override suspend fun setEscMode(mode: Int) = Result.success(Unit)
         }
-        val o = StartStopCommand.execute(old, false, { vs }, connectionId = { gen }, clock = { testScheduler.currentTime })
+        val o = StartStopCommand.execute(old, false, { vs }, connectionId = { gen }, clock = { testScheduler.currentTime }, supported = { true })
         assertEquals(StartStopCommand.Outcome.Failed(FirmwareFailure.ADAPTER_ERROR), o)
     }
 
@@ -145,6 +155,6 @@ class StartStopCommandTest {
     @Test fun `no command path — unsupported`() = runTest {
         frame(off = false)
         assertEquals(StartStopCommand.Outcome.Unsupported,
-            StartStopCommand.execute(null, false, { vs }, connectionId = { gen }, clock = { testScheduler.currentTime }))
+            StartStopCommand.execute(null, false, { vs }, connectionId = { gen }, clock = { testScheduler.currentTime }, supported = { true }))
     }
 }

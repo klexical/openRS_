@@ -198,7 +198,7 @@ object ModeStageRules {
         StartStopCommand.Outcome.Busy -> "The adapter is busy with another button press — try again"
         StartStopCommand.Outcome.ConnectionLost -> "Connection lost — start-stop not confirmed"
         is StartStopCommand.Outcome.Failed -> o.message
-        StartStopCommand.Outcome.Unsupported -> "Start-stop command failed"
+        StartStopCommand.Outcome.Unsupported -> com.openrs.dash.can.FirmwareStartStop.NEEDS_FIRMWARE
     }
 
     private fun word(on: Boolean) = if (on) "on" else "off"

@@ -23,6 +23,8 @@ import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.StartStop
+import com.openrs.dash.ui.ModeStageRules
+import com.openrs.dash.can.FirmwareStartStop
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.ModeStage
 import org.junit.After
@@ -103,7 +105,7 @@ class ModeStageControlTest {
         assertEquals(emptyList<Int>(), r.drive); assertEquals(emptyList<Int>(), r.esc)
     }
 
-    private fun open(vs: VehicleState, sender: FirmwareCommandSender): ComponentActivity {
+    private fun open(vs: VehicleState, sender: FirmwareCommandSender, startStopFirmware: Boolean = true): ComponentActivity {
         live = vs
         OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
         ShadowChoreographer.setPaused(true)
@@ -113,7 +115,7 @@ class ModeStageControlTest {
             val snack = remember { SnackbarHostState() }
             Box(Modifier.fillMaxSize()) {
                 ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack,
-                    onClose = { closes++ })
+                    startStopSupported = startStopFirmware, onClose = { closes++ })
             }
         }
         idleFrames(400)
@@ -260,6 +262,20 @@ class ModeStageControlTest {
         press(a, "startStopButton_OFF", 60)
         assertEquals(emptyList<Boolean>(), r.startStop)
     }
+
+    @Test fun `firmware without the start-stop command - buttons off, says which firmware it needs`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = false), r, startStopFirmware = false)
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        assertTrue(disabled(a, "startStopButton_ON"))
+        press(a, "startStopButton_OFF", 60)
+        assertEquals(emptyList<Boolean>(), r.startStop)
+        assertTrue("the firmware line is shown", hasText(root(a), FirmwareStartStop.NEEDS_FIRMWARE))
+        assertFalse("no claim that a choice is kept", hasText(root(a), ModeStageRules.START_STOP_KEEP_NOTE))
+    }
+
+    private fun hasText(n: SemanticsNode, text: String): Boolean =
+        n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true || n.children.any { hasText(it, text) }
 
     @Test fun `not connected - start-stop buttons off whatever the last report`() {
         val r = Recorder()

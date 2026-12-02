@@ -73,7 +73,9 @@ paths:
   countdown is an estimate that holds short of the top and only CAN confirms. Any new car fact on the stage names its Ford
   source in `ModeStageRules` (owner: no guessed car facts)
 - **Start-stop on the Mode stage follows the car's report (#642, owner decisions)** — the START-STOP row is shown on
-  every car (no CAN sign of a tune) and its chips are off until 0x2D8 has arrived on this connection. Either chip then
+  every car (no CAN sign of a tune) and its chips are off until 0x2D8 has arrived on this connection, and on adapter
+  firmware older than USB v1.63 / PRO v1.4 (`FirmwareStartStop`: older Wi-Fi firmware answers OK to the unknown key, so
+  nothing may claim a saved choice there). Either chip then
   sends one request: the adapter saves it as the choice it applies at every drive start (owner: the choice persists)
   and presses only when the car reads the other state; only a 0x2D8 change held 400 ms confirms a change
   (`StartStopCommand`, `ModeStageRules`). The lit chip is the car's report, never the saved choice (the app does not

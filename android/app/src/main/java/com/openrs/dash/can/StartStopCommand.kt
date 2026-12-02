@@ -30,7 +30,7 @@ object StartStopCommand {
         data class Failed(val message: String) : Outcome
         /** The link dropped or was replaced while waiting for the car. */
         data object ConnectionLost : Outcome
-        /** No command path (no openRS_ firmware detected). */
+        /** No command path: no openRS_ firmware, or firmware older than the start-stop command ([FirmwareStartStop]). */
         data object Unsupported : Outcome
     }
 
@@ -51,8 +51,9 @@ object StartStopCommand {
         state: () -> VehicleState,
         connectionId: () -> Int = { com.openrs.dash.service.CanDataService.link.connectionEpoch },
         clock: () -> Long = System::currentTimeMillis,
+        supported: () -> Boolean = { FirmwareStartStop.supported(com.openrs.dash.OpenRSDashApp.instance.firmwareVersionLabel.value) },
     ): Outcome {
-        if (api == null) return Outcome.Unsupported
+        if (api == null || !supported()) return Outcome.Unsupported
         val wantLatched = !on   // latched = switched off
         val now = state().startStop.latched ?: return Outcome.Refused
         if (!inFlight.compareAndSet(false, true)) return Outcome.Busy
@@ -93,7 +94,7 @@ object StartStopCommand {
             Outcome.Busy -> "BUSY — a 0x260 press is already in progress"
             is Outcome.Failed -> "FAILED — ${o.message}"
             Outcome.ConnectionLost -> "CONNECTION LOST or replaced while waiting for the car"
-            Outcome.Unsupported -> "UNSUPPORTED — no openRS_ firmware command path"
+            Outcome.Unsupported -> "UNSUPPORTED — no openRS_ firmware with the start-stop command: nothing sent"
         }
     }
 }

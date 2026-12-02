@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import com.openrs.dash.can.DriveCommandResult
 import com.openrs.dash.can.DriveModeOffer
 import com.openrs.dash.can.EscCommand
+import com.openrs.dash.can.FirmwareStartStop
 import com.openrs.dash.can.StartStopCommand
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.can.askDriver
@@ -151,6 +152,7 @@ internal fun ModeStage(
     firmwareApi: FirmwareCommandSender?,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
+    startStopSupported: Boolean = false,
     onClose: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
@@ -283,7 +285,8 @@ internal fun ModeStage(
             try {
                 DiagnosticLogger.event("SS_CMD", "Sending startStop=${if (on) "on" else "off"}")
                 // The adapter's OK is acceptance only: the car confirms on CAN 0x2D8 (#642)
-                val outcome = StartStopCommand.execute(firmwareApi, on, { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value })
+                val outcome = StartStopCommand.execute(firmwareApi, on, { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value },
+                    supported = { startStopSupported })
                 DiagnosticLogger.event("SS_CMD", StartStopCommand.describe(on, outcome))
                 pendingSs = null                      // before the message, which suspends until it ends
                 ModeStageRules.startStopOutcomeMessage(on, outcome)?.let { snackbarHostState.showSnackbar(it) }
@@ -384,18 +387,21 @@ internal fun ModeStage(
                             val latched = if (connected) vs.startStop.latched else null
                             StartStopButtons(
                                 latched = latched, accent = accent, pending = pendingSs,
-                                enabledFor = { !busy && ModeStageRules.startStopChipEnabled(latched, canTap, firmwareApi != null) },
+                                enabledFor = { !busy && ModeStageRules.startStopChipEnabled(latched, canTap, firmwareApi != null && startStopSupported) },
                                 onTap = { requestStartStop(it) },
                             )
                             Spacer(Modifier.height(6.dp))
                             when {
                                 !connected -> {}
+                                !startStopSupported -> InstrumentMeta(FirmwareStartStop.NEEDS_FIRMWARE, color = Mid)
                                 latched == null && pendingSs == null ->
                                     InstrumentMeta("Waiting for the car’s start-stop report (CAN 0x2D8) — buttons off until it arrives", color = Mid)
                                 else -> ModeStageRules.startStopLine(latched, pendingSs)?.let { InstrumentMeta(it, color = Mid) }
                             }
-                            Spacer(Modifier.height(2.dp))
-                            InstrumentMeta(ModeStageRules.START_STOP_KEEP_NOTE)
+                            if (startStopSupported) {
+                                Spacer(Modifier.height(2.dp))
+                                InstrumentMeta(ModeStageRules.START_STOP_KEEP_NOTE)
+                            }
                             Spacer(Modifier.height(2.dp))
                             InstrumentMeta(ModeStageRules.START_STOP_TUNE_NOTE)
                             Spacer(Modifier.height(12.dp))

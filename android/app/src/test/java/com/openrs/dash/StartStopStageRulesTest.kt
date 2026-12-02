@@ -42,6 +42,10 @@ class StartStopStageRulesTest {
             ModeStageRules.startStopOutcomeMessage(true, StartStopCommand.Outcome.Refused))
     }
 
+    @Test fun `unsupported firmware names the firmware it needs`() =
+        assertEquals("Needs adapter firmware USB v1.63 / PRO v1.4 or newer",
+            ModeStageRules.startStopOutcomeMessage(true, StartStopCommand.Outcome.Unsupported))
+
     @Test fun `already in the asked state says the choice is kept`() =
         assertEquals("Start-stop is already off — kept for every drive",
             ModeStageRules.startStopOutcomeMessage(false, StartStopCommand.Outcome.Already))
