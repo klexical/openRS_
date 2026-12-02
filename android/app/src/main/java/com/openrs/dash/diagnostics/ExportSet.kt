@@ -6,8 +6,9 @@ package com.openrs.dash.diagnostics
  */
 enum class ExportSet(val title: String, val detail: String) {
     DRIVE("A drive", "The route, speeds, temperatures and laps of this drive. For you, or for a lap-timer app."),
-    CAR_CHECK("Car check", "Fault codes, what each module answered and the app's own log. For when something looks wrong."),
-    EVERYTHING("Everything", "This drive plus the car check. The full set, for reporting a problem.");
+    CAR_CHECK("Car check", "This session's fault codes, what each module answered, the raw log and the app's own log. " +
+        "For when something looks wrong."),
+    EVERYTHING("Everything", "This drive plus this session's car check. The full set, for reporting a problem.");
 
     /** The export's files for this set; [lapTimerFormats] adds the two lap-timer files to a set that holds the drive. */
     fun components(lapTimerFormats: Boolean): Set<ExportComponent> {
