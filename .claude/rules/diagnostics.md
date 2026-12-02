@@ -94,8 +94,9 @@ paths:
   writes skipped; prober reads included) and every module reply from `logObdFrame`, the one place each reply passes once.
   A new reply path that skips `logObdFrame`, or a request write that skips `logTxLine`, falls out of the count. It is a
   count, never attribution: the ledgers still decide which DID an NRC is charged to. A positive answers the newest waiting
-  request of its DID that began within `ANSWER_MS` (300 ms) before it, else it is held until a request takes it (TIP is asked
-  twice per round, so a lost TIP request is still waiting when the next is answered, #736); a reply that answers none, and every rejection and `7F 22 78`, is held up to `EARLY_KEEP_MS` because
+  request of its DID that began within `ANSWER_MS` (300 ms) before it, else it is held, and when it settles it answers the newest
+  waiting request of its DID that began within `NO_REPLY_MS` before it, with no other event needed (TIP is asked twice per
+  round, so a lost TIP request is still waiting when the next is answered, #736); a reply that answers none, and every rejection and `7F 22 78`, is held up to `EARLY_KEEP_MS` because
   over Bluetooth a reply is often logged before its request's line (#209 T1), and the same exchange must count alike in
   both orders; a held rejection or `78` belongs to the newest request that began before it. No reply = nothing within
   `NO_REPLY_MS` (1 s, the issue's measure); a `78` makes its request wait for the final reply (pending only, never no

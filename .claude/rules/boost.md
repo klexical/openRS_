@@ -35,6 +35,8 @@ paths:
     NO pressure column (their only one is "Boost"); Sapphire mirrors the rule and converts plotted values / axes /
     tooltips / peaks to the unit (`web/src/lib/boost.ts`).
   - Which pressure byte 5 measures and TIP ≈ MAP at WOT are unverified on the car.
+  - MAP 0xF40B follows only the cycle's first TIP; TIP's second request (#736) has none beside it, so a recorded point's
+    TIP can be up to 0.75 s newer than its MAP. A TIP / MAP comparison (#271) uses steady readings, not one point.
 - **Live gauge name vs recorded source labels (#207)** — the live gauge (DRIVE hero, HUD, TRIP live readouts,
   Custom Dashboard `boostKpa`, incl. saved layouts that say "TIP") is labelled plain **BOOST** — no qualifier, subtitle or
   help text (owner's direction; a "THROTTLE INLET" line was rejected) — via `liveGaugeLabel()` /

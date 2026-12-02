@@ -616,7 +616,7 @@ class SlcanConnection(
                                 // wait cost every reply's Bluetooth latency and halved the fast group's rate (#333). Replies
                                 // slower than the gap then overlap, and the ledger charges their NRCs to nobody.
                                 } else if (req != null && outcome != WriteOutcome.POSSIBLY_DELIVERED) {
-                                    withTimeoutOrNull(PcmRequestLedger.REPLY_WINDOW_MS) { req.reply.await() }
+                                    withTimeoutOrNull(PcmRequestLedger.REPLY_WINDOW_MS) { req.paced.await() }
                                 }
                             }
                             awaitDtcQuiet()

@@ -162,7 +162,24 @@ class ReplyCount {
     private fun settle(m: Live, h: Held) = when {
         h.pending -> settlePending(m, h)
         h.did == null -> settleRejection(m, h)
-        else -> lateOrUnmatched(m, h)
+        else -> settlePositive(m, h)
+    }
+
+    /**
+     * The newest waiting request of [h]'s DID whose window holds it (#736): begun at or before it, and no more than
+     * [NO_REPLY_MS] before it unless that request got a response pending. -1 when none.
+     */
+    private fun ownerOf(m: Live, h: Held): Int = m.waiting.indexOfLast { r ->
+        r.did == h.did && r.stampMs <= h.atMs && (h.atMs - r.stampMs <= NO_REPLY_MS || r.pending) }
+
+    /**
+     * A held positive (slower than [ANSWER_MS], or logged before its request's line) answers the newest waiting request
+     * of its DID whose window holds it, whenever it settles, even with no other event for 2 s (#514's same count on a
+     * sparsely polled module); else it is late or unmatched.
+     */
+    private fun settlePositive(m: Live, h: Held) {
+        val w = ownerOf(m, h)
+        if (w >= 0) { val r = m.waiting.removeAt(w); m.positive++; final(m, r, h.atMs) } else lateOrUnmatched(m, h)
     }
 
     /**
@@ -196,9 +213,10 @@ class ReplyCount {
             // request's reply
             val h = m.held.firstOrNull { it.did == null && it.atMs >= r.stampMs && it.atMs - r.stampMs <= NO_REPLY_MS }
             if (h != null) { m.held.remove(h); settle(m, h); continue }
-            // A positive for its DID held inside its window (slower than ANSWER_MS) is its answer (#736)
+            // A positive for its DID held inside its window (slower than ANSWER_MS) settles first: it answers the newest
+            // request of its DID that began before it, this one or a newer one (#736)
             val p = m.held.firstOrNull { !it.pending && it.did == r.did && it.atMs >= r.stampMs && it.atMs - r.stampMs <= NO_REPLY_MS }
-            if (p != null) { m.held.remove(p); m.waiting.remove(r); m.positive++; final(m, r, p.atMs); continue }
+            if (p != null) { m.held.remove(p); settlePositive(m, p); continue }
             m.waiting.remove(r)
             if (r.pending) { m.pendingOnly++; continue }
             m.noReply++

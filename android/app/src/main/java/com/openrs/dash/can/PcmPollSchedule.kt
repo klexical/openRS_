@@ -3,11 +3,11 @@ package com.openrs.dash.can
 /**
  * PCM Mode 22 poll schedule (rc.5, #184).
  *
- * Engine running: every cycle sends the whole fast group (TIP actual/desired, WGDC, KR1–4)
- * followed by ONE slow DID, rotating through the slow list. At 150 ms gaps that is
- * ~1.2 s per cycle — fast DIDs refresh at ~0.8 Hz, each slow DID every ~24 s (before reply time).
- * MAP 0xF40B (#271) joins the fast group only while a drive is recording, not paused (~1.35 s per cycle, slow DIDs every
- * ~27 s); otherwise it isn't sent. The caller passes that state for every batch ([mapPoll]).
+ * Engine running: every cycle sends the whole fast group (TIP actual/desired, WGDC, KR1–4), TIP a second time (below)
+ * and ONE slow DID, rotating through the slow list. At 150 ms gaps that is ~1.35 s per cycle — fast DIDs refresh at
+ * ~0.74 Hz, each slow DID every ~27 s (before reply time). MAP 0xF40B (#271) joins the fast group only while a drive is
+ * recording, not paused (~1.5 s per cycle, slow DIDs every ~30 s); otherwise it isn't sent. The caller passes that state
+ * for every batch ([mapPoll]).
  *
  * Engine running, TIP actual 0x033E is sent twice per batch (#736): first, and again before the middle of the batch
  * ([tipTwice]). Over Bluetooth about 29 % of TIP requests went unanswered, in runs of two or three, and with TIP once per
