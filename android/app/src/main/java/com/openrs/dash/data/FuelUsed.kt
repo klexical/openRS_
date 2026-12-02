@@ -10,6 +10,17 @@ package com.openrs.dash.data
  * limit), and neither is the distance driven then (#517).
  */
 object FuelUsed {
+    /**
+     * The Focus RS MK3 fuel tank, in litres: the one figure fuel used, the averages and the range are worked out from.
+     *
+     * Source: Ford, "Focus RS Owner's Manual Supplement" (United States and Canada), 2017 edition (part number
+     * HM5J 19A285 DA) and 2018 edition (JM5J 19A285 LAA), page 42, "Capacities and Specifications": "Fuel tank fill
+     * capacity. 13.7 gal (52 L)." Ford of Europe's preliminary Focus RS technical specifications (press, before launch)
+     * give 51 L; the owner's manual figure is used. Not checked on a car: whether 100 % of the fuel level (0x380) is this
+     * fill capacity (#756).
+     */
+    const val TANK_CAPACITY_L = 52.0
+
     /** One step of the fuel gauge, 0x380 (×0.4 %). */
     const val GAUGE_STEP_PCT = 0.4
     /** The smallest drop, in gauge steps, that gives a figure. */
