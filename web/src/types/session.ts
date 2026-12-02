@@ -31,6 +31,12 @@ export interface Session {
    * JSON's `scan` block; never an export time). Proves that two drive-less sessions are the same one (#384).
    */
   dtcScanFinishedAtMs?: number
+  /**
+   * The export's manifest says its drive is a saved one (`"drive": "saved"`, a GARAGE export with no drive recording):
+   * the fault-code scan and session log beside it are the exporting session's, which can be another connection or day,
+   * so they say nothing about this drive. Absent = the drive and the session belong together, as far as the export says.
+   */
+  savedDrive?: boolean
 }
 
 export interface SessionMeta {

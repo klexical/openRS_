@@ -323,6 +323,14 @@ describe('#384 the warnings flag (fault codes and recording gaps; knock and temp
       { dtcScan: false, events: [ev('REC_GAP', DISCONNECTED)] }, { faultCodes: 'not-checked', recordingGaps: 'found', flag: true }],
   ]
 
+  it('a saved drive exported with a later session: that session\'s fault code and gap are not this drive\'s', async () => {
+    const opts = { ...C, codes: [dtc('ACTIVE')], events: [ev('REC_GAP', DISCONNECTED)] }
+    const own = (await storeImported([session('own', opts)])).stored[0]
+    expect([own.warnings.faultCodes, own.warnings.recordingGaps, own.hasWarnings]).toEqual(['found', 'found', true])
+    const saved = (await storeImported([{ ...session('saved', opts), savedDrive: true }])).stored[0]
+    expect([saved.warnings.faultCodes, saved.warnings.recordingGaps, saved.hasWarnings]).toEqual(['not-checked', 'not-checked', false])
+  })
+
   for (const [label, opts, want] of CASES) {
     it(`at import: ${label}`, async () => {
       const { stored } = await storeImported([session('w', opts)])
