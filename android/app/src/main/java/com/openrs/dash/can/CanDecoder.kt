@@ -223,9 +223,9 @@ object CanDecoder {
      * Every freshness tag a CAN frame stamps (demo mode must stamp the same set — DemoSimulatorTest), but for the 0x2D8
      * receipt: demo simulates no start-stop state, so it has no frame to stamp and the row stays unknown there (#748).
      */
-    val canStampTags: Set<String> get() = FRESH_TAGS.values.flatMap { it.toList() }.toSet() +
+    val canStampTags: Set<String> get() = (FRESH_TAGS.values.flatMap { it.toList() }.toSet() +
         setOf(MODE_RESOLVED_DETAIL_TAG, MODE_DETAIL_PAIR_TAG, MODE_RESOLVED_PAIR_TAG, MODE_RUN_PREV_TAG) +
-        com.openrs.dash.data.LaunchControl.CAN_TAGS - com.openrs.dash.data.StartStop.TAG
+        com.openrs.dash.data.LaunchControl.CAN_TAGS) - com.openrs.dash.data.StartStop.TAG
 
     /**
      * Drive-mode provenance (#252) — times only, in fieldLastUpdateMs (no VehicleState field: the 255-slot ceiling), all

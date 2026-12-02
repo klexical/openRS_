@@ -8,9 +8,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Start-stop on / off with confirmation from the car (#642, owner decisions). The car's state is CAN 0x2D8 byte 0 bit 7
  * ([com.openrs.dash.data.StartStop.latched]: set = switched off, the button lit). The app sends nothing while that state
- * is unknown (no 0x2D8 on this connection, or its frames stopped: [StartStop.reported], #748); when the car already reads the asked state it sends the request without waiting, so the adapter saves the
- * choice it keeps for every drive (owner: the choice persists) and presses nothing. The firmware also reads 0x2D8
- * itself and presses the 0x260 button at most once. The adapter's OK is acceptance only: success is the car reading the asked state on the same connection within
+ * is unknown (no 0x2D8 on this connection, or its frames stopped: [StartStop.reported], #748); when the car already
+ * reads the asked state it sends the request without waiting, so the adapter saves the choice it keeps for every drive
+ * (owner: the choice persists) and presses nothing. The firmware also reads 0x2D8 itself and presses the 0x260 button at
+ * most once. The adapter's OK is acceptance only: success is the car reading the asked state on the same connection within
  * [WINDOW_MS], held for [HOLD_MS] (a press the car counts twice flips the bit and flips it back; the firmware needs two
  * 0x2D8 frames in a row too). Since a request goes out only while the car reads the other state, reading the asked state
  * later can only follow a change after the request. One request at a time in the app.
