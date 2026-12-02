@@ -13,7 +13,8 @@
 #      (when GitHub creates a draft's tag is not documented);
 #   4. the one upload; then the release must hold exactly one asset, named like <file>, whose downloaded bytes match <sha256>;
 #   5. publish it as a pre-release, Latest off, with the notes of step 2 (without the run line); then its tag must point at
-#      <sha> and it must not be the release marked Latest.
+#      <sha> and it must not be the release marked Latest. The publish creates the tag, and its ref can read as absent
+#      right after it: while it does, it is read again, TAG_READ_TRIES reads TAG_READ_SLEEP seconds apart at most (#738).
 # Any failure exits non-zero. It deletes nothing: the workflow's clean-up job (nightly-cleanup.sh) deletes this run
 # attempt's draft when this step fails, is cancelled or times out. A failure after step 5 leaves a published release in place.
 set -euo pipefail
@@ -49,8 +50,25 @@ tag_ref() {
   echo "::error::the tag ref $1 could not be read: $(cat "$err")" >&2; rm -f "$err"; exit 1
 }
 
+# tag_ref_after_publish <tag>: tag_ref, read again while GitHub answers 404, TAG_READ_TRIES reads TAG_READ_SLEEP seconds
+# apart at most (#738: one nightly ended red over a release that checked out, its new tag read as absent once, right
+# after the publish). A ref at any commit is printed at once, a ref still absent at the last read prints nothing, and any
+# other failure ends the run as in tag_ref. How long GitHub can take is not documented: 6 reads over 25 s is a chosen bound
+TAG_READ_TRIES=6; TAG_READ_SLEEP="${TAG_READ_SLEEP:-5}"
+tag_ref_after_publish() {
+  local at n=1
+  while :; do
+    at=$(tag_ref "$1") || exit 1
+    if [ -n "$at" ]; then echo "$at"; return; fi
+    [ "$n" -lt "$TAG_READ_TRIES" ] || return 0
+    echo "The tag ref $1 reads as absent right after the publish (read $n of $TAG_READ_TRIES); reading it again in ${TAG_READ_SLEEP}s." >&2
+    n=$((n + 1)); sleep "$TAG_READ_SLEEP"
+  done
+}
+
 # check_published <what>: the release for <tag> must be a published pre-release holding exactly the one asset <file>,
-# whose downloaded bytes match <sha256>, its tag at <sha>, and not the release marked Latest (steps 1 and 5)
+# whose downloaded bytes match <sha256>, its tag at <sha>, and not the release marked Latest (steps 1 and 5). Only the
+# release this run has just published ("published") has its tag read with tag_ref_after_publish
 check_published() {
   local view pubcheck
   view=$(gh release view "$TAG" --repo "$R" --json isDraft,isPrerelease,assets) || fail "the $1 $TAG could not be read"
@@ -60,7 +78,7 @@ check_published() {
   pubcheck=$(mktemp -d)
   gh release download "$TAG" --repo "$R" --pattern "$ASSET" --dir "$pubcheck" || fail "the $1 $ASSET could not be downloaded"
   [ "$(sha256 "$pubcheck/$ASSET")" = "$SHA256" ] || fail "the $1 $ASSET does not match the digest $SHA256"
-  AT=$(tag_ref "$TAG")
+  if [ "$1" = published ]; then AT=$(tag_ref_after_publish "$TAG"); else AT=$(tag_ref "$TAG"); fi
   [ "$AT" = "$SHA" ] || fail "the $1 tag $TAG points at '${AT:-nothing}', not $SHA"
   LATEST_ERR=$(mktemp); LATEST=$(gh api "repos/$R/releases/latest" --jq .tag_name 2>"$LATEST_ERR") \
     || grep -q 'HTTP 404' "$LATEST_ERR" || fail "the release marked Latest could not be read: $(cat "$LATEST_ERR")"
