@@ -147,7 +147,7 @@ data class VehicleState(
     val launchControlEngaged: Boolean = false, // 0x225 byte5 bit3 (MS-CAN per DigiCluster): diagnostics only (#289)
     val suspensionButtonPressed: Boolean = false, // 0x070 byte7 bit7: RS suspension button
     val driveModeButtonPressed: Boolean = false, // 0x305 byte4 bit2: drive mode toggle (held)
-    val autoStartStopButtonPressed: Boolean = false, // 0x260 byte0 bit0: ASS button (held)
+    val startStop: StartStop = StartStop(), // 0x260 button (held) + 0x2D8 latch, one nested value (#199 slot ceiling)
     // unknown: neither 0x260 byte 5 candidate (0x10, 0x08) is it on the one car checked; bit not identified (#304)
     val escOffButtonPressed: Boolean? = null,
     val engineState360: Int = -1,          // 0x360 byte 7, raw: 0x02 = engine off, top bit set = running (#328); -1 = not received
@@ -378,6 +378,19 @@ data class VehicleState(
 
     fun withPeaksReset(): VehicleState = copy(session = SessionMarks())
 }
+
+/**
+ * The auto start-stop button (#642). [buttonPressed]: 0x260 byte0 bit0, set while the button is held. [latched]: 0x2D8
+ * byte0 bit7 (mask 0x80), which flipped once after every press in the owner's stationary check (10 of 10 presses, no
+ * other flips); `null` until this connection's first 0x2D8 frame. Set = start-stop switched off: the button lit in the
+ * owner's car check, and Ford's general Focus manual says a lit switch means off (not the RS supplement). Not checked on a
+ * car where start-stop runs.
+ */
+@Immutable
+data class StartStop(
+    val buttonPressed: Boolean = false,
+    val latched: Boolean? = null,
+)
 
 /**
  * Cluster warning lamps (#199). `null` = unknown. The six IPC lamps (Mode 22 via the IPC ECU, DIDs not yet known) have no

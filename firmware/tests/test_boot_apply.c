@@ -50,15 +50,20 @@ static sched_t sched[16]; static int n_sched, next_sched;
 static void schedule(uint32_t at, uint32_t id, const uint8_t d[8]) {
     sched[n_sched].at = at; sched[n_sched].id = id; memcpy(sched[n_sched].d, d, 8); n_sched++;
 }
+static bool live_305;   // the car's own 0x305 "not pressed" frame about every 87 ms: a press starts on one (#694)
+static const uint8_t LIVE_305[8] = {0, 0, 0, 0, 0x08, 0, 0, 0};
 void host_task_delay(TickType_t ticks) {
-    now_ms += ticks;
+    for (TickType_t i = 0; i < ticks; i++)
+        if (++now_ms % 87 == 0 && live_305) frs_parse_can_frame(FRS_CAN_ID_DRIVE_MODE_BTN, LIVE_305, 8);
     while (next_sched < n_sched && sched[next_sched].at <= now_ms) {
         frs_parse_can_frame(sched[next_sched].id, sched[next_sched].d, 8); next_sched++;
     }
 }
 static TaskFunction_t q_fn[8]; static void *q_arg[8]; static int q_head, q_tail;
 BaseType_t host_task_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, int prio, TaskHandle_t *h) {
-    (void)name; (void)stack; (void)prio; (void)h; q_fn[q_tail] = fn; q_arg[q_tail] = arg; q_tail++; return pdPASS;
+    (void)stack; (void)prio; (void)h;
+    if (strcmp(name, "frs_ssdrv") == 0) return pdPASS;   // the start-stop drive watch loops forever (test_start_stop.c)
+    q_fn[q_tail] = fn; q_arg[q_tail] = arg; q_tail++; return pdPASS;
 }
 static void run_tasks(void) { while (q_head < q_tail) { int i = q_head++; q_fn[i](q_arg[i]); } }
 
@@ -118,6 +123,7 @@ int main(void) {
     }
     {   // 2. A requested drive mode change that the car confirms is not saved for the next start-up
         reset_run(); bus_up();
+        live_305 = true;   // stays on: the second start-up below sends nothing with the car's 0x305 arriving either
         schedule(3000, FRS_CAN_ID_AWD_MSG, SPORT);
         CHECK(frs_set_drive_mode(FRS_MODE_SPORT), "drive mode request accepted");
         run_tasks();

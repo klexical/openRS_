@@ -119,7 +119,9 @@ paths:
   large-font screenshots are for a person to look at. The runner's emulator panel is 1080x1920: `wm size` larger than
   the panel is not applied (every screenshot of #685's first runs stayed 1920 px tall, 640 dp at 360 dp wide), so the
   smoke sets sizes inside it (360 x 720 dp = 960x1920 at 427 dpi, 411 x 914 dp = 864x1920 at 336) and reads them back.
-  CI's build job does not run its test
+  How a dump places a tab's description and state (Compose's fake first child): `scripts/demo-smoke-ui.py`'s comment,
+  pinned by `scripts/test-demo-smoke.sh`. CI's build job does not run its test (that line would need the nightly.yml
+  twin, the exact-commands check)
 - **Unit-test heap is Gradle's default 512 MB (#505)** — `android/app/build.gradle.kts` sets no `maxHeapSize` for the
   unit-test JVM, and the suite ends well under it. A run that slows to tens of minutes is the heap, not a hung test: read
   a `jcmd <pid> GC.class_histogram` before raising it. A Compose test in a tall window (`h1800dp`) kept its themes and

@@ -210,8 +210,11 @@ import kotlin.math.roundToInt
                 .clickable(enabled = !exporting) {
                     exporting = true
                     scope.launch(Dispatchers.IO) {
-                        DiagnosticExporter.share(ctx)
-                        withContext(Dispatchers.Main) { exporting = false }
+                        val shared = DiagnosticExporter.share(ctx)
+                        withContext(Dispatchers.Main) {
+                            exporting = false
+                            if (!shared) snackbarHostState?.showSnackbar(DiagnosticExporter.SNAPSHOT_EXPORT_FAILED)
+                        }
                     }
                 }
                 .heightIn(min = 48.dp),
@@ -855,7 +858,7 @@ import kotlin.math.roundToInt
                     captions = mapOf(0 to "BATTERY")
                 )
                 Spacer(Modifier.height(Tokens.CardGap))
-                // ── Live button inputs (0x070, 0x260, 0x305) ─────────────────
+                // ── Live button inputs (0x070, 0x260, 0x305, 0x2D8) ─────────────────
                 fun held(b: Boolean?) = when (b) {
                     true -> "HELD"
                     false -> "— —"
@@ -865,8 +868,13 @@ import kotlin.math.roundToInt
                     rows = listOf(listOf(
                         Readout("MODE", held(vs.driveModeButtonPressed), color = if (vs.driveModeButtonPressed) accent else Color.Unspecified),
                         Readout("SUSP", held(vs.suspensionButtonPressed), color = if (vs.suspensionButtonPressed) accent else Color.Unspecified),
-                        Readout("ASS", held(vs.autoStartStopButtonPressed), color = if (vs.autoStartStopButtonPressed) accent else Color.Unspecified),
+                        Readout("ASS", held(vs.startStop.buttonPressed), color = if (vs.startStop.buttonPressed) accent else Color.Unspecified),
                         Readout("ESC OFF", held(vs.escOffButtonPressed), color = if (vs.escOffButtonPressed == true) Orange else Color.Unspecified),
+                    ), listOf(
+                        // 0x2D8 byte0 bit7, raw (#642): flips with each start-stop press; set = start-stop off (button
+                        // lit in one stationary car check). DIAG shows the raw bit as SET / CLEAR, never ON / OFF
+                        Readout("S/S LATCH", startStopLatchText(vs.startStop.latched)),
+                        null, null, null,
                     )),
                     captions = mapOf(0 to "BUTTONS")
                 )
@@ -1251,4 +1259,14 @@ private fun CrashHistorySection() {
     }
     Spacer(Modifier.height(4.dp))
     MonoLabel("Crash reports are auto-included in diagnostic ZIP exports.", 9.sp, Dim)
+}
+
+/**
+ * The DIAG text for the 0x2D8 start-stop latch (#642): SET / CLEAR as read, UNKNOWN before this connection's first
+ * 0x2D8 frame. Never on / off: DIAG shows the raw bit (set = start-stop off, CLAUDE.md's 0x2D8 line).
+ */
+internal fun startStopLatchText(latched: Boolean?): String = when (latched) {
+    true -> "SET"
+    false -> "CLEAR"
+    null -> "UNKNOWN"
 }

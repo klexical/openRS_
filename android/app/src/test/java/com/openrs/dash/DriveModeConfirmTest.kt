@@ -2,7 +2,9 @@ package com.openrs.dash
 
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.DriveCommandResult
+import com.openrs.dash.can.FirmwareCommandException
 import com.openrs.dash.can.FirmwareCommandSender
+import com.openrs.dash.can.FirmwareFailure
 import com.openrs.dash.can.executeDriveModeChange
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.VehicleState
@@ -56,6 +58,66 @@ class DriveModeConfirmTest {
     private fun events() = DiagnosticLogger.sessionEvents.filter { it.type == "DM_CMD" }.map { it.message }
 
     @Before fun session() { DiagnosticLogger.sessionStart("test", 0, prefs = null) }
+
+    /** The adapter's answer never arrives: the sender gives up after 5 s, as [com.openrs.dash.can.BleFirmwareApi] does. */
+    private class SilentSender : FirmwareCommandSender {
+        var calls = 0
+        override suspend fun setDriveMode(mode: Int): Result<Unit> {
+            calls++; kotlinx.coroutines.delay(5_000)
+            return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
+        }
+        override suspend fun setEscMode(mode: Int): Result<Unit> = Result.success(Unit)
+    }
+
+    private suspend fun TestScope.runSilent(car: Car, sender: SilentSender, target: DriveMode, current: DriveMode) =
+        executeDriveModeChange(sender, target, current, state = { car.vs }, connectionId = { car.link },
+            clock = { testScheduler.currentTime }, firmwareLabel = { "openRS_ test" })
+
+    @Test fun `no answer from the adapter but the car reports the target - confirmed, not failed (#694)`() = runTest {
+        // Captured over Bluetooth: the answer was lost, the adapter pressed anyway and the car changed mode.
+        val car = Car(VehicleState(isConnected = true, driveMode = DriveMode.NORMAL))
+        report(car, DriveMode.SPORT, 4_100)   // while the sender is still waiting for its answer
+        val sender = SilentSender()
+        val r = runSilent(car, sender, DriveMode.SPORT, DriveMode.NORMAL)
+        assertEquals(DriveCommandResult.Success, r)
+        assertEquals("nothing is sent again", 1, sender.calls)
+        assertTrue(events().toString(), events().any { it.startsWith("NO ANSWER from the adapter") })
+        assertTrue(events().toString(), events().any { it.startsWith("CONFIRMED by CAN") })
+        assertTrue(events().toString(), events().none { it.startsWith("FAILED") || it.startsWith("ACCEPTED") })
+    }
+
+    @Test fun `no answer from the adapter and no report of the target - the same failure as before (#694)`() = runTest {
+        val car = Car(VehicleState(isConnected = true, driveMode = DriveMode.NORMAL))
+        val sender = SilentSender()
+        val r = runSilent(car, sender, DriveMode.SPORT, DriveMode.NORMAL)
+        assertEquals(DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(FirmwareFailure.NO_REPLY)), r)
+        assertEquals(1, sender.calls)
+        assertTrue(events().toString(), events().any { it.startsWith("NOT CONFIRMED — adapter gave no answer") })
+    }
+
+    @Test fun `no answer from the adapter and the car lands elsewhere - the driver is asked (#694)`() = runTest {
+        val car = Car(VehicleState(isConnected = true, driveMode = DriveMode.SPORT))
+        report(car, DriveMode.NORMAL, 4_900)
+        val r = runSilent(car, SilentSender(), DriveMode.DRIFT, DriveMode.SPORT)
+        assertTrue(r.toString(), r is DriveCommandResult.LandedElsewhere)
+    }
+
+    @Test fun `a write that was not sent, or whose delivery is unknown, still fails at once (#694)`() = runTest {
+        // Only "no answer" is watched: an unknown delivery closes the Bluetooth link, and no other link can confirm.
+        for (text in listOf(FirmwareFailure.NOT_SENT, FirmwareFailure.MAYBE_NOT_DELIVERED + " (GATT 133)")) {
+            val car = Car(VehicleState(isConnected = true, driveMode = DriveMode.NORMAL))
+            report(car, DriveMode.SPORT, testScheduler.currentTime + 4_100)   // a hand-picked mode must not read as this request's success
+            val sender = object : FirmwareCommandSender {
+                override suspend fun setDriveMode(mode: Int): Result<Unit> = Result.failure(FirmwareCommandException(text))
+                override suspend fun setEscMode(mode: Int): Result<Unit> = Result.success(Unit)
+            }
+            val at = testScheduler.currentTime
+            val r = executeDriveModeChange(sender, DriveMode.SPORT, DriveMode.NORMAL, state = { car.vs }, connectionId = { car.link },
+                clock = { testScheduler.currentTime }, firmwareLabel = { "openRS_ test" })
+            assertEquals(DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(text)), r)
+            assertEquals("ended at once", at, testScheduler.currentTime)
+        }
+    }
 
     @Test fun `a cached matching mode with no frame after the request is not a confirmation`() = runTest {
         // SPORT is held from before the request (stamped at t = 0, request later) and never reported again

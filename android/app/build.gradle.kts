@@ -265,5 +265,35 @@ class RobolectricOffline(
 }
 tasks.withType<Test>().configureEach {
     dependsOn(robolectricJars)
+    repairNotice(this)
     jvmArgumentProviders.add(RobolectricOffline(robolectricJars.flatMap { layout.buildDirectory.dir("robolectric-jars") }))
+}
+
+/**
+ * #618: when the test plugin `ComposeMainDispatcherRepair` finds Compose's main dispatcher stalled at a test's start, it
+ * writes one line to that test's stderr. Gradle does not print test output, and CI keeps the reports only for a failed
+ * run, so on a green run nobody saw a repair or which test left the work behind. This copies the line to the build log
+ * with the test it ran in and the test that finished before it (the unit tests run in one JVM per task: Gradle's
+ * default of one fork).
+ */
+fun repairNotice(task: Test) {
+    var previous = "none (first test of the JVM)"
+    task.addTestListener(object : TestListener {
+        override fun beforeSuite(suite: TestDescriptor) {}
+        override fun afterSuite(suite: TestDescriptor, result: TestResult) {}
+        override fun beforeTest(test: TestDescriptor) {}
+        override fun afterTest(test: TestDescriptor, result: TestResult) {
+            previous = "${test.className} > ${test.name}"
+        }
+    })
+    task.addTestOutputListener { test, event ->
+        if (event.destination == TestOutputEvent.Destination.StdErr &&
+            event.message.startsWith("ComposeMainDispatcherRepair:")
+        ) {
+            task.logger.lifecycle(
+                "#618 Compose main dispatcher repaired at the start of ${test.className} > ${test.name}; " +
+                    "the test before it in this JVM: $previous",
+            )
+        }
+    }
 }
