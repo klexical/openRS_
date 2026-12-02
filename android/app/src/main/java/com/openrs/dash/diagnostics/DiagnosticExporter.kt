@@ -132,8 +132,9 @@ object DiagnosticExporter {
                     entries += name to inferType(name)
                 }
 
-                // Event log (#252): this session's and the kept earlier ones. Positions stay only beside the drive they belong to
-                entries += addEventLog(dir, zip, ts, keepPosition = driveSnapshot != null)
+                // Event log (#252): this session's and the kept earlier ones. A position stays only on a line written
+                // during the drive whose route this ZIP holds
+                entries += addEventLog(dir, zip, ts, keepPositionMs = driveSnapshot?.first?.let(::driveSpanMs))
 
                 // Active drive (when a drive is being recorded at export time).
                 // Sapphire's import expects drive_*.csv / drive_*.gpx filenames.
@@ -287,8 +288,9 @@ object DiagnosticExporter {
 
                     addCrashFiles(ctx, zip)
                     addProbeFiles(zip)
-                    // Event log (#252): positions only in a ZIP that holds this drive's route too
-                    entries += addEventLog(dir, zip, ts, keepPosition = ExportComponent.DRIVE_GPX in components || ExportComponent.DRIVE_CSV in components)
+                    // Event log (#252): positions only in a ZIP that holds this drive's route too, and only this drive's
+                    val route = ExportComponent.DRIVE_GPX in components || ExportComponent.DRIVE_CSV in components
+                    entries += addEventLog(dir, zip, ts, keepPositionMs = if (route) driveSpanMs(drive) else null)
                 }
 
                 // SLCAN log (separate toggle from diagnostics — can be large)
@@ -564,20 +566,28 @@ object DiagnosticExporter {
      * The event log's kept sessions (#252), oldest first, as `events_<ts>_s<n>.jsonl`, and `events_index_<ts>.json`, which
      * says for each its start, length and the gap since the one before. Each file is streamed ([EventLog.copy]). Nothing is
      * added in demo mode: the kept sessions are a real car's, and a demo export holds simulated data only. Returns the
-     * manifest's entries.
+     * manifest's entries. [keepPositionMs]: the clock span of the drive whose route the ZIP holds; a line outside it,
+     * in any session, loses its position (null = every line does).
      */
-    private fun addEventLog(diagnosticsDir: File, zip: ZipOutputStream, ts: String, keepPosition: Boolean): List<Pair<String, String>> {
+    private fun addEventLog(diagnosticsDir: File, zip: ZipOutputStream, ts: String, keepPositionMs: LongRange?): List<Pair<String, String>> {
         if (com.openrs.dash.demo.DemoMode.isActive) return emptyList()
-        val sessions = EventLog.sessionsForExport(diagnosticsDir)
-        if (sessions.isEmpty()) return emptyList()
+        val listed = EventLog.sessionsForExport(diagnosticsDir)
+        if (listed.isEmpty()) return emptyList()
         val nameOf = { s: EventLog.SessionFile -> "events_${ts}_s${s.number}.jsonl" }
-        val added = ArrayList<Pair<String, String>>(sessions.size + 1)
-        for (s in sessions) {
-            zip.putNextEntry(ZipEntry(nameOf(s)))
-            EventLog.copy(s, zip, keepPosition)
-            zip.closeEntry()
+        val added = ArrayList<Pair<String, String>>(listed.size + 1)
+        val sessions = ArrayList<EventLog.SessionFile>(listed.size)
+        for (s in listed) {
+            // Opened before its entry: a file pruned since the listing (a session started meanwhile) is left out
+            val input = EventLog.open(s) ?: continue
+            input.use {
+                zip.putNextEntry(ZipEntry(nameOf(s)))
+                EventLog.copy(s, it, zip, keepPositionMs)
+                zip.closeEntry()
+            }
+            sessions += s
             added += nameOf(s) to inferType(nameOf(s))
         }
+        if (sessions.isEmpty()) return emptyList()
         val index = "events_index_$ts.json"
         zip.putNextEntry(ZipEntry(index))
         zip.write(EventLog.indexJson(sessions, nameOf).toByteArray(Charsets.UTF_8))
@@ -585,6 +595,10 @@ object DiagnosticExporter {
         added += index to inferType(index)
         return added
     }
+
+    /** A drive's span on the clock, start to end; a drive still being recorded has no end yet. */
+    internal fun driveSpanMs(drive: DriveEntity): LongRange =
+        drive.startTime..(drive.endTime.takeIf { it > 0L } ?: Long.MAX_VALUE)
 
     /** Build manifest.json listing all files in the ZIP with typed metadata. */
     private fun buildManifest(files: List<Pair<String, String>>): String {

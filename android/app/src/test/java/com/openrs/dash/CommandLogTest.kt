@@ -46,6 +46,9 @@ class CommandLogTest {
         override suspend fun setDriveMode(mode: Int) = reply()
         override suspend fun setEscMode(mode: Int) = reply()
         override suspend fun setStartStop(on: Boolean) = reply()
+        /** The wait for an earlier command's late answer, on the session clock. */
+        var lateAnswerWaitMs = 0L
+        override suspend fun readyToSend() { h.nowMs += lateAnswerWaitMs }
     }
 
     private val h = EventLogHarness()
@@ -174,6 +177,18 @@ class CommandLogTest {
         try { sender.setDriveMode(0); fail("the cancellation was swallowed") } catch (_: CancellationException) { }
         val reply = h.events().last()
         assertEquals("cmd.reply", reply.getString("k")); assertEquals(LoggedCommandSender.CANCELLED, reply.getString("err"))
+    }
+
+    /**
+     * Bluetooth holds a command back while an earlier one's late answer may still arrive (up to 10 s). `cmd.sent` is the
+     * write's time, not the hand-over's: the 20 s request window and the reply's `ms` are counted from it.
+     */
+    @Test fun `the wait for an earlier command's late answer comes before the sent line, for a caller that did not take it`() = runBlocking {
+        adapter.lateAnswerWaitMs = 4_000
+        sender.setEscMode(1)
+        val (sent, reply) = h.events()
+        assertEquals("cmd.sent", sent.getString("k")); assertEquals(4.0, sent.getDouble("t"), 0.0)
+        assertEquals(120, reply.getInt("ms"))
     }
 
     @Test fun `a verdict names its command only when one went out for that tap`() = runBlocking {

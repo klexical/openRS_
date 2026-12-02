@@ -109,6 +109,45 @@ class EventLogExportTest {
         assertTrue(written("openrs_diag_").events().values.all { it.contains("\"pos\"") })
     }
 
+    /**
+     * The kept sessions can be other drives' (20 sessions, 30 days). A position is a point of the route of the drive
+     * that was being recorded when its line was written, so it stays only on lines inside the exported drive's span:
+     * here the drive begins after session 1's line and ends before session 2's last one.
+     */
+    @Test fun `an export with one drive's route keeps no position from outside that drive`() {
+        twoSessions()                                                  // lines at +2 s (session 1) and +11.5 s (session 2)
+        h.nowMs += 60_000
+        EventLog.emit("change") { put("what", "driveMode").put("to", "Normal") }   // +71.5 s, after the drive's end
+        val later = DriveEntity(id = 8, startTime = 1_000_010_000L, endTime = 1_000_060_000L, distanceKm = 1.0)
+        val pos = ""","pos":[12.500000,-45.250000]}"""
+        fun positions(zip: Map<String, String>) = zip.events().values.map { text -> text.lines().drop(1).filter { it.isNotEmpty() }.map { it.endsWith(pos) } }
+
+        DiagnosticExporter.shareDrive(ctx, later, points, components = ExportSet.EVERYTHING.components(lapTimerFormats = false))
+        assertEquals(listOf(listOf(false), listOf(true, false)), positions(written("openrs_export_")))
+
+        DiagnosticExporter.export(ctx, driveSnapshot = later to points)
+        assertEquals(listOf(listOf(false), listOf(true, false)), positions(written("openrs_diag_")))
+
+        val recording = later.copy(endTime = 0)                        // still being recorded: no end yet
+        DiagnosticExporter.export(ctx, driveSnapshot = recording to points)
+        assertEquals(listOf(listOf(false), listOf(true, true)), positions(written("openrs_diag_")))
+    }
+
+    /**
+     * A session that starts while an export runs prunes the oldest files. One that has gone since the listing is left
+     * out, with the index, and the export still succeeds (a folder in the file's place stands for "can't be opened").
+     */
+    @Test fun `a session file that can't be opened is left out and the export still succeeds`() {
+        twoSessions()
+        EventLog.flush()
+        h.file(1).delete(); h.file(1).mkdir()
+        DiagnosticExporter.export(ctx)
+        val zip = written("openrs_diag_")
+        assertEquals(listOf("_s2.jsonl"), zip.events().keys.map { it.takeLast(9) })
+        assertEquals(1, JSONObject(zip.entries.single { it.key.startsWith("events_index_") }.value).getJSONArray("sessions").length())
+        h.file(1).delete()
+    }
+
     @Test fun `a drive-only export holds no event log`() {
         twoSessions()
         DiagnosticExporter.shareDrive(ctx, drive, points, components = ExportSet.DRIVE.components(lapTimerFormats = false))

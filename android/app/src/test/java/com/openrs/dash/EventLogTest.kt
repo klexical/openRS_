@@ -22,8 +22,9 @@ class EventLogTest {
     @Before fun start() = h.start()
     @After fun end() = h.close()
 
-    private fun copied(s: EventLog.SessionFile, keepPosition: Boolean) =
-        ByteArrayOutputStream().also { EventLog.copy(s, it, keepPosition) }.toString(Charsets.UTF_8.name())
+    private fun copied(s: EventLog.SessionFile, keepPosition: Boolean) = copied(s, if (keepPosition) Long.MIN_VALUE..Long.MAX_VALUE else null)
+    private fun copied(s: EventLog.SessionFile, keepPositionMs: LongRange?) =
+        ByteArrayOutputStream().also { EventLog.copy(s, it, keepPositionMs) }.toString(Charsets.UTF_8.name())
 
     @Test fun `a session writes its header, then one line per event in order, on the session clock`() {
         h.nowMs += 1_250
@@ -117,6 +118,55 @@ class EventLogTest {
         assertEquals("the next line's seq shows the gap", (EventLog.QUEUE_LINES + 51).toLong(), JSONObject(h.lines(2).last()).getLong("seq"))
     }
 
+    /**
+     * A session starts on the connection's own path. With the writer stalled and the queue full it gives up after a
+     * moment: the connection is not held up, that session has no event log, and LOG LIMITS says so.
+     */
+    @Test fun `a session start behind a full queue gives up at once and is reported, never a two-second wait`() {
+        val stalled = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        h.lines()
+        EventLog.beforeWrite = { stalled.countDown(); release.await() }
+        try {
+            EventLog.emit("ui") { put("n", 0L) }                       // the writer takes this one and stalls
+            assertTrue(stalled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            repeat(EventLog.QUEUE_LINES) { i -> EventLog.emit("ui") { put("n", (i + 1).toLong()) } }   // the queue is full
+            val t0 = System.nanoTime()
+            h.start()
+            val tookMs = (System.nanoTime() - t0) / 1_000_000
+            assertTrue("the session's start waited for the writer: $tookMs ms", tookMs < 1_000)
+            assertFalse(EventLog.isOpen)
+            assertTrue(EventLog.counts.writeFailed)
+        } finally {
+            EventLog.beforeWrite = {}
+            release.countDown()
+        }
+    }
+
+    /**
+     * The last session's lines can still be in the queue when the next session starts. A write of one of them that fails
+     * then is the last session's failure: the new session stays open and is not marked failed.
+     */
+    @Test fun `a failed write of the last session's line leaves the session that started since open`() {
+        val stalled = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        h.lines()
+        val fail = java.util.concurrent.atomic.AtomicBoolean(true)
+        EventLog.beforeWrite = { if (fail.getAndSet(false)) { stalled.countDown(); release.await(); throw java.io.IOException("made up") } }
+        try {
+            EventLog.emit("ui") { put("n", 1L) }                       // session 1's line: its write will fail
+            assertTrue(stalled.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            h.start()                                                  // session 2 starts while that write is pending
+        } finally {
+            release.countDown()
+        }
+        EventLog.emit("ui") { put("n", 2L) }
+        assertEquals(listOf(2L), h.events(2).map { it.getLong("n") })
+        assertTrue(EventLog.isOpen)
+        assertFalse(EventLog.counts.writeFailed)
+        EventLog.beforeWrite = {}
+    }
+
     @Test fun `past the session's size limit only changes and commands are written, into the reserved end, and every drop is counted`() {
         val filler = "x".repeat(4_000)
         fun fill(kind: String, bytes: Long) {
@@ -205,6 +255,43 @@ class EventLogTest {
         assertTrue(s.current)
         assertEquals(EventLogHarness.HEADER_LINE + "\n" + """{"t":0.000,"seq":1,"k":"change","what":"esc","to":"Off"}""" + "\n", copied(s, keepPosition = false))
         assertTrue(copied(s, keepPosition = true).contains(""","pos":[1.500000,2.500000]}"""))
+    }
+
+    @Test fun `a position stays only on a line written inside the drive's span on the clock`() {
+        EventLog.position = { 1.5 to 2.5 }
+        for (at in listOf(1_000L, 5_000L, 9_000L)) { h.nowMs = EventLogHarness.START + at; EventLog.emit("ui") { put("what", "a") } }
+        val s = EventLog.sessionsForExport(h.dir).single()
+        val pos = ""","pos":[1.500000,2.500000]}"""
+        fun kept(span: LongRange) = copied(s, span).lines().drop(1).filter { it.isNotEmpty() }.map { it.endsWith(pos) }
+        assertEquals(listOf(false, true, false), kept(EventLogHarness.START + 2_000..EventLogHarness.START + 8_000))
+        assertEquals("both ends belong to the drive", listOf(true, true, false), kept(EventLogHarness.START + 1_000..EventLogHarness.START + 5_000))
+        assertEquals("another drive's span keeps none", listOf(false, false, false), kept(EventLogHarness.START + 60_000..EventLogHarness.START + 90_000))
+        assertEquals("a drive still being recorded", listOf(false, true, true), kept(EventLogHarness.START + 5_000..Long.MAX_VALUE))
+    }
+
+    @Test fun `a session whose start can't be read keeps no position`() {
+        val f = File(h.dir, "nohead.jsonl")
+        f.writeText("{\"k\":\"session\"}\n{\"t\":1.000,\"seq\":1,\"k\":\"ui\",\"pos\":[1.500000,2.500000]}\n")
+        assertEquals("{\"k\":\"session\"}\n{\"t\":1.000,\"seq\":1,\"k\":\"ui\"}\n",
+            copied(EventLog.SessionFile(1, f, f.length(), current = false), Long.MIN_VALUE..Long.MAX_VALUE))
+    }
+
+    @Test fun `a line's time reads to the millisecond, and a line without one has none`() {
+        assertEquals(12_340L, EventLog.lineMs("""{"t":12.340,"seq":4,"k":"ui"}"""))
+        assertEquals(7_200_001L, EventLog.lineMs("""{"t":7200.001,"seq":4,"k":"ui"}"""))
+        assertEquals(null, EventLog.lineMs("""{"k":"session","n":1}"""))
+        assertEquals(null, EventLog.lineMs("""{"t":x,"seq":4}"""))
+    }
+
+    @Test fun `a copy longer than its read buffer is the file, line for line`() {
+        val f = File(h.dir, "long.jsonl")
+        val text = buildString {
+            append("{\"k\":\"session\",\"startedAtMs\":1000000000}\n")
+            for (i in 1..6_000) append("{\"t\":").append(i).append(".000,\"seq\":").append(i).append(",\"k\":\"ui\",\"what\":\"").append("x".repeat(i % 37)).append("\"}\n")
+        }
+        f.writeText(text)
+        assertTrue(f.length() > 3 * 64 * 1024)
+        assertEquals(text, copied(EventLog.SessionFile(1, f, f.length(), current = false), keepPosition = false))
     }
 
     @Test fun `a copy stops at the listed length and leaves out a line cut by a dead process`() {

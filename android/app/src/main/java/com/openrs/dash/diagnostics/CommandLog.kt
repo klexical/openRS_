@@ -9,6 +9,7 @@ import com.openrs.dash.can.StartStopCommand
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.VehicleState
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReferenceArray
@@ -65,7 +66,7 @@ private fun mayRestoreModes(): Boolean =
  * The event log's lines about the car's controls and the app's commands (#252). One request reads, in order:
  *
  *     ui          the driver's tap                         what, target, tap
- *     cmd.sent    the command goes to the adapter          id, what, target, tap
+ *     cmd.sent    the command is handed to the sender      id, what, target, tap
  *     cmd.reply   the adapter's answer, or its failure     id, what, ok, ms, err
  *     change      the car reports the control changed      what, from, to, frame, data, with, then req + onTarget, or likely
  *     cmd.result  the app's verdict                        what, tap, id, outcome, ms, detail
@@ -149,7 +150,7 @@ object CommandLog {
         val nowMs = EventLog.relMs()
         val req = lastSent.get(c.ordinal)?.takeIf { nowMs - it.tMs in 0..REQUEST_WINDOW_MS }
         EventLog.emit("change") {
-            put("what", c.key).put("from", change.from).put("to", change.to).put("frame", "0x%03X".format(canId)).put("data", loggedData)
+            put("what", c.key).put("from", change.from).put("to", change.to).put("frame", "0x%03X".format(Locale.ROOT, canId)).put("data", loggedData)
             c.readWith()?.let { put("with", it) }
             when {
                 req != null -> put("req", req.id).put("onTarget", change.to == req.target)

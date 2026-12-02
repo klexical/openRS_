@@ -147,7 +147,9 @@ paths:
     its fixed `FirmwareFailure` text.
   - By the owner's decision the log does carry clock time (the header's `startedAtMs` plus a line's `t`), the recorder's
     position while a drive is being recorded, and the phone's make and model in the header: the one exception to "nothing
-    else about the phone" (#373). An export that does not hold the drive's route cuts the positions (`EventLog.copy`).
+    else about the phone" (#373). A line keeps its position only in an export that holds the route of the drive it was
+    written during (its clock time inside that drive's start to end, `EventLog.copy`); every other line, in every kept
+    session, loses it.
     None of these goes into a test, a fixture, an issue or a pull request: made-up values only.
   - Nothing is written in demo mode, and a demo export holds no event log.
   - A `change` line says what the car reported, not who caused it: `req` names the app's command inside the 20 s window,
