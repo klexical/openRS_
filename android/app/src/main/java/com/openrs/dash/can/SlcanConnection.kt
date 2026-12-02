@@ -521,6 +521,7 @@ class SlcanConnection(
                     turn.lock.withLock {
                         val prev = turn.last?.takeIf { turn.lastBy != by }
                         if (prev != null) withTimeoutOrNull(PcmRequestLedger.REPLY_WINDOW_MS) { prev.reply.await() }
+                        awaitDtcQuiet()  // a DTC operation may have begun while this poll waited its turn (#693)
                         turn.last = null
                         turn.last = rawPollWrite(q, target)
                         turn.lastBy = by
