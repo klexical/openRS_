@@ -146,6 +146,12 @@ paths:
     `DriveCommand` and `EscCommand` show and log only that text (`FirmwareFailure.textOf`: any other exception reads
     `FAILED` plus that GATT tail). The WebSocket upgrade fails with
     `Upgrade failed: HTTP <code>` only; `AdapterProbe` reads that prefix (`FirmwareErrorTextTest`, #604)
+- **The `OPENRS:` version is display text with a build stamp** — the firmware reports its release name plus
+  `+<commits>.g<commit>[.dirty]` (`firmware/patches/fw_version.py`), e.g. `USB v1.63-rc.1+42.g1a2b3c4`. The app keeps it
+  whole as the label (Garage, exports); the only thing read from it is `FirmwareStartupRestore`'s `(USB|PRO) v<n.n>`,
+  which the stamp does not change (`FirmwareProbeTest`, `FirmwareStartupRestoreTest`). Keep the reply within the 40
+  characters `SlcanConnection` keeps (`fw_version.MAX_REPORTED`), and never put 10 or more hex digits in a row in it:
+  `LogText` masks them (the `g` before the commit prevents that)
 - **The adapter sends nothing to the car at start-up (#628, #643, owner decisions)** — `frs_boot_apply_task` restores
   no drive mode or ESC, presses no start-stop button and sends no ABS UDS probe (`absReachable` is gone); the
   firmware saves neither mode (it erases the `rs_bootmode` / `rs_esc` keys older firmware left) and a drive-mode or ESC

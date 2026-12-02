@@ -291,6 +291,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # A pull request builds its head commit, not GitHub's temporary merge commit: the firmware reports the commit
+          # it was built from (build stamp, fw_version.py), and a merge commit that is never pushed names nothing.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Does the change touch firmware/ or this workflow?
         id: changed
