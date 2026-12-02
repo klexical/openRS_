@@ -63,7 +63,8 @@ class LiveTelemetry(
     /**
      * One CAN frame, already decoded by the connection's frame path. [decode] maps the current readings to: the same
      * instance (recognized, nothing changed), a new state (stamped), or null (not a frame this app decodes). It runs
-     * inside a compare-and-set loop and may run more than once, so it holds no side effects beyond its logging.
+     * inside a compare-and-set loop and may run more than once, so it holds no side effects: the caller logs the frame
+     * after this returns, from the run that was applied (#764).
      * Returns whether [decode] produced a new state, and a finished performance run, if this frame ended one.
      */
     fun onCanFrame(canId: Int, fps: Double, decode: (VehicleState) -> VehicleState?): FrameOutcome {
