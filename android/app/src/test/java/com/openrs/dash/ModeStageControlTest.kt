@@ -22,10 +22,14 @@ import androidx.compose.ui.semantics.getOrNull
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
+import com.openrs.dash.data.StartStop
+import com.openrs.dash.ui.ModeStageRules
+import com.openrs.dash.can.FirmwareStartStop
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.ModeStage
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -52,8 +56,10 @@ class ModeStageControlTest {
     private class Recorder : FirmwareCommandSender {
         val drive = mutableListOf<Int>()
         val esc = mutableListOf<Int>()
+        val startStop = mutableListOf<Boolean>()
         override suspend fun setDriveMode(mode: Int): Result<Unit> { drive += mode; return Result.success(Unit) }
         override suspend fun setEscMode(mode: Int): Result<Unit> { esc += mode; return Result.success(Unit) }
+        override suspend fun setStartStop(on: Boolean): Result<Unit> { startStop += on; return Result.success(Unit) }
     }
 
     private val activities = mutableListOf<org.robolectric.android.controller.ActivityController<ComponentActivity>>()
@@ -99,7 +105,7 @@ class ModeStageControlTest {
         assertEquals(emptyList<Int>(), r.drive); assertEquals(emptyList<Int>(), r.esc)
     }
 
-    private fun open(vs: VehicleState, sender: FirmwareCommandSender): ComponentActivity {
+    private fun open(vs: VehicleState, sender: FirmwareCommandSender, startStopFirmware: Boolean = true): ComponentActivity {
         live = vs
         OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
         ShadowChoreographer.setPaused(true)
@@ -109,7 +115,7 @@ class ModeStageControlTest {
             val snack = remember { SnackbarHostState() }
             Box(Modifier.fillMaxSize()) {
                 ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack,
-                    onClose = { closes++ })
+                    startStopSupported = startStopFirmware, onClose = { closes++ })
             }
         }
         idleFrames(400)
@@ -217,5 +223,64 @@ class ModeStageControlTest {
         root.dispatchTouchEvent(MotionEvent.obtain(t, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, b.center.x, b.center.y, 0))
         idleFrames(200)
         assertEquals("the hold must not outlive the connection", emptyList<Int>(), r.esc)
+    }
+
+    // ── Start-stop (#642): one tap each way, only to change what 0x2D8 reports ─────────────────────────────────────
+    private fun tap(a: ComponentActivity, tag: String) {
+        node(a, tag).config[SemanticsActions.OnClick].action!!.invoke()
+        idleFrames(200)
+    }
+    private fun withStartStop(latched: Boolean?) = car(DriveMode.NORMAL, EscStatus.ON).copy(startStop = StartStop(latched = latched))
+
+    @Test fun `start-stop on - one tap on OFF sends off`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = false), r)
+        tap(a, "startStopButton_OFF")
+        assertEquals(listOf(false), r.startStop)
+    }
+
+    @Test fun `start-stop off - one tap on ON sends on`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = true), r)
+        tap(a, "startStopButton_ON")
+        assertEquals(listOf(true), r.startStop)
+    }
+
+    @Test fun `start-stop off - a tap on OFF sends off to save the choice (the adapter presses nothing)`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = true), r)
+        assertFalse("the reported state saves the choice", disabled(a, "startStopButton_OFF"))
+        tap(a, "startStopButton_OFF")
+        assertEquals(listOf(false), r.startStop)
+    }
+
+    @Test fun `start-stop unknown (no 0x2D8) - both buttons off, nothing sends`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = null), r)
+        assertTrue(disabled(a, "startStopButton_ON"))
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        press(a, "startStopButton_OFF", 60)
+        assertEquals(emptyList<Boolean>(), r.startStop)
+    }
+
+    @Test fun `firmware without the start-stop command - buttons off, says which firmware it needs`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = false), r, startStopFirmware = false)
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        assertTrue(disabled(a, "startStopButton_ON"))
+        press(a, "startStopButton_OFF", 60)
+        assertEquals(emptyList<Boolean>(), r.startStop)
+        assertTrue("the firmware line is shown", hasText(root(a), FirmwareStartStop.NEEDS_FIRMWARE))
+        assertFalse("no claim that a choice is kept", hasText(root(a), ModeStageRules.START_STOP_KEEP_NOTE))
+    }
+
+    private fun hasText(n: SemanticsNode, text: String): Boolean =
+        n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true || n.children.any { hasText(it, text) }
+
+    @Test fun `not connected - start-stop buttons off whatever the last report`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = false).copy(isConnected = false), r)
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        assertTrue(disabled(a, "startStopButton_ON"))
     }
 }

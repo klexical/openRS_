@@ -92,6 +92,14 @@ interface FirmwareCommandSender {
      * a wait inside the sender never uses up its confirmation window (#720). Never throws, except cancellation.
      */
     suspend fun readyToSend() {}
+
+    /**
+     * Start-stop on or off (#642). The firmware reads 0x2D8 first and presses the button once only when the car reads the
+     * other state; OK is acceptance only — [StartStopCommand] confirms from 0x2D8. A sender without the command (older
+     * firmware has none) fails with [FirmwareFailure.ADAPTER_ERROR] and sends nothing.
+     */
+    suspend fun setStartStop(on: Boolean): Result<Unit> =
+        Result.failure(FirmwareCommandException(FirmwareFailure.ADAPTER_ERROR))
 }
 
 /**
@@ -120,6 +128,9 @@ class BleFirmwareApi(
 
     override suspend fun setEscMode(mode: Int): Result<Unit> =
         sendCommand("escMode", mode.toString())
+
+    override suspend fun setStartStop(on: Boolean): Result<Unit> =
+        sendCommand("startStop", if (on) "1" else "0")   // 19 bytes: one ATT write at MTU 23 ("off" would be 21)
 
     override suspend fun readyToSend() = oneAtATime.withLock { awaitLateAnswer() }
 
@@ -201,6 +212,9 @@ class WiFiFirmwareApi(
 
     override suspend fun setEscMode(mode: Int): Result<Unit> =
         FirmwareApi.setEscMode(ctx, host, mode)
+
+    override suspend fun setStartStop(on: Boolean): Result<Unit> =
+        FirmwareApi.setStartStop(ctx, host, on)
 }
 
 /**
@@ -219,6 +233,10 @@ object FirmwareApi {
     // Busy is reported like a drive-mode request (#125); OK is request acceptance only — callers confirm on CAN
     suspend fun setEscMode(ctx: Context, host: String, mode: Int): Result<Unit> =
         post(ctx, host, """{"token":"openrs","escMode":$mode}""", checkBusy = true)
+
+    // Busy and locked as for ESC (#642); OK is acceptance only — StartStopCommand confirms on CAN 0x2D8
+    suspend fun setStartStop(ctx: Context, host: String, on: Boolean): Result<Unit> =
+        post(ctx, host, """{"token":"openrs","startStop":$on}""", checkBusy = true)
 
     /** A failed request's fixed text by the exception's kind; its message is never read (#604). */
     private fun failureText(e: Exception): String = when (e) {
