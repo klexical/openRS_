@@ -26,7 +26,8 @@ import java.util.zip.ZipFile
  * Robolectric files: a ZIP each of the four kinds (diagnostic snapshot, drive with and without diagnostics, batch), read back
  * as a reader would. The release is set to a value no real phone reports, so a hard-coded or cached value fails; the device
  * and build identifiers (maker, model, fingerprint, build ID, incremental, security patch, hardware, serial …) are set to
- * sentinels that must not reach any member. Synthetic data only.
+ * sentinels that must not reach any member. Synthetic data only. The event log's session header names the maker and
+ * the model by the owner's decision (#252); EventLogExportTest holds that those reach its files and no other member.
  */
 @RunWith(RobolectricTestRunner::class)
 class ExportPlatformVersionTest {

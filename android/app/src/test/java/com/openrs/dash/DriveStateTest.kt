@@ -65,8 +65,8 @@ class DriveStateTest {
             startFuelPct = 50.0,
             recentPoints = listOf(point(fuelLevelPct = 40.0))
         )
-        // (50-40)/100 * 49.8 = 4.98 L
-        assertEquals(4.98, s.fuelUsedL, 0.01)
+        // (50-40)/100 * 52 = 5.2 L
+        assertEquals(5.2, s.fuelUsedL, 0.01)
     }
 
     @Test fun `fuelUsedL is zero when no fuel used`() {
@@ -89,7 +89,7 @@ class DriveStateTest {
             startFuelPct = 99.6,
             recentPoints = listOf(point(fuelLevelPct = 0.4))
         )
-        assertEquals(49.4, s.fuelUsedL, 0.01)              // 99.2 % of 49.8 L
+        assertEquals(51.584, s.fuelUsedL, 0.01)            // 99.2 % of 52 L
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -111,8 +111,8 @@ class DriveStateTest {
             recentPoints = listOf(point(fuelLevelPct = 40.0)),
             cumulativeDistanceKm = 10.0
         )
-        // fuelUsed = 4.98 L, distance = 10 km → 4.98/10*100 = 49.8 L/100km
-        assertEquals(49.8, s.avgFuelL100km, 0.01)
+        // fuelUsed = 5.2 L, distance = 10 km → 5.2/10*100 = 52 L/100km
+        assertEquals(52.0, s.avgFuelL100km, 0.01)
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -130,8 +130,8 @@ class DriveStateTest {
             recentPoints = listOf(point(fuelLevelPct = 40.0)),
             cumulativeDistanceKm = 10.0
         )
-        // L/100km = 49.8, MPG = 282.48 / 49.8 ≈ 5.67
-        assertEquals(5.67, s.avgFuelMpg, 0.01)
+        // L/100km = 52, MPG = 282.48 / 52 ≈ 5.43
+        assertEquals(5.43, s.avgFuelMpg, 0.01)
     }
 
     @Test fun `avgFuelMpg with realistic highway driving`() {
@@ -141,9 +141,9 @@ class DriveStateTest {
             recentPoints = listOf(point(fuelLevelPct = 46.8)),  // 3.2% used
             cumulativeDistanceKm = 20.0
         )
-        // fuelUsed = 3.2/100*49.8 = 1.5936 L, L/100km = 1.5936/20*100 = 7.968
-        // MPG = 282.48 / 7.968 ≈ 35.5
-        assertEquals(35.5, s.avgFuelMpg, 0.2)
+        // fuelUsed = 3.2/100*52 = 1.664 L, L/100km = 1.664/20*100 = 8.32
+        // MPG = 282.48 / 8.32 ≈ 33.95
+        assertEquals(33.95, s.avgFuelMpg, 0.05)
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -354,8 +354,10 @@ class DriveStateTest {
     // Edge cases
     // ═════════════════════════════════════════════════════════════════════════
 
-    @Test fun `tank capacity constant is 49 point 8 litres`() {
-        assertEquals(49.8, DriveState.TANK_L, 0.01)
+    @Test fun `the tank is the 52 litres of Ford's Focus RS owner's manual supplement (#756)`() {
+        // "Fuel tank fill capacity. 13.7 gal (52 L)." (page 42, Capacities and Specifications; FuelUsed.TANK_CAPACITY_L
+        // names the editions). It was 49.8 L, a figure with no source.
+        assertEquals(52.0, DriveState.TANK_L, 0.0)
     }
 
     @Test fun `fuel economy with very short drive`() {

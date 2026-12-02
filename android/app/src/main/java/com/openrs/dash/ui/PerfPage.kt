@@ -276,9 +276,9 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs) {
                 PerformanceTimer.cancel()
             }
             PerformanceTimer.State.RUNNING -> TimerRunningRow(elapsed, speedMph, p.speedUnit == UnitIds.KPH) {
-                PerformanceTimer.finishAt60()
-                // Persist the 60-only result to Room
-                val finishResult = PerformanceTimer.result.value
+                // Persist the 60-only result to Room — only when this tap finished the run: one that closed by itself
+                // a moment earlier is already saved through the frame path (#746)
+                val finishResult = if (PerformanceTimer.finishAt60()) PerformanceTimer.result.value else null
                 // Demo runs stay in memory — never persisted with real perf history.
                 if (finishResult != null && !com.openrs.dash.demo.DemoMode.isActive) {
                     val app = com.openrs.dash.OpenRSDashApp.instance

@@ -6,6 +6,7 @@ import com.openrs.dash.data.LiveTelemetry
 import com.openrs.dash.data.PerfRunEntity
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.demo.DemoMode
+import com.openrs.dash.diagnostics.CommandLog
 import com.openrs.dash.diagnostics.DiagnosticLogger
 
 /**
@@ -118,8 +119,10 @@ internal class LinkSession(
         var modeChange: String? = null
         var logAs: VehicleState? = null             // the state the frame is logged with; null = not a frame this app decodes
         var unchanged = false
+        var controlChanges: List<CommandLog.Change> = emptyList()
         val outcome = telemetry.onCanFrame(canId, fps) { current ->
             modeChange = null
+            controlChanges = emptyList()
             val decoded = CanDecoder.decode(canId, data, current)
             when {
                 decoded === current -> {
@@ -133,6 +136,7 @@ internal class LinkSession(
                     val now = System.currentTimeMillis()
                     val updated = CanDecoder.stampFresh(canId, current, decoded, now)
                     modeChange = DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, now)
+                    controlChanges = CommandLog.changes(current, updated)
                     logAs = updated; unchanged = false
                     updated
                 }
@@ -141,15 +145,20 @@ internal class LinkSession(
         }
 
         val logged = logAs
+        // The frame's bytes as the raw log holds them (masked where the log masks), for the event log's change lines (#252)
+        var loggedData = ""
         when {
             logged == null -> DiagnosticLogger.logUnknownFrame(canId, data)
             unchanged -> CanDecoder.describeUnchanged(canId, data).let { (desc, issue) -> DiagnosticLogger.logFrame(canId, data, logged, desc, issue) }
-            else -> DiagnosticLogger.logFrame(canId, data, logged, CanDecoder.describeDecoded(canId, logged, data),
+            else -> loggedData = DiagnosticLogger.logFrame(canId, data, logged, CanDecoder.describeDecoded(canId, logged, data),
                 CanDecoder.validateDecoded(canId, logged))
         }
 
         // #628: log a mode change the app did not ask for (older firmware changed it at start-up unseen)
         modeChange?.let { DiagnosticLogger.event("DM_CHANGE", it) }
+        // #252: every change the car reports on a control goes to the event log, asked for or not, with the frame's bytes
+        // as the raw log holds them (an earlier session keeps its event log and no raw log)
+        for (change in controlChanges) CommandLog.changed(change, canId, loggedData)
 
         // #316 F5: this connection's own RPM — a 0x090 that decoded (a short one is refused by the decoder and is no reading)
         if (canId == CanDecoder.ID_ENGINE_RPM && outcome.decoded) rpmSeen = true
