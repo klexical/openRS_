@@ -138,6 +138,19 @@ class LiveTelemetryTest {
         assertEquals(2, lt.knockCount.value)
     }
 
+    @Test fun `a 0-60 run that ends by itself is returned to the caller, once (#746)`() {
+        lt.showForTest(VehicleState(isConnected = true, ambientTempC = 18.0))
+        assertTrue(PerformanceTimer.arm())
+        assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 0.0) }.finishedRun)
+        assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 4.0) }.finishedRun)
+        assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 100.0) }.finishedRun)  // the 60 mph split: still open for 100
+        val run = lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 80.0) }.finishedRun    // lifted: saved without a tap
+        assertNotNull(run)
+        assertNull(run!!.result.zeroTo100Ms)
+        assertEquals(18.0, run.ambientTempC, 0.0)
+        assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 70.0) }.finishedRun)
+    }
+
     @Test fun `a finished 0-100 run is returned to the caller with the wall clock's time and the ambient reading`() {
         lt.showForTest(VehicleState(isConnected = true, ambientTempC = 18.0))
         assertTrue(PerformanceTimer.arm())

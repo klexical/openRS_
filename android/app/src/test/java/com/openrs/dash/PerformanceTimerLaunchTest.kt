@@ -72,24 +72,72 @@ class PerformanceTimerLaunchTest {
         assertEquals(State.RUNNING, PerformanceTimer.state.value)
     }
 
-    @Test fun `a captured 0-60 split outlives the time limit and can still be taken`() {
+    // ── #746: a run that goes back to rest, and a run that has its 0-60 split ──
+
+    @Test fun `a run that returns to rest before 60 mph starts over at the next launch`() {
+        PerformanceTimer.arm()
+        frame(0.0); frame(4.0)                       // rolling forward to the line starts the clock
+        assertEquals(State.RUNNING, PerformanceTimer.state.value)
+        nowMs += 1_000L; frame(0.0)                  // stopped at the line: no run
+        assertEquals(State.ARMED, PerformanceTimer.state.value)
+        assertEquals(0L, PerformanceTimer.elapsedMs.value)
+        nowMs += 20_000L; frame(0.0)
+        nowMs += 10L; frame(4.0)                     // the launch
+        assertEquals(State.RUNNING, PerformanceTimer.state.value)
+        nowMs += 5_000L; frame(97.0)
+        assertEquals("timed from the launch, not from the roll to the line", 5_000L, PerformanceTimer.best60Ms.value)
+    }
+
+    @Test fun `a run with its 0-60 split finishes by itself once the car is clearly below 60 mph`() {
+        PerformanceTimer.arm()
+        frame(0.0); frame(4.0)
+        nowMs += 5_200L; frame(97.0)                 // 60 mph
+        nowMs += 500L; frame(95.0)                   // a gear change's dip just under 60 mph keeps the run open for 100
+        assertEquals(State.RUNNING, PerformanceTimer.state.value)
+        nowMs += 3_000L; frame(80.0)                 // lifted: the run is its 0-60
+        assertEquals(State.FINISHED, PerformanceTimer.state.value)
+        assertEquals(5_200L, PerformanceTimer.result.value?.zeroTo60Ms)
+        assertNull(PerformanceTimer.result.value?.zeroTo100Ms)
+        assertEquals("a tap on STOP AT 60 a moment later finishes nothing, so nothing is saved twice", false, PerformanceTimer.finishAt60())
+        assertEquals("ARM is offered again", true, PerformanceTimer.arm())
+    }
+
+    @Test fun `finishing at 60 by hand says it finished the run`() {
+        PerformanceTimer.arm()
+        frame(0.0); frame(4.0)
+        assertEquals("no split yet", false, PerformanceTimer.finishAt60())
+        nowMs += 5_200L; frame(97.0)
+        assertEquals(true, PerformanceTimer.finishAt60())
+        assertEquals(false, PerformanceTimer.finishAt60())
+    }
+
+    @Test fun `a gear change's dip does not cost the 0-100`() {
         PerformanceTimer.arm()
         frame(0.0); frame(4.0)
         nowMs += 5_200L; frame(97.0)
-        nowMs += PerformanceTimer.MAX_RUN_MS; frame(30.0)
-        assertEquals(State.RUNNING, PerformanceTimer.state.value)
-        PerformanceTimer.finishAt60()
-        assertEquals(5_200L, PerformanceTimer.result.value?.zeroTo60Ms)
+        nowMs += 300L; frame(95.5)
+        nowMs += 6_000L; frame(161.0)
+        assertEquals(State.FINISHED, PerformanceTimer.state.value)
+        assertEquals(11_500L, PerformanceTimer.result.value?.zeroTo100Ms)
     }
 
-    @Test fun `100 mph reached after the time limit is no 0-100 time - the 0-60 split can still be taken`() {
+    @Test fun `a captured 0-60 split is the result once the time limit passes`() {
+        PerformanceTimer.arm()
+        frame(0.0); frame(4.0)
+        nowMs += 5_200L; frame(97.0)
+        nowMs += PerformanceTimer.MAX_RUN_MS; frame(120.0)           // still above 60 mph, never reached 100
+        assertEquals(State.FINISHED, PerformanceTimer.state.value)
+        assertEquals(5_200L, PerformanceTimer.result.value?.zeroTo60Ms)
+        assertNull(PerformanceTimer.result.value?.zeroTo100Ms)
+    }
+
+    @Test fun `100 mph reached after the time limit is no 0-100 time - the run is its 0-60`() {
         PerformanceTimer.arm()
         frame(0.0); frame(4.0)
         nowMs += 5_200L; frame(97.0)
         nowMs += PerformanceTimer.MAX_RUN_MS; frame(165.0)
         assertNull(PerformanceTimer.best100Ms.value)
-        assertEquals(State.RUNNING, PerformanceTimer.state.value)
-        PerformanceTimer.finishAt60()
+        assertEquals(State.FINISHED, PerformanceTimer.state.value)
         assertEquals(5_200L, PerformanceTimer.result.value?.zeroTo60Ms)
         assertNull(PerformanceTimer.result.value?.zeroTo100Ms)
     }
