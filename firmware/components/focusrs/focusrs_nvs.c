@@ -28,7 +28,8 @@ void frs_nvs_load(frs_state_t *state) {
     nvs_get_u8(h, KEY_LC,  &lc);
     nvs_get_u8(h, KEY_ASS, &ass);
     state->lc_enabled = (lc != 0);
-    state->ass_kill   = (ass != 0);
+    state->ss_choice  = ass <= FRS_SS_CHOICE_ON ? ass : FRS_SS_CHOICE_NONE;   // 1 = keep off, as older killASS
+    state->ass_kill   = (state->ss_choice == FRS_SS_CHOICE_OFF);
 
     if (nvs_get_u16(h, KEY_SLEEP_MV, &u16) == ESP_OK) {
         if (u16 >= 10000 && u16 <= 15000) {
@@ -90,6 +91,11 @@ void frs_nvs_save_lc(bool enabled) {
 void frs_nvs_save_ass_kill(bool enabled) {
     esp_err_t err = nvs_write_u8(KEY_ASS, enabled ? 1 : 0);
     if (err != ESP_OK) ESP_LOGW(TAG, "NVS write ass_kill failed: %s", esp_err_to_name(err));
+}
+
+void frs_nvs_save_ss_choice(uint8_t choice) {
+    esp_err_t err = nvs_write_u8(KEY_ASS, choice);
+    if (err != ESP_OK) ESP_LOGW(TAG, "NVS write ss_choice failed: %s", esp_err_to_name(err));
 }
 
 void frs_nvs_save_sleep_threshold(uint16_t mv) {

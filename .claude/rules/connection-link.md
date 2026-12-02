@@ -95,6 +95,10 @@ paths:
   - A request with no answer in time (`FirmwareFailure.NO_REPLY`) is watched like an accepted one and never sent
     again (#694): the write went out and the adapter may carry it out. Every other failure ends at once. A sender
     returns `NO_REPLY` only after its write: a Wi-Fi connect that times out is `NOT_REACHED` (`FirmwareErrorTextTest`).
+    The one rule is `FirmwareFailure.mayBeCarriedOut`, and `EscCommand` follows it too: an unanswered ESC request is
+    watched by rule C for its window counted from the failure, and confirms with the missing answer named in `ESC_CMD`
+    (`EscCommandTest`). A Bluetooth write whose delivery is unknown is not watched: it closes the link, and no other
+    link can confirm (`BleCommandSendFailureTest`).
   - A confirmation states the car's mode after the request, not that the app caused it: a manual selection looks
     identical, and the mode button's 0x305 bit (byte 4, mask 0x04, seen set for one press only, parked, #304) does not
     show who caused a change, so `driveModeButtonPressed` proves nothing
@@ -145,9 +149,9 @@ paths:
 - **The adapter sends nothing to the car at start-up (#628, #643, owner decisions)** — `frs_boot_apply_task` restores
   no drive mode or ESC, presses no start-stop button and sends no ABS UDS probe (`absReachable` is gone); the
   firmware saves neither mode (it erases the `rs_bootmode` / `rs_esc` keys older firmware left) and a drive-mode or ESC
-  press happens only on a request from the app. The start-stop kill setting stays, but nothing presses start-stop, at
-  start-up or on a `killASS` request, until a start-stop state signal is found (#642, owner decision): a blind press
-  toggles, so it could turn start-stop back on (`test_ass_kill.c`).
+  press happens only on a request from the app. The one press the adapter makes by itself is the start-stop drive
+  watch's (#642, owner decisions), under the start-stop rule below; a `killASS` request only saves the choice
+  (`test_ass_kill.c`).
   Any new start-up action that sends a frame to the car is the owner's decision first. Host test: `test_boot_apply.c`
   in `firmware/tests/run.sh`; the car check is #628's
 - **Car commands need changed link passwords (#640, owner decision)** — the firmware refuses drive-mode, ESC and
@@ -157,3 +161,16 @@ paths:
   `+FRS:LOCKED` / `{"locked":true}`. Data reading stays open: the lock protects the car commands, the passwords protect
   the links. Host tests: `test_links_locked.c`, `test_link_lock_patch.py`; app: `FirmwareErrorTextTest`,
   `BufferBoundsTest`. Whether the Bluetooth link enforces the PIN on the car is a hardware check (#640)
+- **Start-stop is pressed only by its read state (#642, owner decisions)** — the 0x260 start-stop button toggles, so the
+  firmware never presses it blind. It reads start-stop from 0x2D8 byte 0 bit 7 (set = switched off: the button's light
+  on the owner's car, and Ford's general Focus manual, not the RS supplement), presses once only when a 0x2D8 frame
+  received after the request reads the other state, needs two 0x2D8 frames in a row after the press showing the flip
+  (a press counted twice flips it back), and never presses a second time; no fresh frame within 1 s = nothing pressed.
+  The app's last accepted choice is saved on the adapter (owner: it persists; NVS `rs_ass_kill`, 1 = keep off as older
+  `killASS`, 2 = keep on) and the drive watch applies it by the same rule once per drive: a drive starts when 0x090
+  shows the engine above 400 rpm for 2 s after the adapter started or after 0x090 was silent 10 s, and only when the
+  first 0x090 frame heard after that read the engine below that (key on): an adapter that restarts or goes deaf
+  mid-drive hears it running and leaves that drive alone, auto-stops included. An auto-stop keeps 0x090 coming, so a console press mid-drive stands until the next drive. Locked links:
+  nothing pressed that drive. Whether 0x090 goes silent at ignition off and reads 0 rpm at key on, and 0x2D8 with the
+  engine off, are car checks (#642). Start-stop and ESC presses never overlap (both inject 0x260). Host test:
+  `test_start_stop.c`; not checked on a car where start-stop actually runs

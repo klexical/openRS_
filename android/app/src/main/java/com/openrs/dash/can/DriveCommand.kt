@@ -54,9 +54,9 @@ fun successHapticFor(mode: DriveMode): HapticFeedbackType = when (mode) {
  *   2. 2-second settling delay
  *   3. 15-second CAN polling for confirmation
  *
- * A request with no answer in time ([FirmwareFailure.NO_REPLY]) is watched the same way without the settling delay
- * (#694): every sender returns it only after its write went out, and the adapter may carry it out. Confirmed is Success; a wait that ends with nothing is
- * that failure, as before. Every other failure ends at once.
+ * A request that may still be carried out ([FirmwareFailure.mayBeCarriedOut]: no answer in time after the write went
+ * out) is watched the same way without the settling delay (#694).
+ * Confirmed is Success; a wait that ends with nothing is that failure, as before. Every other failure ends at once.
  *
  * One call sends one command (#252): a timeout or a landing in another mode never sends another by itself, so a mode the
  * driver selected by hand during the wait stands. A landing elsewhere comes back as [DriveCommandResult.LandedElsewhere],
@@ -91,7 +91,7 @@ suspend fun executeDriveModeChange(
     val requestedAt = clock()
     DriveModeRequests.lastSentAtMs = requestedAt   // #628: a change in the next window is this request's, not "not requested"
     val result = sender.setDriveMode(targetMode.toFirmwareInt())
-    var unanswered = false   // no answer in time: the car is still watched, and a wait with no result reads as that failure
+    var unanswered: String? = null   // the failure of a request that may still be carried out: the car is watched, and a wait with no result reads as it
     if (result.isFailure) {
         val ex = result.exceptionOrNull()
         if (ex is BusyException) {
@@ -99,13 +99,13 @@ suspend fun executeDriveModeChange(
             return DriveCommandResult.Busy
         }
         val reason = FirmwareFailure.textOf(ex)   // fixed text only: never an exception's message (#604)
-        if (reason != FirmwareFailure.NO_REPLY) {
+        if (!FirmwareFailure.mayBeCarriedOut(reason)) {
             DiagnosticLogger.event("DM_CMD", "FAILED: $reason")
             return DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(reason))
         }
         // #694: the request was written and only the answer is missing. In a captured Bluetooth session the adapter
         // carried out both such requests, so the car is watched as after an acceptance. Nothing is sent again.
-        unanswered = true
+        unanswered = reason
         DiagnosticLogger.event("DM_CMD", "NO ANSWER from the adapter (${targetMode.label}) — the request was written and " +
             "may still be carried out; watching the car, nothing sent again")
     } else {
@@ -142,12 +142,12 @@ suspend fun executeDriveModeChange(
     }
 
     DiagnosticLogger.event("DM_CMD",
-        "NOT CONFIRMED — adapter ${if (unanswered) "gave no answer" else "accepted"}, no CAN report of ${targetMode.label} after the request in " +
-        "${clock() - requestedAt} ms (watched for 15 s${if (unanswered) "" else " after a 2 s settle"}) " +
+        "NOT CONFIRMED — adapter ${if (unanswered != null) "gave no answer" else "accepted"}, no CAN report of ${targetMode.label} after the request in " +
+        "${clock() - requestedAt} ms (watched for 15 s${if (unanswered != null) "" else " after a 2 s settle"}) " +
         "(current=$landed${if (landedFresh) "" else ", not reported since the request"}, target=$targetMode, " +
         "modeDetail420=0x${CanDecoder.modeDetail420Hex})")
-    return if (unanswered) DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(FirmwareFailure.NO_REPLY))
-    else DriveCommandResult.NoConfirmation
+    return unanswered?.let { DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(it)) }
+        ?: DriveCommandResult.NoConfirmation
 }
 
 /**

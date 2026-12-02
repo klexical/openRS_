@@ -102,6 +102,23 @@ class DriveModeConfirmTest {
         assertTrue(r.toString(), r is DriveCommandResult.LandedElsewhere)
     }
 
+    @Test fun `a write that was not sent, or whose delivery is unknown, still fails at once (#694)`() = runTest {
+        // Only "no answer" is watched: an unknown delivery closes the Bluetooth link, and no other link can confirm.
+        for (text in listOf(FirmwareFailure.NOT_SENT, FirmwareFailure.MAYBE_NOT_DELIVERED + " (GATT 133)")) {
+            val car = Car(VehicleState(isConnected = true, driveMode = DriveMode.NORMAL))
+            report(car, DriveMode.SPORT, testScheduler.currentTime + 4_100)   // a hand-picked mode must not read as this request's success
+            val sender = object : FirmwareCommandSender {
+                override suspend fun setDriveMode(mode: Int): Result<Unit> = Result.failure(FirmwareCommandException(text))
+                override suspend fun setEscMode(mode: Int): Result<Unit> = Result.success(Unit)
+            }
+            val at = testScheduler.currentTime
+            val r = executeDriveModeChange(sender, DriveMode.SPORT, DriveMode.NORMAL, state = { car.vs }, connectionId = { car.link },
+                clock = { testScheduler.currentTime }, firmwareLabel = { "openRS_ test" })
+            assertEquals(DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(text)), r)
+            assertEquals("ended at once", at, testScheduler.currentTime)
+        }
+    }
+
     @Test fun `a cached matching mode with no frame after the request is not a confirmation`() = runTest {
         // SPORT is held from before the request (stamped at t = 0, request later) and never reported again
         val car = Car(VehicleState(isConnected = true, driveMode = DriveMode.SPORT).markFresh("driveMode", now = 0L))
