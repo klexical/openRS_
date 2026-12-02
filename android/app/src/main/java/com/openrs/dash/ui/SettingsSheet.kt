@@ -594,8 +594,7 @@ fun SettingsDialog(
                 SettingsRow(
                     label = "Connection method",
                     stacked = true,
-                    help = "Both adapters support both transports. WiFi keeps LTE off; Bluetooth lets the phone " +
-                        "stay on normal WiFi for internet.",
+                    help = CONNECTION_METHOD_HELP,
                 ) {
                     SettingsPicker(
                         options = listOf("WiFi", "Bluetooth"),
@@ -2028,3 +2027,10 @@ private fun AboutArtCard() {
         }
     }
 }
+
+/**
+ * Settings, Connection method: the help under the picker. It does not say Wi-Fi keeps mobile data off: on Android 10
+ * and later other traffic goes over mobile data while the phone is on the adapter's Wi-Fi (#752).
+ */
+internal const val CONNECTION_METHOD_HELP = "Both adapters support both transports. Bluetooth lets the phone " +
+    "stay on normal WiFi for internet."

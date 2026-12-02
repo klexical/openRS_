@@ -1,0 +1,2 @@
+- **TRIP map's "AWD" colouring is now "F/R Δ"** — It colours the difference between the rear and front wheel speeds, which is not a torque figure. The control now reads "F/R Δ" (the name CHASSIS uses for the same figure) and the legend says "REAR VS FRONT WHEEL SPEED" with its unit, in km/h or mph. ([#749](https://github.com/klexical/openRS_/issues/749))
+- **Settings no longer says Wi-Fi keeps LTE off** — On Android 10 and later the phone keeps using mobile data for everything else while it is on the adapter's Wi-Fi. ([#752](https://github.com/klexical/openRS_/issues/752))

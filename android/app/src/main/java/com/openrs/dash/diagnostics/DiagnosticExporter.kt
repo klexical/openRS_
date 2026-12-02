@@ -12,6 +12,7 @@ import com.openrs.dash.data.DriveDatabase
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.DtcResult
+import com.openrs.dash.ui.units.distance
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +65,33 @@ object DiagnosticExporter {
 
     private val _exportProgress = MutableStateFlow<ExportProgress>(ExportProgress.Idle)
     val exportProgress: StateFlow<ExportProgress> = _exportProgress.asStateFlow()
+
+    private const val SAPPHIRE_LINE = "View in Sapphire → https://klexical.github.io/openRS_/"
+
+    /** A set of export files that holds a drive: any file but the car check's (#752). */
+    private fun holdsDrive(components: Set<ExportComponent>) = components.any { it !in ExportSet.CAR_CHECK_FILES }
+
+    /** The subject line shared with one drive's export ZIP; a car check holds no drive and does not say "drive". */
+    internal fun driveShareSubject(components: Set<ExportComponent>): String =
+        if (holdsDrive(components)) "openRS_ Drive Export" else "openRS_ Car Check Export"
+
+    /**
+     * The text shared with one drive's export ZIP: the distance in the user's unit, and no drive figures for a set
+     * that holds no drive (#752).
+     */
+    internal fun driveShareText(
+        version: String, pointCount: Int, distanceKm: Double, components: Set<ExportComponent>, prefs: com.openrs.dash.ui.UserPrefs,
+    ): String =
+        if (holdsDrive(components)) "openRS_ v$version drive export.\n" +
+            "$pointCount waypoints, ${prefs.distance(distanceKm).text}.\n\n" +
+            "$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
+        else "openRS_ v$version car check export.\n\n$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
+
+    /** The text shared with a batch export ZIP, the distance in the user's unit (#752). */
+    internal fun batchShareText(version: String, driveCount: Int, pointCount: Int, distanceKm: Double, prefs: com.openrs.dash.ui.UserPrefs): String =
+        "openRS_ v$version batch export.\n" +
+        "$driveCount drives, $pointCount waypoints, ${prefs.distance(distanceKm).text} total.\n\n" +
+        "$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
 
     /** GARAGE's message bar text when its export (Export logs) fails (owner's wording). */
     const val SNAPSHOT_EXPORT_FAILED = "Snapshot export failed. Nothing was shared."
@@ -324,13 +352,9 @@ object DiagnosticExporter {
                 type = "application/zip"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = shareClip(uri)
-                putExtra(Intent.EXTRA_SUBJECT, "openRS_ Drive Export")
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "openRS_ v${appVersion} drive export.\n" +
-                    "${points.size} waypoints, ${"%.1f".format(drive.distanceKm)} km.\n\n" +
-                    "View in Sapphire → https://klexical.github.io/openRS_/\n\n$SHARE_NOTICE"
-                )
+                val prefs = com.openrs.dash.ui.UserPrefsStore.prefs.value
+                putExtra(Intent.EXTRA_SUBJECT, driveShareSubject(components))
+                putExtra(Intent.EXTRA_TEXT, driveShareText(appVersion, points.size, drive.distanceKm, components, prefs))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startChooser(ctx, intent, "Share Drive Data")
@@ -412,12 +436,8 @@ object DiagnosticExporter {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = shareClip(uri)
                 putExtra(Intent.EXTRA_SUBJECT, "openRS_ Batch Export (${drives.size} drives)")
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "openRS_ v${appVersion} batch export.\n" +
-                    "${drives.size} drives, $totalPts waypoints, ${"%.1f".format(totalDist)} km total.\n\n" +
-                    "View in Sapphire → https://klexical.github.io/openRS_/\n\n$SHARE_NOTICE"
-                )
+                putExtra(Intent.EXTRA_TEXT, batchShareText(appVersion, drives.size, totalPts, totalDist,
+                    com.openrs.dash.ui.UserPrefsStore.prefs.value))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startChooser(ctx, intent, "Share Batch Drive Data")
