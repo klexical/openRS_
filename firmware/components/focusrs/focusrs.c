@@ -724,24 +724,27 @@ static uint8_t frs_ss_apply(bool want_on, int fresh_wait_ms) {
         return FRS_SS_RESULT_FAILED;
     }
 
-    // The flip usually arrives during the press: a frame since the press began that reads the asked state confirms it;
-    // otherwise each new frame is checked until the wait ends.
+    // The flip must hold: FRS_SS_CONFIRM_FRAMES readings in a row since the press began must show the asked state. A
+    // press the car counted twice (#694 saw that with a free-running burst on 0x305) flips the bit and flips it back,
+    // and one matching frame alone would report it done. A reading during the press counts as the first.
     bool now_off;
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     uint32_t since = s_state.ss_frames;
-    bool confirmed = since != before && s_state.ss_off == !want_on;
+    int held = (since != before && s_state.ss_off == !want_on) ? 1 : 0;
     xSemaphoreGive(s_state_mutex);
-    for (int waited = 0; !confirmed && waited < FRS_SS_CONFIRM_WAIT_MS; waited += FRS_DM_CONFIRM_POLL_MS) {
+    for (int waited = 0; held < FRS_SS_CONFIRM_FRAMES && waited < FRS_SS_CONFIRM_WAIT_MS;
+         waited += FRS_DM_CONFIRM_POLL_MS) {
         if (frs_ss_wait_frame(since, FRS_DM_CONFIRM_POLL_MS, &now_off)) {
             since = frs_ss_frames();
-            confirmed = now_off == !want_on;
+            held = now_off == !want_on ? held + 1 : 0;
         }
     }
+    bool confirmed = held >= FRS_SS_CONFIRM_FRAMES;
     if (confirmed) {
         ESP_LOGI(TAG, "Start-stop: 0x2D8 confirmed %s", want_on ? "on" : "off");
         return FRS_SS_RESULT_DONE;
     }
-    ESP_LOGW(TAG, "Start-stop: 0x2D8 didn't flip within %dms — no second press", FRS_SS_CONFIRM_WAIT_MS);
+    ESP_LOGW(TAG, "Start-stop: 0x2D8 didn't hold the flip within %dms — no second press", FRS_SS_CONFIRM_WAIT_MS);
     return FRS_SS_RESULT_FAILED;
 }
 

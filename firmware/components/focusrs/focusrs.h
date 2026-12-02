@@ -113,7 +113,8 @@ extern "C" {
 // Start-stop (#642, owner decisions): a press goes out only when a 0x2D8 frame received after the request reads the
 // other state; the press is the ESC short press's length on 0x260. No second press, ever.
 #define FRS_SS_FRESH_WAIT_MS        1000   // a request needs a 0x2D8 frame within this, or nothing is pressed
-#define FRS_SS_CONFIRM_WAIT_MS      1000   // after the press, a 0x2D8 frame must show the bit flipped
+#define FRS_SS_CONFIRM_WAIT_MS      1000   // after the press, 0x2D8 must show the bit flipped and held
+#define FRS_SS_CONFIRM_FRAMES       2      // readings in a row that must show the asked state (a double count flips back)
 #define FRS_SS_BOOT_WAIT_MS         10000  // start-up kill: how long to wait for the first 0x2D8 frame
 // Last start-stop outcome (frs_state_t.ss_result, AT+FRS? / GET /api/frs "ssResult")
 #define FRS_SS_RESULT_NONE          0      // nothing asked since start-up

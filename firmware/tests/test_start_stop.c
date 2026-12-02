@@ -1,7 +1,7 @@
 // Host test (#642, owner decisions): start-stop is read from CAN 0x2D8 (byte 0 bit 7 set = switched off, button lit)
 // before any press. A request presses the 0x260 start-stop button once, only when a 0x2D8 frame received after the
-// request reads the other state; it needs a 0x2D8 frame after the press showing the flip, and never presses twice. No
-// fresh reading = nothing pressed. The start-up kill does the same, once, when the setting is on. Runs the real
+// request reads the other state; it needs two 0x2D8 frames in a row after the press showing the flip, and never
+// presses twice. No fresh reading = nothing pressed. The start-up kill does the same, once, when the setting is on. Runs the real
 // focusrs.c against host stubs (tests/stubs); time is a fake clock advanced by vTaskDelay, and a simulated car sends
 // 0x2D8 every 150 ms and flips it 100 ms after a press begins. Nothing is built for or flashed to an adapter.
 // Run: firmware/tests/run.sh
@@ -16,19 +16,21 @@ static bool locked;
 static bool link_defaults(void) { return locked; }
 
 // ── Simulated car ───────────────────────────────────────────────────────────
-static uint32_t now_ms, next_2d8, flip_at;
+static uint32_t now_ms, next_2d8, flip_at, flip_back_at;
 static bool car_off;          // the car's start-stop: true = switched off
 static bool feed_on;          // the car is sending 0x2D8
 static bool car_responds;     // a press flips the state
+static bool car_doubles;      // the car counts the press twice: the bit flips, then flips back 300 ms later
 static uint32_t last_ass_tx;  // time of the last 0x260 frame carrying the start-stop bit
 static int presses, ass_frames, tx_total;
 
-static void deliver_2d8(void) { uint8_t d[8] = {0x04, 0x5C, 0x81, 0x80, 0, 0, 0, 0}; if (car_off) d[0] |= 0x80; frs_parse_can_frame(FRS_CAN_ID_SS_STATE, d, 8); }
+static void deliver_2d8(void) { uint8_t d[8] = {0x04, 0, 0, 0, 0, 0, 0, 0}; if (car_off) d[0] |= 0x80; frs_parse_can_frame(FRS_CAN_ID_SS_STATE, d, 8); }
 void host_task_delay(TickType_t ticks) {
     uint32_t end = now_ms + ticks;
     while (now_ms < end) {
         now_ms++;
-        if (flip_at && now_ms >= flip_at) { car_off = !car_off; flip_at = 0; }
+        if (flip_at && now_ms >= flip_at) { car_off = !car_off; flip_at = 0; if (car_doubles) flip_back_at = now_ms + 300; }
+        if (flip_back_at && now_ms >= flip_back_at) { car_off = !car_off; flip_back_at = 0; }
         if (feed_on && now_ms >= next_2d8) { deliver_2d8(); next_2d8 = now_ms + 150; }
     }
 }
@@ -60,7 +62,7 @@ void frs_uds_handle_response(uint32_t id, const uint8_t *d, uint8_t n) { (void)i
 static void scene(bool off, bool feed, bool responds) {
     static int inited = 0;
     if (!inited) { frs_init(); frs_set_can_tx_fn(tx); frs_set_link_defaults_fn(link_defaults); inited = 1; }
-    locked = false; car_off = off; feed_on = feed; car_responds = responds; flip_at = 0;
+    locked = false; car_off = off; feed_on = feed; car_responds = responds; flip_at = 0; flip_back_at = 0; car_doubles = false;
     presses = ass_frames = tx_total = 0; last_ass_tx = 0; pending_fn = NULL;
     uint8_t body[8] = {0}; frs_parse_can_frame(FRS_CAN_ID_BODY_CTRL, body, 8);   // 0x260 template
     uint8_t dm[8] = {0};   frs_parse_can_frame(FRS_CAN_ID_DRIVE_MODE_BTN, dm, 8); // 0x305 template
@@ -101,6 +103,12 @@ int main(void) {
     scene(false, true, false);
     CHECK(request(false) == FRS_SS_RESULT_FAILED, "no flip after the press: FAILED");
     CHECK(presses == 1, "no flip after the press: one press only, no retry");
+
+    // 6b. The car counts the press twice: the bit flips and flips back. One matching frame is not enough: FAILED
+    scene(false, true, true);
+    car_doubles = true;
+    CHECK(request(false) == FRS_SS_RESULT_FAILED, "flip that does not hold: FAILED");
+    CHECK(presses == 1 && !car_off, "flip that does not hold: one press only, car back where it was");
 
     // 7. Locked links (#640): refused, nothing sent, over the API and AT+FRS
     scene(false, true, true);

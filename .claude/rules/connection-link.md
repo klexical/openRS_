@@ -156,7 +156,7 @@ paths:
 - **Start-stop is pressed only by its read state (#642, owner decisions)** — the 0x260 start-stop button toggles, so the
   firmware never presses it blind. It reads start-stop from 0x2D8 byte 0 bit 7 (set = switched off: the button's light
   on the owner's car, and Ford's general Focus manual, not the RS supplement), presses once only when a 0x2D8 frame
-  received after the request reads the other state, needs a 0x2D8 frame after the press showing the flip, and never
-  presses a second time; no fresh frame within 1 s = nothing pressed. The start-up kill follows the same rule, once per
+  received after the request reads the other state, needs two 0x2D8 frames in a row after the press showing the flip
+  (a press counted twice flips it back), and never presses a second time; no fresh frame within 1 s = nothing pressed. The start-up kill follows the same rule, once per
   adapter start (not per ignition), and only with the setting on and the links unlocked. Start-stop and ESC presses
   never overlap (both inject 0x260). Host test: `test_start_stop.c`; not checked on a car where start-stop actually runs
