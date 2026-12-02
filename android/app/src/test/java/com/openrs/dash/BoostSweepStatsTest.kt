@@ -225,4 +225,20 @@ class BoostSweepStatsTest {
         val g = BoostSweepStats.from(listOf(pt(5000, 250.0, 250.0, gear = "4")))!!.byGear.single()
         assertEquals((250.0 - 101.325) * 0.14503773, g.peakBoostPsi, 1e-9)   // ≈ 21.6 PSI
     }
+
+    // #722: a point stored with no current RPM holds 0 in the column and the RPM bit; that 0 is not a reading
+    @Test
+    fun `the worst point's rpm is its reading - none when the point had no current RPM`() {
+        val pts = listOf(
+            pt(3000, 150.0, 150.0),
+            pt(0, 130.0, 200.0).copy(noReading = com.openrs.dash.data.PointGap.RPM),   // the largest shortfall, no RPM
+        )
+        val s = BoostSweepStats.from(pts)!!
+        assertEquals(null, s.worstRpm)
+        val drive = com.openrs.dash.data.DriveEntity(id = 1L, startTime = 0L)
+        val text = com.openrs.dash.diagnostics.DriveExportBuilder.buildSummary(drive, pts)
+        val line = text.lines().first { it.contains("Boost Sweep") }
+        org.junit.Assert.assertFalse(line, line.contains("rpm"))
+        org.junit.Assert.assertTrue(line, line.contains("worst -10.2 PSI,"))
+    }
 }

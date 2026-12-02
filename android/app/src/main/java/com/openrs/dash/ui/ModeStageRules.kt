@@ -2,6 +2,7 @@ package com.openrs.dash.ui
 
 import androidx.compose.ui.graphics.Color
 import com.openrs.dash.can.EscCommand
+import com.openrs.dash.can.StartStopCommand
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 
@@ -156,4 +157,78 @@ object ModeStageRules {
         EscCommand.Outcome.ConnectionLost -> "Connection lost — ESC not confirmed"
         else -> "ESC command failed"
     }
+
+    // ── Start-stop (#642, owner decisions) ────────────────────────────────────────────────────────────────────────
+    /**
+     * Start-stop is read from the car: CAN 0x2D8 byte 0 bit 7 ([com.openrs.dash.data.StartStop.latched]). Set = start-stop
+     * switched off. Sources: the owner's car check (the button's light off at the start, on after one press, off after the
+     * next, with the bit clear → set → clear) and Ford's Focus owner's manual (2012 Focus, Start-Stop: "If you have
+     * switched the system off, the switch will be illuminated"; the general Focus manual, not the RS supplement).
+     * `null` = no 0x2D8 on this connection: unknown.
+     */
+    fun startStopOn(latched: Boolean?): Boolean? = latched?.not()
+
+    /**
+     * Both start-stop chips can be tapped once the car has reported its state, with a command path: the chip that differs
+     * from the car asks for one press, and either saves the choice the adapter keeps for each drive (owner: the choice
+     * persists; the adapter presses only when the car reads the other state).
+     */
+    fun startStopChipEnabled(latched: Boolean?, canControl: Boolean, hasCommandPath: Boolean): Boolean =
+        canControl && hasCommandPath && latched != null
+
+    /** The line under the start-stop row: the request waiting, else what the car reports, else nothing (unknown). */
+    fun startStopLine(latched: Boolean?, pendingOn: Boolean?): String? = when {
+        pendingOn != null -> "Start-stop ${word(pendingOn)} sent. Waiting for the car"
+        latched != null -> "Car reports start-stop ${word(!latched)}"
+        else -> null
+    }
+
+    /** From one tuned car (the owner's, not from Ford): with start-stop tuned out, the button still lights; hence "may". */
+    const val START_STOP_TUNE_NOTE = "With start-stop tuned out, this may only change the button light"
+
+    /** The owner's ask: the adapter keeps the last choice and sets it at each drive start (firmware drive watch). */
+    const val START_STOP_KEEP_NOTE = "The adapter keeps your choice and sets it at the start of every drive"
+
+    /** The snackbar after a start-stop request; null when the car confirmed it (the line under the row says so). */
+    fun startStopOutcomeMessage(on: Boolean, o: StartStopCommand.Outcome): String? = when (o) {
+        is StartStopCommand.Outcome.Confirmed -> null
+        StartStopCommand.Outcome.Already -> "Start-stop is already ${word(on)} — kept for every drive"
+        is StartStopCommand.Outcome.NotConfirmed -> "Car still reports start-stop ${word(!on)}"
+        StartStopCommand.Outcome.Refused -> "Start-stop state unknown — nothing sent"
+        StartStopCommand.Outcome.Busy -> "The adapter is busy with another button press — try again"
+        StartStopCommand.Outcome.ConnectionLost -> "Connection lost — start-stop not confirmed"
+        is StartStopCommand.Outcome.Failed -> o.message
+        StartStopCommand.Outcome.Unsupported -> com.openrs.dash.can.FirmwareStartStop.NEEDS_FIRMWARE
+    }
+
+    private fun word(on: Boolean) = if (on) "on" else "off"
+
+    // ── Closing ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** An upward drag this long, with nothing left to scroll, closes the stage (owner request). */
+    const val SWIPE_UP_CLOSE_DP = 56f
+}
+
+/**
+ * Swipe up to close the Mode stage: one finger gesture's upward drag that the stage's own scrolling did not use.
+ * A gesture that scrolled the content at all never closes it, so reading down to the end of the stage and dragging on
+ * does not throw it away; the next swipe up, from the end, does. Pure: the stage feeds it from its nested-scroll
+ * connection ([drag] per drag step, [end] when the finger lifts).
+ */
+internal class StageSwipeUp(private val thresholdPx: Float) {
+    private var unused = 0f
+    private var scrolled = false
+    private var fired = false
+
+    /** One drag step: [consumedY] went into scrolling the stage, [availableY] was left over (negative = upward). True once, when the stage should close. */
+    fun drag(consumedY: Float, availableY: Float): Boolean {
+        if (consumedY != 0f) scrolled = true
+        if (scrolled || fired) return false
+        unused = (unused - availableY).coerceAtLeast(0f)   // a move back down takes the distance back
+        if (unused < thresholdPx) return false
+        fired = true
+        return true
+    }
+
+    fun end() { unused = 0f; scrolled = false; fired = false }
 }

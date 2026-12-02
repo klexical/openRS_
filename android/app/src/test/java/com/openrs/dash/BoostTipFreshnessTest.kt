@@ -32,8 +32,8 @@ class BoostTipFreshnessTest {
     private val batch = PcmPollSchedule.nextBatch(slowIndex = 0, engineRunning = true, mapPoll = true)
     private val batchMs = batch.queries.size * batch.gapMs
 
-    @Test fun `the recording batch the limit is stated from is 1,35 s (fast group with MAP + one slow DID, 150 ms each)`() {
-        assertEquals(1_350L, batchMs)
+    @Test fun `the recording batch the limit is stated from is 1,5 s (fast group with MAP, TIP twice, one slow DID, 150 ms each)`() {
+        assertEquals(1_500L, batchMs)                                       // 1.35 s before TIP's second request (#736)
         assertEquals(batchMs, PcmPollSchedule.recordingBatchMs())
     }
 
@@ -58,8 +58,8 @@ class BoostTipFreshnessTest {
         assertEquals(BoostSource.CAN_0F8, BoostRule.read(vs(tipAt = t0, now = past), past).source)
     }
 
-    @Test fun `the limit is 3 s - two recording batches plus the reply window - and stays below the recorder's own limit (#279)`() {
-        assertEquals(3_000L, BoostRule.TIP_FRESH_MS)
+    @Test fun `the limit is 3,3 s - two recording batches plus the reply window - and stays below the recorder's own limit (#279)`() {
+        assertEquals(3_300L, BoostRule.TIP_FRESH_MS)                       // 3 s before TIP's second request (#736)
         assertTrue(BoostRule.TIP_FRESH_MS < 2 * PolledFreshness.FAST_REFRESH_MS)
     }
 }

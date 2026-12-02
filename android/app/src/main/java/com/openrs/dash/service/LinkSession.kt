@@ -114,7 +114,11 @@ internal class LinkSession(
         if (DemoMode.isActive) return null   // late frame after demo took over
         onFrameCounted()
         com.openrs.dash.diagnostics.PressWatch.shared.onFrame(canId, data, System.currentTimeMillis())   // off: one volatile read (#708)
+        // Set inside the update lambda, which can run again when another writer got in first: the event is written once,
+        // after the update, from the run that was applied
+        var modeChange: String? = null
         val outcome = telemetry.onCanFrame(canId, fps) { current ->
+            modeChange = null
             val decoded = CanDecoder.decode(canId, data, current)
             when {
                 decoded === current -> {
@@ -128,9 +132,7 @@ internal class LinkSession(
                     // #194 — stamp CAN-sourced fields (unchanged reports ≤1/s per ID, see stampFresh) so THERMAL availability works
                     val now = System.currentTimeMillis()
                     val updated = CanDecoder.stampFresh(canId, current, decoded, now)
-                    // #628: log a mode change the app did not ask for (older firmware changed it at start-up unseen)
-                    DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, now)
-                        ?.let { DiagnosticLogger.event("DM_CHANGE", it) }
+                    modeChange = DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, now)
                     DiagnosticLogger.logFrame(canId, data, updated, CanDecoder.describeDecoded(canId, updated, data),
                         CanDecoder.validateDecoded(canId, updated))
                     updated
@@ -138,6 +140,9 @@ internal class LinkSession(
                 else -> { DiagnosticLogger.logUnknownFrame(canId, data); null }
             }
         }
+
+        // #628: log a mode change the app did not ask for (older firmware changed it at start-up unseen)
+        modeChange?.let { DiagnosticLogger.event("DM_CHANGE", it) }
 
         // #316 F5: this connection's own RPM — a 0x090 that decoded (a short one is refused by the decoder and is no reading)
         if (canId == CanDecoder.ID_ENGINE_RPM && outcome.decoded) rpmSeen = true

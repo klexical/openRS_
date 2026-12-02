@@ -211,6 +211,17 @@ class NrcTrackerTest {
         assertNull(l.negative(6_100))                                 // older than maxAge: no reply ever came
     }
 
+    @Test
+    fun `ledger — after a lost reply, the DID's next answer ends the newest request's pacing wait, ownership unchanged (#736)`() {
+        val l = PcmRequestLedger(maxAgeMs = 2_000L)
+        val lost = l.sent(0x033E, 0); val next = l.sent(0x033E, 600)  // TIP twice per round, the first one lost
+        assertTrue(l.positive(0x033E))
+        assertTrue(lost.reply.isCompleted); assertFalse(next.reply.isCompleted)   // the oldest is resolved, as before
+        assertTrue("the poller waits no longer for the newest", next.paced.isCompleted)
+        assertEquals(listOf(0x033E), l.waiting(700))                  // the newest still owns a later reply
+        assertTrue(l.positive(0x033E)); assertTrue(next.reply.isCompleted)
+    }
+
     // ── Expiry never creates ownership (2026-10-29 corrections): the ledger boundary counterexample ──
 
     @Test

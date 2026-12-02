@@ -31,7 +31,7 @@ class FirmwareProbeTest {
      * [answerProbe]-th OPENRS? after [replyAfterMs] (0 = never).
      */
     private class Adapter(private val scope: CoroutineScope, private val answerProbe: Int, private val replyAfterMs: Long,
-                          private val quiet: Boolean = false) : SlcanTransport {
+                          private val quiet: Boolean = false, private val reply: String = "OPENRS:v1.61") : SlcanTransport {
         private val lines = Channel<String>(Channel.UNLIMITED)
         var probes = 0
         override suspend fun open() {
@@ -42,7 +42,7 @@ class FirmwareProbeTest {
         override suspend fun writeLine(frame: String) {
             if (frame == "OPENRS?\r") {
                 probes++
-                if (answerProbe > 0 && probes == answerProbe) scope.launch { delay(replyAfterMs); lines.send("OPENRS:v1.61") }
+                if (answerProbe > 0 && probes == answerProbe) scope.launch { delay(replyAfterMs); lines.send(reply) }
             }
         }
         override fun close() { lines.close() }
@@ -50,8 +50,9 @@ class FirmwareProbeTest {
         override val stockFirmwareLabel = "MeatPi Pro"
     }
 
-    private fun TestScope.connect(answerProbe: Int, replyAfterMs: Long, seconds: Long, quiet: Boolean = false): Pair<Adapter, List<SlcanConnection.FirmwareStatus>> {
-        val adapter = Adapter(backgroundScope, answerProbe, replyAfterMs, quiet)
+    private fun TestScope.connect(answerProbe: Int, replyAfterMs: Long, seconds: Long, quiet: Boolean = false,
+                                  reply: String = "OPENRS:v1.61"): Pair<Adapter, List<SlcanConnection.FirmwareStatus>> {
+        val adapter = Adapter(backgroundScope, answerProbe, replyAfterMs, quiet, reply)
         val seen = mutableListOf<SlcanConnection.FirmwareStatus>()
         val conn = SlcanConnection(
             transportFactory = { adapter }, maxRetries = 1, ioDispatcher = StandardTestDispatcher(testScheduler),
@@ -68,6 +69,14 @@ class FirmwareProbeTest {
         assertEquals("openRS_ v1.61", seen.last().label)
         assertTrue("the stock label showed meanwhile", seen.none { it.openRs && it.probing })
         assertTrue(adapter.probes in 2..3)
+    }
+
+    @Test fun `a build-stamped version reaches the label whole`() = runTest {
+        // firmware/patches/fw_version.py: release name + commits since it was set + source commit (+ ".dirty"). The
+        // label is what Garage shows and every export carries, so no part of the stamp may be masked or cut.
+        val (_, seen) = connect(answerProbe = 1, replyAfterMs = 200L, seconds = 20,
+            reply = "OPENRS:USB v1.63-rc.1+99999.g1a2b3c4d5e.dirty")
+        assertEquals("openRS_ USB v1.63-rc.1+99999.g1a2b3c4d5e.dirty", seen.last().label)
     }
 
     @Test fun `an adapter that only answers the second probe is detected`() = runTest {

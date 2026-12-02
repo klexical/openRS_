@@ -90,7 +90,7 @@ DECODE_INFO = {
     ("PCM", "0x0461"):  {"bytes": 2, "formula": "signed(A*256+B)/64.0",           "field": "chargeAirTempC",   "poll_group": "pcm_standard"},
     ("PCM", "0xF43C"):  {"bytes": 2, "formula": "(A*256+B)/10.0-40.0",            "field": "catalyticTempC",   "poll_group": "pcm_standard"},
     ("PCM", "0xF434"):  {"bytes": 2, "formula": "(A*256+B)*0.0004486",            "field": "afrActual",        "poll_group": "pcm_standard"},
-    ("PCM", "0xF444"):  {"bytes": 1, "formula": "A*0.1144",                       "field": "afrDesired",       "poll_group": "pcm_standard"},
+    ("PCM", "0xF444"):  {"bytes": 2, "formula": "(A*256+B)*0.0004486",            "field": "afrDesired",       "poll_group": "pcm_standard"},
     ("PCM", "0x033E"):  {"bytes": 2, "formula": "(A*256+B)/128",                  "field": "tipActualKpa",     "poll_group": "pcm_standard"},
     ("PCM", "0x0466"):  {"bytes": 2, "formula": "(A*256+B)/128",                  "field": "tipDesiredKpa",    "poll_group": "pcm_standard"},
     ("PCM", "0x0318"):  {"bytes": 2, "formula": "signed(A*256+B)/16.0",           "field": "vctIntakeAngle",   "poll_group": "pcm_standard"},

@@ -15,26 +15,35 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.diagnostics.ExportComponent
+import com.openrs.dash.diagnostics.ExportSet
 import com.openrs.dash.ui.*
 
 // ═══════════════════════════════════════════════════════════════════════════
-// EXPORT OPTIONS SHEET — selective export toggles before sharing (#2C)
+// EXPORT OPTIONS SHEET — "Choose what's included": one of three sets before sharing (#708)
 // ═══════════════════════════════════════════════════════════════════════════
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -47,19 +56,7 @@ fun ExportOptionsSheet(
     /** Debug TRIP preview: a sample drive — label the sheet (its EXPORT no-ops). */
     previewNotice: Boolean = false
 ) {
-    val accent = LocalThemeAccent.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    // Default: core formats on, interop formats off
-    val toggles = remember {
-        mutableStateMapOf<ExportComponent, Boolean>().apply {
-            ExportComponent.entries.forEach { comp ->
-                put(comp, comp != ExportComponent.RACECHRONO_CSV &&
-                          comp != ExportComponent.TRACKADDICT_CSV)
-            }
-        }
-    }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -75,105 +72,127 @@ fun ExportOptionsSheet(
             )
         }
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 32.dp)
-        ) {
-            if (previewNotice) PreviewSheetNotice()
-            InstrumentLabel("EXPORT", color = Mid)
-            UIText(drive.name ?: "Drive", 16.sp, Frost, FontWeight.SemiBold)
+        ExportOptionsContent(drive, onExport, onDismiss, prefs, previewNotice)
+    }
+}
 
-            // Drive info — distance in the user's unit (was always km)
-            val durationMs = if (drive.endTime > 0) drive.endTime - drive.startTime else 0L
-            val dist = prefs.distance(drive.distanceKm).text
-            InstrumentMeta("$dist · ${formatDurationForExport(durationMs)}")
-            Spacer(Modifier.height(12.dp))
+/** The sheet's content without its window, so a test can compose and press it (the sheet only wraps it). */
+@Composable
+internal fun ExportOptionsContent(
+    drive: DriveEntity,
+    onExport: (Set<ExportComponent>) -> Unit,
+    onDismiss: () -> Unit,
+    prefs: UserPrefs = UserPrefsStore.prefs.value,
+    previewNotice: Boolean = false
+) {
+    val accent = LocalThemeAccent.current
 
-            // Toggle rows
-            ExportComponent.entries.forEach { comp ->
-                val enabled = toggles[comp] == true
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp)
-                        .clip(Tokens.CardShape)
-                        .background(if (enabled) Surf2 else Surf)
-                        .border(Tokens.CardBorder, Brd, Tokens.CardShape)
-                        .clickable { toggles[comp] = !enabled }
-                        .heightIn(min = 56.dp)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        MonoText(comp.label, 13.sp, if (enabled) Frost else Mid, FontWeight.Bold)
-                        InstrumentMeta(componentHint(comp))
-                    }
-                    Box(
-                        Modifier
-                            .size(22.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (enabled) accent else Surf2)
-                            .border(Tokens.CardBorder, if (enabled) accent else Brd, RoundedCornerShape(4.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (enabled) {
-                            MonoText("\u2713", 14.sp, Bg, FontWeight.Bold)
-                        }
-                    }
-                }
+    // "A drive" is the set a drive's export opens on (the owner's choice, #708)
+    var set by remember { mutableStateOf(ExportSet.DRIVE) }
+    var lapTimer by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 32.dp)
+    ) {
+        if (previewNotice) PreviewSheetNotice()
+        InstrumentLabel("EXPORT LOGS", color = Mid)
+        UIText(ExportSet.SHEET_TITLE, 16.sp, Frost, FontWeight.SemiBold)
+
+        // Drive info — distance in the user's unit (was always km)
+        val durationMs = if (drive.endTime > 0) drive.endTime - drive.startTime else 0L
+        val dist = prefs.distance(drive.distanceKm).text
+        InstrumentMeta("${drive.name ?: "Drive"} · $dist · ${formatDurationForExport(durationMs)}")
+        Spacer(Modifier.height(12.dp))
+
+        Column(Modifier.selectableGroup()) {
+            ExportSet.entries.forEach { option ->
+                ChoiceRow(
+                    title = option.title, detail = option.detail, on = set == option, accent = accent,
+                    modifier = Modifier.selectable(selected = set == option, role = Role.RadioButton) { set = option }
+                )
             }
+        }
+        Spacer(Modifier.height(8.dp))
+        val lapOn = lapTimer && set.holdsDrive
+        ChoiceRow(
+            title = ExportSet.LAP_TIMER_TITLE, detail = ExportSet.LAP_TIMER_DETAIL, on = lapOn, accent = accent,
+            square = true, enabled = set.holdsDrive,
+            modifier = Modifier.toggleable(value = lapOn, enabled = set.holdsDrive, role = Role.Checkbox) { lapTimer = it }
+        )
 
-            Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(14.dp))
 
-            // Action buttons
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Action buttons
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(accent)
+                    .clickable {
+                        onExport(set.components(lapTimer))
+                    }
+                    .heightIn(min = 48.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    Modifier.weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(accent)
-                        .clickable {
-                            val selected = toggles.filter { it.value }.keys
-                            if (selected.isNotEmpty()) onExport(selected)
-                        }
-                        .heightIn(min = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val count = toggles.count { it.value }
-                    MonoText("EXPORT ($count)", 13.sp, Bg, FontWeight.Bold)
-                }
-                Box(
-                    Modifier.weight(0.5f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Surf2)
-                        .border(Tokens.CardBorder, Brd, RoundedCornerShape(8.dp))
-                        .clickable { onDismiss() }
-                        .heightIn(min = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    MonoText("CANCEL", 13.sp, Mid, FontWeight.Bold)
-                }
+                MonoText(ExportSet.EXPORT_BUTTON, 13.sp, Bg, FontWeight.Bold)
+            }
+            Box(
+                Modifier.weight(0.5f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Surf2)
+                    .border(Tokens.CardBorder, Brd, RoundedCornerShape(8.dp))
+                    .clickable { onDismiss() }
+                    .heightIn(min = 48.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                MonoText("CANCEL", 13.sp, Mid, FontWeight.Bold)
             }
         }
     }
 }
 
-private fun componentHint(comp: ExportComponent): String = when (comp) {
-    ExportComponent.DRIVE_CSV      -> "32-column telemetry at 1 Hz"
-    ExportComponent.DRIVE_GPX      -> "GPS track for mapping tools"
-    ExportComponent.SUMMARY        -> "Human-readable drive stats"
-    ExportComponent.PROFILE_JSON   -> "Sapphire web dashboard import"
-    ExportComponent.DIAGNOSTICS    -> "Session frames + decode log"
-    ExportComponent.SLCAN_LOG      -> "Raw CAN frames (can be large)"
-    ExportComponent.DTC_REPORT     -> "Diagnostic trouble codes"
-    ExportComponent.RACECHRONO_CSV -> "RaceChrono-compatible format"
-    ExportComponent.TRACKADDICT_CSV -> "TrackAddict-compatible format"
+/** One choice of the sheet: a radio row for a set, a square check for the lap-timer formats. */
+@Composable
+private fun ChoiceRow(
+    title: String, detail: String, on: Boolean, accent: Color, modifier: Modifier,
+    square: Boolean = false, enabled: Boolean = true
+) {
+    val markShape = if (square) RoundedCornerShape(4.dp) else CircleShape
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(Tokens.CardShape)
+            .background(if (on) Surf2 else Surf)
+            .border(Tokens.CardBorder, if (on) accent else Brd, Tokens.CardShape)
+            .then(modifier)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            Modifier
+                .size(22.dp)
+                .clip(markShape)
+                .background(if (on) accent else Surf2)
+                .border(Tokens.CardBorder, if (on) accent else Brd, markShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (on) MonoText("\u2713", 14.sp, Bg, FontWeight.Bold)
+        }
+        Column(Modifier.weight(1f)) {
+            UIText(title, 15.sp, if (!enabled) Dim else if (on) Frost else Mid, FontWeight.SemiBold)
+            InstrumentMeta(detail)
+        }
+    }
 }
 
 private fun formatDurationForExport(ms: Long): String {

@@ -1,0 +1,2 @@
+- **Commanded AFR reads on the same scale as measured AFR** — The commanded value used only the high byte of the PCM's answer, so it moved in steps of 0.11 and read 14.64 at lambda 1 beside a measured 14.70. Both now use the full value on one stoichiometric ratio. ([#721](https://github.com/klexical/openRS_/issues/721))
+- **A tyre pressure from the multi-frame TPMS answer is range-checked** — The single-frame answers already dropped a pressure outside 5 to 70 psi; the multi-frame answer did not. ([#721](https://github.com/klexical/openRS_/issues/721))

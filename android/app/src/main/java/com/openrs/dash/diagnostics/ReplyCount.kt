@@ -14,8 +14,13 @@ import com.openrs.dash.can.NrcTracker
  * request a reply is matched to; the per-DID miss run and the answer times are exact for positive replies (they echo their
  * DID) and a best match around rejections (which name none).
  *
- * - A positive reply answers the oldest waiting request for its DID. A request with no reply within [NO_REPLY_MS] counts
- *   as no reply.
+ * - A positive reply answers the newest waiting request for its DID that began at most [ANSWER_MS] before it, or that a
+ *   response pending marked or may have marked (it waits for its final reply). TIP is asked
+ *   twice per PCM round, 0.6–0.75 s apart (#736), so a lost TIP request is still waiting when the next one is answered,
+ *   and that answer is the next one's, not a late answer to the lost one. A positive with no such request is held (below);
+ *   a waiting request about to count as no reply first takes a held positive for its DID that came inside its window, so
+ *   an answer slower than [ANSWER_MS] still counts as answered. A request with no reply within [NO_REPLY_MS] counts as no
+ *   reply.
  * - A reply can be logged before its request's `# TX` line (a Bluetooth write returns after the module answered, #209 T1).
  *   So a positive that answers no waiting request, and every rejection and response pending, is held: the next request of
  *   its module whose write began at or before it takes it (for a positive: a request for its DID).
@@ -118,7 +123,8 @@ class ReplyCount {
             return
         }
         if (did != null) {
-            val w = m.waiting.indexOfFirst { it.did == did }
+            val w = m.waiting.indexOfLast { r -> r.did == did && r.stampMs <= nowMs &&
+                (nowMs - r.stampMs <= ANSWER_MS || r.pending || m.held.any { it.pending && it.atMs >= r.stampMs }) }
             if (w >= 0) { val r = m.waiting.removeAt(w); m.positive++; final(m, r, nowMs); return }
         }
         m.held.addLast(Held(did, nowMs))
@@ -156,7 +162,26 @@ class ReplyCount {
     private fun settle(m: Live, h: Held) = when {
         h.pending -> settlePending(m, h)
         h.did == null -> settleRejection(m, h)
-        else -> lateOrUnmatched(m, h)
+        else -> settlePositive(m, h)
+    }
+
+    /**
+     * The newest waiting request of [h]'s DID whose window holds it (#736): begun at or before it, and no more than
+     * [NO_REPLY_MS] before it unless that request got a response pending. -1 when none.
+     */
+    private fun ownerOf(m: Live, h: Held): Int = m.waiting.indexOfLast { r ->
+        r.did == h.did && r.stampMs <= h.atMs && (h.atMs - r.stampMs <= NO_REPLY_MS || r.pending) }
+
+    /**
+     * A held positive (slower than [ANSWER_MS], or logged before its request's line) answers the newest waiting request
+     * of its DID whose window holds it, whenever it settles, even with no other event for 2 s (#514's same count on a
+     * sparsely polled module); else it is late or unmatched. A positive logged before its request's line, from a write
+     * that returned more than [NO_REPLY_MS] after it, can still go to an older request of its DID that expires first: the
+     * counts stay the same, only that answer's time and the miss run move to the older request.
+     */
+    private fun settlePositive(m: Live, h: Held) {
+        val w = ownerOf(m, h)
+        if (w >= 0) { val r = m.waiting.removeAt(w); m.positive++; final(m, r, h.atMs) } else lateOrUnmatched(m, h)
     }
 
     /**
@@ -190,6 +215,10 @@ class ReplyCount {
             // request's reply
             val h = m.held.firstOrNull { it.did == null && it.atMs >= r.stampMs && it.atMs - r.stampMs <= NO_REPLY_MS }
             if (h != null) { m.held.remove(h); settle(m, h); continue }
+            // A positive for its DID held inside its window (slower than ANSWER_MS) settles first: it answers the newest
+            // request of its DID that began before it, this one or a newer one (#736)
+            val p = m.held.firstOrNull { !it.pending && it.did == r.did && it.atMs >= r.stampMs && it.atMs - r.stampMs <= NO_REPLY_MS }
+            if (p != null) { m.held.remove(p); settlePositive(m, p); continue }
             m.waiting.remove(r)
             if (r.pending) { m.pendingOnly++; continue }
             m.noReply++
@@ -210,6 +239,13 @@ class ReplyCount {
          * replies take about 50 ms (p99 about 100 ms) over Bluetooth and Wi-Fi alike, so a reply this late is not a slow one.
          */
         const val NO_REPLY_MS = 1_000L
+        /**
+         * A positive answers a waiting request of its DID at once only when it came within this time of it; a later one is
+         * held, because another request for that DID may have begun since and still be returning from its write (#736: TIP
+         * twice per round, 0.6 s apart at least). Below that spacing, and well above an answer's usual time (about 50 ms,
+         * p99 about 100 ms).
+         */
+        const val ANSWER_MS = 300L
         /** A reply this long after its request still counts as late; after it the request is forgotten. */
         const val LATE_KEEP_MS = 10_000L
         /** How long a reply waits for the request it may answer: a Bluetooth write's own wait is bounded at 2 s. */

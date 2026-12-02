@@ -265,12 +265,15 @@ object DiagnosticExporter {
                         DriveExportBuilder.buildTrackAddictCsv(points).toByteArray(Charsets.UTF_8))
                 }
 
+                // One DTC scan record for every file of this ZIP (the summary, the detail and the report files below)
+                val dtcScan = DiagnosticLogger.lastDtcScan
+
                 // Diagnostic data (if requested and available)
                 if (includeDiagnostics && ExportComponent.DIAGNOSTICS in components) {
                     DiagnosticLogger.flushSlcan()
 
                     // One adapter-status snapshot for both files (#233)
-                    val (summary, detail) = DiagnosticReportBuilder.buildSummaryAndDetail(ts)
+                    val (summary, detail) = DiagnosticReportBuilder.buildSummaryAndDetail(ts, dtcScan = dtcScan)
                     if (summary.isNotEmpty()) {
                         addEntry("diagnostic_summary_$ts.txt", summary.toByteArray(Charsets.UTF_8))
                     }
@@ -296,10 +299,19 @@ object DiagnosticExporter {
                     }
                 }
 
-                // DTC results (optional)
-                if (ExportComponent.DTC_REPORT in components && !dtcResults.isNullOrEmpty()) {
-                    addEntry("dtc_scan_$ts.txt",
-                        DriveExportBuilder.buildDtcText(dtcResults).toByteArray(Charsets.UTF_8))
+                // Fault-code report: the caller's results when it passes any, else the session's scan as the GARAGE
+                // export writes it (#215: also with zero codes, with its status and module coverage). TRIP's "Car
+                // check" set names the fault codes, so the report must be in its ZIP (#708)
+                if (ExportComponent.DTC_REPORT in components) {
+                    if (!dtcResults.isNullOrEmpty()) {
+                        addEntry("dtc_scan_$ts.txt",
+                            DriveExportBuilder.buildDtcText(dtcResults).toByteArray(Charsets.UTF_8))
+                    } else if (includeDiagnostics && dtcScan != null) {
+                        addEntry("dtc_scan_$ts.txt",
+                            DriveExportBuilder.buildDtcText(dtcScan.codes, dtcScan).toByteArray(Charsets.UTF_8))
+                        addEntry("dtc_scan_$ts.json",
+                            DriveExportBuilder.buildDtcJson(dtcScan.codes, dtcScan).toByteArray(Charsets.UTF_8))
+                    }
                 }
 
                 // Manifest (last entry — lists all files above)

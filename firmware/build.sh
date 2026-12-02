@@ -85,6 +85,11 @@ if [ -n "$RC_SUFFIX" ] && [[ "$BASE_BIN" == *-rc.* ]]; then
     echo "ERROR: the version ($BASE_BIN) already carries an RC suffix; drop --rc or change OPENRS_FW_VERSIONS"
     exit 1
 fi
+# The build stamp (+<commits since the release name was set>.g<commit>[.dirty]) goes into the version the firmware
+# reports, so an adapter and an export say exactly which build is flashed. The image name stays the release name.
+# OPENRS_FW_STAMP_REV (environment, optional) names the commit to stamp instead of HEAD (fw_version.py): CI's pull
+# request builds of GitHub's merge commit.
+BUILD_STAMP="$(python3 "$_HERE/patches/fw_version.py" "$TARGET" --stamp)" || { echo "ERROR: could not read the build stamp"; exit 1; }
 if [ -n "$RC_SUFFIX" ]; then
     OUTPUT_BIN="${BASE_BIN}-${RC_SUFFIX}.bin"
 else
@@ -111,6 +116,11 @@ log "Build target: $TARGET_DESC"
 log "Upstream tag: $WICAN_TAG"
 if [ -n "$RC_SUFFIX" ]; then
     log "RC suffix: $RC_SUFFIX → $OUTPUT_BIN"
+fi
+if [ -n "$BUILD_STAMP" ]; then
+    log "Build stamp: $BUILD_STAMP"
+else
+    warn "No build stamp (no git history here): the firmware reports the release name alone"
 fi
 
 # ── 1. Prerequisites ──────────────────────────────────────────────────────────
@@ -164,7 +174,7 @@ cp -r "$COMPONENTS_DIR/ble_transport" "$WICAN_DIR/components/"
 
 # ── 5. Apply source patches ───────────────────────────────────────────────────
 log "Applying source patches (target: $TARGET)..."
-python3 "$PATCHES_DIR/apply_patches.py" "$WICAN_DIR" --target "$TARGET"
+python3 "$PATCHES_DIR/apply_patches.py" "$WICAN_DIR" --target "$TARGET" --build-stamp "$BUILD_STAMP"
 
 # ── 5b. Touch patched files to guarantee rebuild ─────────────────────────────
 # Ninja/CMake tracks file timestamps. If apply_patches.py re-applies the same
@@ -250,6 +260,7 @@ cat > "$RELEASE_DIR/BUILD_MANIFEST_${TARGET}.json" <<MANIFEST
 {
   "target": "$TARGET",
   "firmware_version": "$FW_VERSION",
+  "build_stamp": "$BUILD_STAMP",
   "output_bin": "$OUTPUT_BIN",
   "upstream_tag": "$WICAN_TAG",
   "idf_target": "$IDF_TARGET",

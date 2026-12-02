@@ -127,8 +127,9 @@ object FuelEconomy {
 
         // ── Distance to empty ────────────────────────────────────────────
         val remainingFuelL = fuelPct / 100.0 * TANK_CAPACITY_L
-        val dte = if (avgL100 > 0.5) (remainingFuelL / avgL100) * 100.0
-                  else remainingFuelL / 15.0 * 100.0  // conservative fallback: 15 L/100km
+        // Only from the session's own average: without one there is no range (0.0, shown as "—" and "learning"). A
+        // fixed consumption figure was a guess shown as a reading (owner decision)
+        val dte = if (avgL100 > 0.5) (remainingFuelL / avgL100) * 100.0 else 0.0
 
         _state.value = EconomyState(
             instantL100km = instantL100.coerceIn(0.0, 99.9),

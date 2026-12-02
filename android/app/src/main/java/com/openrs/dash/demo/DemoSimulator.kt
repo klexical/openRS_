@@ -66,6 +66,7 @@ object DemoSimulator {
     /** Freshness tags the simulator writes — CAN-sourced THERMAL tags + every polled Mode 22 tag. */
     // Every tag CanDecoder stamps from CAN — incl. "driveMode", which drive-mode confirmation needs (demo dock)
     val CAN_TAGS = arrayOf(com.openrs.dash.data.LaunchControl.TAG_420, com.openrs.dash.data.LaunchControl.TAG_225, "oilTempC", "ptuTempC", "boostKpa", "escStatus", "driveMode", "coolantTempC", "intakeTempC", "ambientTempC", "speedKph",
+        "rpm", "throttlePct", "accelPedalPct", "lateralG", "longitudinalG", "wheelSpeeds", "brakePressure", "steeringAngle",
         com.openrs.dash.can.CanDecoder.MODE_DETAIL_TAG, com.openrs.dash.can.CanDecoder.MODE_RESOLVED_DETAIL_TAG,
         com.openrs.dash.can.CanDecoder.MODE_DETAIL_PAIR_TAG, com.openrs.dash.can.CanDecoder.MODE_RESOLVED_PAIR_TAG,
         com.openrs.dash.can.CanDecoder.MODE_RUN_PREV_TAG, com.openrs.dash.can.CanDecoder.ESC_FRAME_TAG, com.openrs.dash.can.CanDecoder.ESC_FRAME_PREV_TAG)
@@ -142,7 +143,9 @@ object DemoSimulator {
                 else -> next.markFresh(*CAN_TAGS, *OBD_TAGS, now = nowMs)
             }
             // The simulated mode is the current 0x1B0 run (#252: confirmations need the run to be the target)
-            next = next.copy(fieldLastUpdateMs = next.fieldLastUpdateMs
+            // A demo frame is a whole state and is never merged as a reply: it carries no decode numbers, so one scenario
+            // time always gives the same frame
+            next = next.copy(decodeSeq = emptyMap(), fieldLastUpdateMs = next.fieldLastUpdateMs
                 .filterKeys { !it.startsWith(com.openrs.dash.can.CanDecoder.MODE_RUN_PREFIX) } +
                 (com.openrs.dash.can.CanDecoder.modeRunTag(next.driveMode) to nowMs))
         }
