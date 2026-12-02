@@ -86,6 +86,12 @@ class FirmwareCommandException(text: String) : RuntimeException(text)
 interface FirmwareCommandSender {
     suspend fun setDriveMode(mode: Int): Result<Unit>
     suspend fun setEscMode(mode: Int): Result<Unit>
+    /**
+     * Returns once a command can be written at once. A caller that times the car's answer from its request
+     * ([executeDriveModeChange], [EscCommand]) calls this before it reads the car's state and takes its request time, so
+     * a wait inside the sender never uses up its confirmation window (#720). Never throws, except cancellation.
+     */
+    suspend fun readyToSend() {}
 }
 
 /**
@@ -98,7 +104,8 @@ interface FirmwareCommandSender {
  * A reply does not name its command, so one command is out at a time, and after a command that got no answer in
  * [REPLY_WAIT_MS] the next one is held until that answer arrives late (it is discarded) or [LATE_ANSWER_MS] have passed
  * since the unanswered write (#720): a late `OK` is never read as the next command's acceptance. An answer later than
- * that can still be misread. [clock] is a monotonic millisecond clock.
+ * that can still be misread. The hold is taken in [readyToSend], before the caller starts timing the car's answer.
+ * [clock] is a monotonic millisecond clock.
  */
 class BleFirmwareApi(
     private val connection: SlcanConnection,
@@ -114,16 +121,21 @@ class BleFirmwareApi(
     override suspend fun setEscMode(mode: Int): Result<Unit> =
         sendCommand("escMode", mode.toString())
 
+    override suspend fun readyToSend() = oneAtATime.withLock { awaitLateAnswer() }
+
+    /** An earlier command's answer may still be on its way: wait for it or for the end of its window, and discard it. */
+    private suspend fun awaitLateAnswer() {
+        val writtenAt = unansweredWriteAt ?: return
+        val left = LATE_ANSWER_MS - (clock() - writtenAt)
+        if (left > 0) withTimeoutOrNull(left) { connection.commandResponseChannel.receive() }
+        unansweredWriteAt = null
+    }
+
     private suspend fun sendCommand(key: String, value: String): Result<Unit> = oneAtATime.withLock {
         val transport = connection.transport
             ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NOT_CONNECTED))
 
-        // An earlier command's answer may still be on its way: wait for it or for the end of its window, and discard it
-        unansweredWriteAt?.let { writtenAt ->
-            val left = LATE_ANSWER_MS - (clock() - writtenAt)
-            if (left > 0) withTimeoutOrNull(left) { connection.commandResponseChannel.receive() }
-            unansweredWriteAt = null
-        }
+        awaitLateAnswer()   // a caller did this in readyToSend(); here for one that did not, or another command got in between
 
         // Drain any stale responses
         while (connection.commandResponseChannel.tryReceive().isSuccess) { }

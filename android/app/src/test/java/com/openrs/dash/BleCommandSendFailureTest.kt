@@ -357,4 +357,49 @@ class BleCommandSendFailureTest {
         assertTrue(api.setEscMode(1).isSuccess)
         assertTrue(testScheduler.currentTime - t < 1_000L)
     }
+
+    /** Runs [then] at [afterMs] after the adapter's [n]th AT+FRS write. */
+    private fun TestScope.afterWrite(link: Link, n: Int, afterMs: Long, then: () -> Unit) = backgroundScope.launch {
+        while (link.frsWrites < n) delay(10L)
+        delay(afterMs); then()
+    }
+
+    @Test fun `ESC asked right after an unanswered command - its window starts at its own write and the car confirms`() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.replyAfterMs = null
+        assertEquals(com.openrs.dash.can.FirmwareFailure.NO_REPLY, api.setDriveMode(1).exceptionOrNull()?.message)
+
+        link.first.replyAfterMs = 50L
+        afterWrite(link, 2, 1_500L) {                      // the car reports ESC Sport 1.5 s after the ESC command's write
+            val t = testScheduler.currentTime
+            car = car.copy(escStatus = EscStatus.PARTIAL, fieldLastUpdateMs = car.fieldLastUpdateMs +
+                mapOf(com.openrs.dash.can.CanDecoder.ESC_FRAME_TAG to t, com.openrs.dash.can.CanDecoder.ESC_FRAME_PREV_TAG to t - 20))
+        }
+        val outcome = esc(api, EscStatus.PARTIAL)
+        assertTrue("$outcome", outcome is EscCommand.Outcome.Confirmed)
+        assertTrue("timed from its own write: $outcome", (outcome as EscCommand.Outcome.Confirmed).afterMs < 2_500L)
+    }
+
+    @Test fun `drive mode asked right after an unanswered command - the request time is its own write's`() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.replyAfterMs = null
+        assertEquals(com.openrs.dash.can.FirmwareFailure.NO_REPLY, api.setEscMode(1).exceptionOrNull()?.message)
+
+        link.first.replyAfterMs = 50L
+        var secondWriteAt = -1L
+        afterWrite(link, 2, 0L) { secondWriteAt = testScheduler.currentTime }
+        afterWrite(link, 2, 3_000L) {
+            val d = com.openrs.dash.can.CanDecoder
+            car = car.copy(driveMode = DriveMode.SPORT, fieldLastUpdateMs = car.fieldLastUpdateMs +
+                (d.modeRunTag(DriveMode.SPORT) to testScheduler.currentTime)).markFresh("driveMode", d.MODE_RUN_PREV_TAG,
+                d.MODE_DETAIL_TAG, d.MODE_DETAIL_PAIR_TAG, d.MODE_RESOLVED_DETAIL_TAG, d.MODE_RESOLVED_PAIR_TAG,
+                now = testScheduler.currentTime)
+        }
+        assertEquals(DriveCommandResult.Success, driveMode(api))
+        val stamped = com.openrs.dash.can.DriveModeRequests.lastSentAtMs
+        assertTrue("the #628 request time ($stamped) is the held command's own write ($secondWriteAt), not the call",
+            secondWriteAt - stamped in 0L..100L)
+    }
 }
