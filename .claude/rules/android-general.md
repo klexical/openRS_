@@ -26,3 +26,9 @@ paths:
   drive free of snapshot state (`NoteFormState`, #253: its `isOpen` broke `ObserverNoteFormTest` only in a full run)
 - **Comments cite what a reader of the repository can open** — an issue number or a file in this repository. A spec,
   review or design note that lives outside the repository is not a reference: say the rule itself in the comment
+- **Logs, drives and positions stay out of Android backup and device transfer (#771, owner decision)** — the manifest
+  names `res/xml/data_extraction_rules.xml` (Android 12 and later) and `res/xml/backup_rules.xml` (earlier), which leave
+  out `files/diagnostics/`, `files/route_thumbs/` and the database; settings stay in. A new place that stores a log, a
+  drive, a position or anything from the car goes inside one of those, or gets its own exclude in both files and in
+  `BackupRulesTest`, which fails on a new folder under `filesDir`. Whether a phone honours the rules is Android's: no
+  backup or transfer has been run on a device or an emulator (#771)

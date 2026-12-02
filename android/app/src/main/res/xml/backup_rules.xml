@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 11 and earlier (#771): the same exclusions as data_extraction_rules.xml, in the older format, which covers
+    cloud backup and device transfer with one list. Change both files together (BackupRulesTest).
+-->
+<full-backup-content>
+    <exclude domain="file" path="diagnostics" />
+    <exclude domain="file" path="route_thumbs" />
+    <exclude domain="database" path="." />
+</full-backup-content>
