@@ -168,9 +168,13 @@ object ModeStageRules {
      */
     fun startStopOn(latched: Boolean?): Boolean? = latched?.not()
 
-    /** A start-stop chip can be tapped only to change a state the car reported, and only with a command path. */
-    fun startStopChipEnabled(latched: Boolean?, chipOn: Boolean, canControl: Boolean, hasCommandPath: Boolean): Boolean =
-        canControl && hasCommandPath && latched != null && startStopOn(latched) != chipOn
+    /**
+     * Both start-stop chips can be tapped once the car has reported its state, with a command path: the chip that differs
+     * from the car asks for one press, and either saves the choice the adapter keeps for each drive (owner: the choice
+     * persists; the adapter presses only when the car reads the other state).
+     */
+    fun startStopChipEnabled(latched: Boolean?, canControl: Boolean, hasCommandPath: Boolean): Boolean =
+        canControl && hasCommandPath && latched != null
 
     /** The line under the start-stop row: the request waiting, else what the car reports, else nothing (unknown). */
     fun startStopLine(latched: Boolean?, pendingOn: Boolean?): String? = when {
@@ -182,9 +186,13 @@ object ModeStageRules {
     /** From one tuned car (the owner's, not from Ford): with start-stop tuned out, the button still lights; hence "may". */
     const val START_STOP_TUNE_NOTE = "With start-stop tuned out, this may only change the button light"
 
+    /** The owner's ask: the adapter keeps the last choice and sets it at each drive start (firmware drive watch). */
+    const val START_STOP_KEEP_NOTE = "The adapter keeps your choice and sets it at the start of every drive"
+
     /** The snackbar after a start-stop request; null when the car confirmed it (the line under the row says so). */
     fun startStopOutcomeMessage(on: Boolean, o: StartStopCommand.Outcome): String? = when (o) {
-        is StartStopCommand.Outcome.Confirmed, StartStopCommand.Outcome.Already -> null
+        is StartStopCommand.Outcome.Confirmed -> null
+        StartStopCommand.Outcome.Already -> "Start-stop is already ${word(on)} — kept for every drive"
         is StartStopCommand.Outcome.NotConfirmed -> "Car still reports start-stop ${word(!on)}"
         StartStopCommand.Outcome.Refused -> "Start-stop state unknown — nothing sent"
         StartStopCommand.Outcome.Busy -> "The adapter is busy with another button press — try again"

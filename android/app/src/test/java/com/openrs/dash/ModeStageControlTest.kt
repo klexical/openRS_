@@ -27,6 +27,7 @@ import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.ModeStage
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -200,10 +201,9 @@ class ModeStageControlTest {
     }
     private fun withStartStop(latched: Boolean?) = car(DriveMode.NORMAL, EscStatus.ON).copy(startStop = StartStop(latched = latched))
 
-    @Test fun `start-stop on - one tap on OFF sends off, ON is not a button`() {
+    @Test fun `start-stop on - one tap on OFF sends off`() {
         val r = Recorder()
         val a = open(withStartStop(latched = false), r)
-        assertTrue("the reported state is not a button to press", disabled(a, "startStopButton_ON"))
         tap(a, "startStopButton_OFF")
         assertEquals(listOf(false), r.startStop)
     }
@@ -211,9 +211,16 @@ class ModeStageControlTest {
     @Test fun `start-stop off - one tap on ON sends on`() {
         val r = Recorder()
         val a = open(withStartStop(latched = true), r)
-        assertTrue(disabled(a, "startStopButton_OFF"))
         tap(a, "startStopButton_ON")
         assertEquals(listOf(true), r.startStop)
+    }
+
+    @Test fun `start-stop off - a tap on OFF sends off to save the choice (the adapter presses nothing)`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = true), r)
+        assertFalse("the reported state saves the choice", disabled(a, "startStopButton_OFF"))
+        tap(a, "startStopButton_OFF")
+        assertEquals(listOf(false), r.startStop)
     }
 
     @Test fun `start-stop unknown (no 0x2D8) - both buttons off, nothing sends`() {

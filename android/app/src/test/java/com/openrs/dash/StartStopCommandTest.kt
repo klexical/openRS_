@@ -84,11 +84,12 @@ class StartStopCommandTest {
         assertTrue(api.sent.isEmpty())
     }
 
-    @Test fun `already the asked state — nothing sent`() = runTest {
+    @Test fun `already the asked state — sent once to save the choice, no wait`() = runTest {
         frame(off = true)
         val api = Api()
         assertEquals(StartStopCommand.Outcome.Already, run(api, on = false))
-        assertTrue(api.sent.isEmpty())
+        assertEquals(listOf(false), api.sent)
+        assertEquals("no confirmation wait", 0L, testScheduler.currentTime)
     }
 
     @Test fun `no flip inside the window — not confirmed, one request only`() = runTest {

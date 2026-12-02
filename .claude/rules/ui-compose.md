@@ -73,9 +73,12 @@ paths:
   countdown is an estimate that holds short of the top and only CAN confirms. Any new car fact on the stage names its Ford
   source in `ModeStageRules` (owner: no guessed car facts)
 - **Start-stop on the Mode stage follows the car's report (#642, owner decisions)** — the START-STOP row is shown on
-  every car (no CAN sign of a tune) and its chips are off until 0x2D8 has arrived on this connection; a tap sends one
-  request only toward the other state, and only a 0x2D8 change confirms it (`StartStopCommand`, `ModeStageRules`). The
-  meaning of the bit (set = off) comes from the owner's light check and Ford's Focus manual, cited in `ModeStageRules`
+  every car (no CAN sign of a tune) and its chips are off until 0x2D8 has arrived on this connection. Either chip then
+  sends one request: the adapter saves it as the choice it applies at every drive start (owner: the choice persists)
+  and presses only when the car reads the other state; only a 0x2D8 change held 400 ms confirms a change
+  (`StartStopCommand`, `ModeStageRules`). The lit chip is the car's report, never the saved choice (the app does not
+  read it back). The meaning of the bit (set = off) comes from the owner's light check and Ford's Focus manual, cited
+  in `ModeStageRules`
 - **Header motion stays out of tests** — the closed control's breathing edge and arrow ripple run only while
   `AppHeader(stageHint = true)`, which MainActivity passes until the stage has been opened twice (`ModeStageHints`). The
   default is off so header goldens and fit tests never capture a moving frame (the LIVE pill's pulse already needs a mask)

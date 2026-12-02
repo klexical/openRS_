@@ -362,7 +362,7 @@ internal fun ModeStage(
                             val latched = if (connected) vs.startStop.latched else null
                             StartStopButtons(
                                 latched = latched, accent = accent, pending = pendingSs,
-                                enabledFor = { chipOn -> !busy && ModeStageRules.startStopChipEnabled(latched, chipOn, canTap, firmwareApi != null) },
+                                enabledFor = { !busy && ModeStageRules.startStopChipEnabled(latched, canTap, firmwareApi != null) },
                                 onTap = { requestStartStop(it) },
                             )
                             Spacer(Modifier.height(6.dp))
@@ -372,6 +372,8 @@ internal fun ModeStage(
                                     InstrumentMeta("Waiting for the car’s start-stop report (CAN 0x2D8) — buttons off until it arrives", color = Mid)
                                 else -> ModeStageRules.startStopLine(latched, pendingSs)?.let { InstrumentMeta(it, color = Mid) }
                             }
+                            Spacer(Modifier.height(2.dp))
+                            InstrumentMeta(ModeStageRules.START_STOP_KEEP_NOTE)
                             Spacer(Modifier.height(2.dp))
                             InstrumentMeta(ModeStageRules.START_STOP_TUNE_NOTE)
                             Spacer(Modifier.height(12.dp))
@@ -666,7 +668,7 @@ private fun EscButtons(
 @Composable
 private fun StartStopButtons(
     latched: Boolean?, accent: Color, pending: Boolean?,
-    enabledFor: (Boolean) -> Boolean,
+    enabledFor: () -> Boolean,
     onTap: (Boolean) -> Unit,
 ) {
     val reportedOn = ModeStageRules.startStopOn(latched)
@@ -674,7 +676,7 @@ private fun StartStopButtons(
         listOf(true, false).forEach { chipOn ->
             val on = reportedOn == chipOn
             val isPending = pending == chipOn
-            val enabled = enabledFor(chipOn)
+            val enabled = enabledFor()
             val edge by animateColorAsState(if (on || isPending) accent else Brd, tween(250), label = "ssEdge")
             Box(
                 Modifier.weight(1f).heightIn(min = 48.dp)

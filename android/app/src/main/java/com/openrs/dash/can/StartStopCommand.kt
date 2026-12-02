@@ -7,8 +7,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Start-stop on / off with confirmation from the car (#642, owner decisions). The car's state is CAN 0x2D8 byte 0 bit 7
  * ([com.openrs.dash.data.StartStop.latched]: set = switched off, the button lit). The app sends nothing while that state
- * is unknown or already the one asked for; the firmware also reads 0x2D8 itself and presses the 0x260 button at most
- * once. The adapter's OK is acceptance only: success is the car reading the asked state on the same connection within
+ * is unknown; when the car already reads the asked state it sends the request without waiting, so the adapter saves the
+ * choice it keeps for every drive (owner: the choice persists) and presses nothing. The firmware also reads 0x2D8
+ * itself and presses the 0x260 button at most once. The adapter's OK is acceptance only: success is the car reading the asked state on the same connection within
  * [WINDOW_MS], held for [HOLD_MS] (a press the car counts twice flips the bit and flips it back; the firmware needs two
  * 0x2D8 frames in a row too). Since a request goes out only while the car reads the other state, reading the asked state
  * later can only follow a change after the request. One request at a time in the app.
@@ -19,7 +20,7 @@ object StartStopCommand {
         data class Confirmed(val afterMs: Long) : Outcome
         /** Accepted, but 0x2D8 still read the other state when [waitedMs] ran out. */
         data class NotConfirmed(val waitedMs: Long) : Outcome
-        /** The car already reads the asked state: nothing sent. */
+        /** The car already reads the asked state: sent only to save the choice (the adapter presses nothing). */
         data object Already : Outcome
         /** Nothing sent: the car's start-stop state is unknown (no 0x2D8 on this connection). */
         data object Refused : Outcome
@@ -54,7 +55,6 @@ object StartStopCommand {
         if (api == null) return Outcome.Unsupported
         val wantLatched = !on   // latched = switched off
         val now = state().startStop.latched ?: return Outcome.Refused
-        if (now == wantLatched) return Outcome.Already
         if (!inFlight.compareAndSet(false, true)) return Outcome.Busy
         try {
             val link = connectionId()
@@ -62,6 +62,7 @@ object StartStopCommand {
             api.setStartStop(on).exceptionOrNull()?.let { e ->
                 return if (e is BusyException) Outcome.Busy else Outcome.Failed(FirmwareFailure.textOf(e))   // fixed text (#604)
             }
+            if (now == wantLatched) return Outcome.Already
             var heldSince = -1L
             while (true) {
                 val vs = state()
@@ -87,7 +88,7 @@ object StartStopCommand {
         return when (o) {
             is Outcome.Confirmed -> "CONFIRMED start-stop $asked by CAN 0x2D8 (${o.afterMs} ms)"
             is Outcome.NotConfirmed -> "NOT CONFIRMED — adapter accepted start-stop $asked, 0x2D8 didn't read it in ${o.waitedMs} ms"
-            Outcome.Already -> "ALREADY — 0x2D8 reads start-stop $asked: nothing sent"
+            Outcome.Already -> "ALREADY — 0x2D8 reads start-stop $asked: sent to save the choice, nothing to press"
             Outcome.Refused -> "REFUSED — start-stop state unknown (no 0x2D8 report): nothing sent"
             Outcome.Busy -> "BUSY — a 0x260 press is already in progress"
             is Outcome.Failed -> "FAILED — ${o.message}"

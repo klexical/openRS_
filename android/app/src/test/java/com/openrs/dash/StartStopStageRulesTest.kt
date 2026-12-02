@@ -17,12 +17,12 @@ class StartStopStageRulesTest {
         assertNull(ModeStageRules.startStopOn(null))
     }
 
-    @Test fun `a chip changes only a reported state, with a command path`() {
-        assertTrue(ModeStageRules.startStopChipEnabled(latched = false, chipOn = false, canControl = true, hasCommandPath = true))
-        assertFalse("the reported state", ModeStageRules.startStopChipEnabled(false, chipOn = true, canControl = true, hasCommandPath = true))
-        assertFalse("unknown", ModeStageRules.startStopChipEnabled(null, chipOn = false, canControl = true, hasCommandPath = true))
-        assertFalse("view only", ModeStageRules.startStopChipEnabled(false, chipOn = false, canControl = false, hasCommandPath = true))
-        assertFalse("no firmware", ModeStageRules.startStopChipEnabled(false, chipOn = false, canControl = true, hasCommandPath = false))
+    @Test fun `both chips can be tapped once the car reported, with a command path`() {
+        assertTrue(ModeStageRules.startStopChipEnabled(latched = false, canControl = true, hasCommandPath = true))
+        assertTrue("the reported state saves the choice", ModeStageRules.startStopChipEnabled(true, canControl = true, hasCommandPath = true))
+        assertFalse("unknown", ModeStageRules.startStopChipEnabled(null, canControl = true, hasCommandPath = true))
+        assertFalse("view only", ModeStageRules.startStopChipEnabled(false, canControl = false, hasCommandPath = true))
+        assertFalse("no firmware", ModeStageRules.startStopChipEnabled(false, canControl = true, hasCommandPath = false))
     }
 
     @Test fun `the line under the row - waiting, then what the car reports`() {
@@ -41,6 +41,13 @@ class StartStopStageRulesTest {
         assertEquals("Start-stop state unknown — nothing sent",
             ModeStageRules.startStopOutcomeMessage(true, StartStopCommand.Outcome.Refused))
     }
+
+    @Test fun `already in the asked state says the choice is kept`() =
+        assertEquals("Start-stop is already off — kept for every drive",
+            ModeStageRules.startStopOutcomeMessage(false, StartStopCommand.Outcome.Already))
+
+    @Test fun `the keep note says the adapter keeps the choice`() =
+        assertEquals("The adapter keeps your choice and sets it at the start of every drive", ModeStageRules.START_STOP_KEEP_NOTE)
 
     @Test fun `the tune note says what it is`() =
         assertEquals("With start-stop tuned out, this may only change the button light", ModeStageRules.START_STOP_TUNE_NOTE)
