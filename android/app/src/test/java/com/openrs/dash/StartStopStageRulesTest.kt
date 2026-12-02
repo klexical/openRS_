@@ -43,5 +43,5 @@ class StartStopStageRulesTest {
     }
 
     @Test fun `the tune note says what it is`() =
-        assertEquals("With start-stop tuned out, this only changes the button light", ModeStageRules.START_STOP_TUNE_NOTE)
+        assertEquals("With start-stop tuned out, this may only change the button light", ModeStageRules.START_STOP_TUNE_NOTE)
 }

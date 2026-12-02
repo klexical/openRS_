@@ -179,8 +179,8 @@ object ModeStageRules {
         else -> null
     }
 
-    /** What the owner told us of their tuned car (not from Ford): with start-stop tuned out, the button still lights. */
-    const val START_STOP_TUNE_NOTE = "With start-stop tuned out, this only changes the button light"
+    /** From one tuned car (the owner's, not from Ford): with start-stop tuned out, the button still lights; hence "may". */
+    const val START_STOP_TUNE_NOTE = "With start-stop tuned out, this may only change the button light"
 
     /** The snackbar after a start-stop request; null when the car confirmed it (the line under the row says so). */
     fun startStopOutcomeMessage(on: Boolean, o: StartStopCommand.Outcome): String? = when (o) {
