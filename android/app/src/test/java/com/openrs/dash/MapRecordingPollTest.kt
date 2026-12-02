@@ -57,7 +57,8 @@ class MapRecordingPollTest {
         advanceTimeBy(80_000L)                                            // 20 s start delay + ~25 cycles
         val (tipOn, mapOn) = counts(run.transport.writes)
         assertTrue("the fast group ran ($tipOn)", tipOn >= 15)
-        assertTrue("recording: MAP every cycle ($mapOn MAP vs $tipOn TIP)", mapOn >= tipOn - 1)
+        // TIP is asked twice per cycle (#736), MAP once
+        assertTrue("recording: MAP every cycle ($mapOn MAP vs $tipOn TIP)", mapOn >= tipOn / 2 - 1)
         recording = false                                                 // STOP
         advanceTimeBy(3_000L)                                             // the batch in flight finishes
         val before = run.transport.writes.size

@@ -60,11 +60,13 @@ object BoostRule {
     const val POLICY = "rc7-boost-v3"
     const val CAN_FRESH_MS = 3_000L
     /**
-     * TIP counts as fresh for one missed reply at the recording batch period: two batches, plus the slot the missed
-     * request holds on a link whose writes report sent (the poller waits up to [PcmRequestLedger.REPLY_WINDOW_MS] for its
-     * reply instead of the 150 ms gap): 2 × 1.35 s + 0.3 s = 3 s (#357: over Bluetooth 10–30 % of the fast group's replies
-     * were missing, and the former 2.5 s switched the recorded source to CAN 0x0F8 and back on every miss). A real loss of
-     * TIP still switches it, before the recorder's own 4 s limit (#279, 2 × PolledFreshness.FAST_REFRESH_MS).
+     * TIP counts as fresh for two recording batches plus the slot a missed request holds on a link whose writes report
+     * sent (the poller waits up to [PcmRequestLedger.REPLY_WINDOW_MS] for its reply instead of the 150 ms gap):
+     * 2 × 1.5 s + 0.3 s = 3.3 s. TIP is asked twice per batch (#736, [PcmPollSchedule.tipTwice]), so that is three missed
+     * TIP replies in a row on a link paced by the gap (Bluetooth GATT 13, where about 29 % went unanswered, in runs of two
+     * and three), two on a reply-waiting link. History: #357 (2.5 s switched the source on every miss), #736 (TIP once per
+     * batch: two misses in a row still did). A real loss of TIP still switches it, before the recorder's own 4 s limit
+     * (#279, 2 × PolledFreshness.FAST_REFRESH_MS).
      */
     val TIP_FRESH_MS: Long = 2 * PcmPollSchedule.recordingBatchMs() + PcmRequestLedger.REPLY_WINDOW_MS
     const val LINK_FRESH_MS = 2_000L
