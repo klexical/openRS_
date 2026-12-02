@@ -82,9 +82,9 @@ export function TripPanel() {
   const hasThrottle = points.some((p) => p.throttlePct >= 0)
   const hasTpmsPress = points.some((p) => p.tirePressLF >= 0 || p.tirePressRF >= 0)
   const hasTpmsTemp = points.some((p) => p.tireTempLF > -90 || p.tireTempRF > -90)
-  const hasBrake = points.some((p) => p.brakePressure > 0)
-  const hasSteering = points.some((p) => p.steeringAngle !== 0)
-  const hasLongG = points.some((p) => p.longG !== 0)
+  const hasBrake = points.some((p) => (p.brakePressure ?? 0) > 0)
+  const hasSteering = points.some((p) => p.steeringAngle != null && p.steeringAngle !== 0)
+  const hasLongG = points.some((p) => p.longG != null && p.longG !== 0)
 
   const syncId = 'trip-charts'
   // #416 ticket 2: every chart shows the page's one range; a brush is a writer of it (seconds here, as the rows' times)
@@ -304,7 +304,7 @@ export function TripPanel() {
 
       <SectionLabel>RPM Distribution</SectionLabel>
       <Histogram
-        values={points.map((p) => p.rpm)}
+        values={points.map((p) => p.rpm).filter((v): v is number => v != null)}
         bins={14}
         color={colors.cyan}
         xLabel="RPM"

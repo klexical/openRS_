@@ -26,17 +26,18 @@ export interface KpiDelta {
 export interface NormalizedPoint {
   /** 0..1 fraction through the session. */
   t: number
-  rpm: number
+  /** null = no current reading at the point (#722), a gap in the line; the same for the other car values below. */
+  rpm: number | null
   /** Only the session's primary boost measurement (lib/boost.ts); other sources / no reading → null (a gap). */
   boostPsi: number | null
   speedKph: number | null
   coolantC: number | null
   oilTempC: number | null
-  latG: number
-  longG: number
+  latG: number | null
+  longG: number | null
   throttlePct: number | null
-  brakePressure: number
-  steeringAngle: number
+  brakePressure: number | null
+  steeringAngle: number | null
 }
 
 /**

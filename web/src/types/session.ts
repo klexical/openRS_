@@ -93,7 +93,9 @@ export interface TripPoint {
   ts: number         // epoch ms
   lat: number
   lng: number
-  rpm: number
+  /** null = no current reading at the point (#722: an empty cell; never 0 for "none"). The same for latG, longG, the wheel
+   *  speeds, brakePressure and steeringAngle. Exports from before #722 always hold a value. */
+  rpm: number | null
   /** Gauge psi, or null when the point has no reading (#207 — never 0 for "none"). */
   boostPsi: number | null
   /** Which measurement boostPsi is (lib/boost.ts); null / absent = source not recorded (older exports). */
@@ -105,13 +107,13 @@ export interface TripPoint {
   rduTempC: number
   ptuTempC: number
   ambientC: number
-  latG: number
-  longG: number
+  latG: number | null
+  longG: number | null
   fuelPct: number
-  wheelSpeedFL: number
-  wheelSpeedFR: number
-  wheelSpeedRL: number
-  wheelSpeedRR: number
+  wheelSpeedFL: number | null
+  wheelSpeedFR: number | null
+  wheelSpeedRL: number | null
+  wheelSpeedRR: number | null
   driveMode: string
   awdTorqueL: number
   awdTorqueR: number
@@ -125,8 +127,8 @@ export interface TripPoint {
   tireTempRF: number
   tireTempLR: number
   tireTempRR: number
-  brakePressure: number
-  steeringAngle: number
+  brakePressure: number | null
+  steeringAngle: number | null
   raceReady: boolean
   /**
    * Barometric pressure, kPa absolute (#416 ticket 6); null = no reading at this point. Absent on points stored before

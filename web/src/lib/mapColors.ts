@@ -55,6 +55,7 @@ export function pointColor(point: TripPoint, mode: ColorMode, boostSource: Boost
       return colors.orange
 
     case 'latG':
+      if (point.latG == null) return colors.dim   // no current reading (#722)
       if (Math.abs(point.latG) < 0.3) return colors.cyan
       if (Math.abs(point.latG) < 0.6) return colors.ok
       if (Math.abs(point.latG) < 0.9) return colors.warn

@@ -357,6 +357,8 @@ async function parseTripDataFromCsv(zip: JSZip, csvFile: string): Promise<TripDa
       )
     }
     for (const key of [tsKey, 'rpm']) {
+      // #722: an empty rpm is a point recorded with no current RPM reading, not a damaged row
+      if (key === 'rpm' && row[key] === '') continue
       if (!/^-?\d+(\.\d+)?$/.test(row[key])) {
         throw new ImportError(`CSV ${csvFile} row ${lineNo}: ${key} "${row[key]}" is not a number.`)
       }
@@ -398,12 +400,25 @@ function parseSpeed(row: Record<string, string>): number | null {
   return Number.isFinite(kph) ? kph : null
 }
 
+/**
+ * A car value's cell (#722). From #722 the app writes an empty cell for a point recorded while the value's frames had
+ * stopped arriving: that is no reading (null), never 0. A column the export does not have reads as [absent], as before.
+ */
+function carValue(row: Record<string, string>, keys: string[], absent: number): number | null {
+  const key = keys.find((k) => k in row)
+  if (key === undefined) return absent
+  const raw = row[key].trim()
+  if (raw === '') return null
+  const v = parseFloat(raw)
+  return Number.isFinite(v) ? v : null
+}
+
 function parseTripRow(row: Record<string, string>): TripPoint {
   return {
     ts: parseFloat(row['timestamp_ms'] || row['timestamp'] || row['ts'] || '0'),
     lat: parseFloat(row['lat'] || '0'),
     lng: parseFloat(row['lng'] || row['lon'] || '0'),
-    rpm: parseFloat(row['rpm'] || '0'),
+    rpm: carValue(row, ['rpm'], 0),
     ...parseBoost(row),
     speedKph: parseSpeed(row),
     coolantC: parseFloat(row['coolantC'] || row['coolant_c'] || '-99'),
@@ -411,13 +426,13 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     rduTempC: parseFloat(row['rduTempC'] || row['rdu_c'] || row['rdu_temp_c'] || '-99'),
     ptuTempC: parseFloat(row['ptuTempC'] || row['ptu_c'] || row['ptu_temp_c'] || '-99'),
     ambientC: parseFloat(row['ambientC'] || row['ambient_c'] || '-99'),
-    latG: parseFloat(row['latG'] || row['lateral_g'] || row['lat_g'] || '0'),
-    longG: parseFloat(row['longG'] || row['longitudinal_g'] || row['long_g'] || '0'),  // T0F: fixed
+    latG: carValue(row, ['latG', 'lateral_g', 'lat_g'], 0),
+    longG: carValue(row, ['longG', 'longitudinal_g', 'long_g'], 0),
     fuelPct: parseFloat(row['fuelPct'] || row['fuel_pct'] || '-1'),
-    wheelSpeedFL: parseFloat(row['wheelSpeedFL'] || row['wheel_fl_kph'] || row['ws_fl'] || '0'),
-    wheelSpeedFR: parseFloat(row['wheelSpeedFR'] || row['wheel_fr_kph'] || row['ws_fr'] || '0'),
-    wheelSpeedRL: parseFloat(row['wheelSpeedRL'] || row['wheel_rl_kph'] || row['ws_rl'] || '0'),
-    wheelSpeedRR: parseFloat(row['wheelSpeedRR'] || row['wheel_rr_kph'] || row['ws_rr'] || '0'),
+    wheelSpeedFL: carValue(row, ['wheelSpeedFL', 'wheel_fl_kph', 'ws_fl'], 0),
+    wheelSpeedFR: carValue(row, ['wheelSpeedFR', 'wheel_fr_kph', 'ws_fr'], 0),
+    wheelSpeedRL: carValue(row, ['wheelSpeedRL', 'wheel_rl_kph', 'ws_rl'], 0),
+    wheelSpeedRR: carValue(row, ['wheelSpeedRR', 'wheel_rr_kph', 'ws_rr'], 0),
     driveMode: row['driveMode'] || row['drive_mode'] || 'NORMAL',
     awdTorqueL: parseFloat(row['awdTorqueL'] || row['awd_torque_l'] || '0'),
     awdTorqueR: parseFloat(row['awdTorqueR'] || row['awd_torque_r'] || '0'),
@@ -431,8 +446,8 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     tireTempRF: parseFloat(row['tireTempRF'] || row['tire_temp_rf_c'] || '-99'),
     tireTempLR: parseFloat(row['tireTempLR'] || row['tire_temp_lr_c'] || '-99'),
     tireTempRR: parseFloat(row['tireTempRR'] || row['tire_temp_rr_c'] || '-99'),
-    brakePressure: parseFloat(row['brakePressure'] || row['brake_pressure'] || '0'),      // T1A
-    steeringAngle: parseFloat(row['steeringAngle'] || row['steering_angle'] || '0'),      // T1A
+    brakePressure: carValue(row, ['brakePressure', 'brake_pressure'], 0),
+    steeringAngle: carValue(row, ['steeringAngle', 'steering_angle'], 0),
     raceReady: (row['raceReady'] || row['race_ready'] || 'false') === 'true',             // T1A
     baroKpa: parseBaro(row),                                                              // #416 ticket 6
     ...parseBoostControl(row),                                                            // #416 ticket 7
@@ -644,12 +659,15 @@ function computeSummary(points: TripPoint[]): TripSummary {
     distanceKm += haversine(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng)
   }
 
-  const rpmArr = points.map((p) => p.rpm)
+  // #722: points with no current reading of a value take no part in its average or its peak
+  const rpmPts = points.filter((p) => p.rpm != null)
+  const rpmArr = rpmPts.map((p) => p.rpm!)
   // #515: points with no speed reading take no part in the average, the top speed or the speed peak
   const speedPts = points.filter((p) => p.speedKph != null)
   const speedArr = speedPts.map((p) => p.speedKph!)
-  const latGArr = points.map((p) => Math.abs(p.latG))
-  const longGArr = points.map((p) => Math.abs(p.longG))
+  const latGPts = points.filter((p) => p.latG != null)
+  const latGArr = latGPts.map((p) => Math.abs(p.latG!))
+  const longGArr = points.filter((p) => p.longG != null).map((p) => Math.abs(p.longG!))
   const coolantArr = points.map((p) => p.coolantC).filter((v) => v > -90)
   const oilArr = points.map((p) => p.oilTempC).filter((v) => v > -90)
 
@@ -668,7 +686,7 @@ function computeSummary(points: TripPoint[]): TripSummary {
       peakEvents.push({ type, value: maxVal, ts: pts[idx].ts, lat: pts[idx].lat, lng: pts[idx].lng })
     }
   }
-  addPeak('rpm', rpmArr, points)
+  if (rpmArr.length > 0) addPeak('rpm', rpmArr, rpmPts)
   // #207: one boost peak per measurement (TIP, CAN 0x0F8, source not recorded) — never one max across them; points
   // without a reading take no part
   const boostGroups = new Map<string, TripPoint[]>()
@@ -687,7 +705,7 @@ function computeSummary(points: TripPoint[]): TripSummary {
         (!source && !peakBoost.source && best.boostPsi! > peakBoost.psi)) peakBoost = { psi: best.boostPsi!, source }
   }
   if (speedArr.length > 0) addPeak('speed', speedArr, speedPts)
-  addPeak('latG', latGArr.map((_, i) => Math.abs(points[i].latG)), points)
+  if (latGArr.length > 0) addPeak('latG', latGArr, latGPts)
 
   return {
     distanceKm,
@@ -695,11 +713,11 @@ function computeSummary(points: TripPoint[]): TripSummary {
     durationMs,
     fuelUsedL: computeFuelUsedL(points),
     avgSpeedKph: avg(speedArr),
-    peakRpm: Math.max(...rpmArr),
+    peakRpm: rpmArr.length > 0 ? Math.max(...rpmArr) : 0,
     peakBoostPsi: peakBoost?.psi ?? null,
     peakBoostSource: peakBoost?.source ?? null,
-    peakLatG: Math.max(...latGArr),
-    peakLongG: Math.max(...longGArr),
+    peakLatG: latGArr.length > 0 ? Math.max(...latGArr) : 0,
+    peakLongG: longGArr.length > 0 ? Math.max(...longGArr) : 0,
     peakSpeedKph: speedArr.length > 0 ? Math.max(...speedArr) : 0,
     peakCoolantC: coolantArr.length > 0 ? Math.max(...coolantArr) : -99,
     peakOilTempC: oilArr.length > 0 ? Math.max(...oilArr) : -99,
