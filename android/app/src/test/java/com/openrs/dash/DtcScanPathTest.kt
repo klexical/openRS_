@@ -123,6 +123,7 @@ class DtcScanPathTest {
         assertEquals(listOf("P0123"), r.codes.map { it.code })
         val notes = com.openrs.dash.diagnostics.DiagnosticLogger.sessionEvents.filter { it.type == "DTC" }.map { it.message }
         assertTrue("the session log says one record was left out: $notes", notes.any { "BCM" in it && "1 record" in it })
+        assertTrue("and names it with its status byte: $notes", notes.any { "U0100-00 status 0x50" in it })
     }
 
     @Test fun `all modules valid with zero records — COMPLETE, no codes`() = runTest {

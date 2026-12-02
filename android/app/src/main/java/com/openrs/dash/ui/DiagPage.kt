@@ -438,7 +438,7 @@ import kotlin.math.roundToInt
                                 dtcClearing && com.openrs.dash.demo.DemoMode.isActive ->
                                     "Demo: clearing simulated fault codes — nothing is sent to the car..."
                                 dtcClearing -> "Sending UDS 0x14 to all modules — do not disconnect..."
-                                else        -> "Reads active, pending, and permanent fault codes from all modules."
+                                else        -> DTC_SCAN_HINT
                             },
                             9.sp, Dim, modifier = Modifier.padding(bottom = 6.dp)
                         )
@@ -705,9 +705,7 @@ import kotlin.math.roundToInt
                             "Demo mode: clears the simulated fault list only. Nothing is sent to the car.\n\n" +
                             "Each simulated module ($modules) acknowledges, as the real ECUs would."
                         else
-                            "This sends UDS Service 0x14 to all ${com.openrs.dash.diagnostics.DtcScanner.MODULES.size} " +
-                            "ECU modules ($modules) to clear stored, pending, and permanent DTCs.\n\n" +
-                            "Cleared codes may return if the underlying condition persists.",
+                            dtcClearBody(com.openrs.dash.diagnostics.DtcScanner.MODULES.size, modules),
                         fontFamily = ShareTechMono, fontSize = 11.sp
                     )
                 },
@@ -1082,6 +1080,18 @@ import kotlin.math.roundToInt
  * bit set while it runs. Any other value is shown raw and marked unidentified. Byte 0, which the old labels read, is not an
  * engine status (0xC0 with the engine off, 0xC0 / 0xC4 while running).
  */
+/**
+ * DIAG's line under the scan button and the clear dialog's text. They name the statuses the scan shows
+ * ([com.openrs.dash.data.DtcStatus]): "confirmed", not "permanent". A permanent code is one a clear cannot remove, and
+ * this scan does not read that class (#745).
+ */
+internal const val DTC_SCAN_HINT = "Reads active, pending, and confirmed fault codes from all modules."
+
+internal fun dtcClearBody(moduleCount: Int, modules: String): String =
+    "This sends UDS Service 0x14 to all $moduleCount " +
+    "ECU modules ($modules) to clear stored, pending, and confirmed DTCs.\n\n" +
+    "Cleared codes may return if the underlying condition persists."
+
 internal fun engineStatusLabel(v: Int): String = when {
     v < 0          -> "—"
     v == 0x02      -> "Off"

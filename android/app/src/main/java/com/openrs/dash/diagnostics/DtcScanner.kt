@@ -99,12 +99,20 @@ class DtcScanner(private val ctx: Context) {
             }
         }
 
-        /** How many records of a positive reply [parsePayload] leaves out because no fault bit is set ([reportsFault]). */
-        internal fun recordsWithoutFault(payload: ByteArray): Int {
-            var n = 0
-            forEachRecord(payload) { _, _, _, status -> if (!reportsFault(status)) n++ }
-            return n
+        /**
+         * The records of a positive reply that [parsePayload] leaves out because no fault bit is set ([reportsFault]),
+         * each as "<code>-<failure type> status 0x<status byte>".
+         */
+        internal fun recordsWithoutFault(payload: ByteArray): List<String> {
+            val out = mutableListOf<String>()
+            forEachRecord(payload) { high, mid, failure, status ->
+                if (!reportsFault(status)) out += "%s-%02X status 0x%02X".format(java.util.Locale.ROOT, decodeDtcCode(high, mid), failure, status)
+            }
+            return out
         }
+
+        /** How many left-out records the session log names per module; the rest are counted only. */
+        private const val LEFT_OUT_NAMED = 8
 
         /**
          * Parse a UDS 0x19/02 response payload into [DtcResult] records.
@@ -165,9 +173,11 @@ class DtcScanner(private val ctx: Context) {
             val (codes, statuses) = interpret(modules, raw)
             raw.payloads.forEach { (name, payload) ->
                 val reply = DtcReply.classify(payload)
-                if (reply == DtcReply.Positive) recordsWithoutFault(payload).takeIf { it > 0 }?.let { n ->
-                    // #745: the count is the evidence of whether this car's modules report "test not completed" records
-                    DiagnosticLogger.event("DTC", "$name: $n record${if (n == 1) "" else "s"} with no fault bit set left out")
+                if (reply == DtcReply.Positive) recordsWithoutFault(payload).takeIf { it.isNotEmpty() }?.let { left ->
+                    // #745: the evidence of whether this car's modules report "test not completed" records. The export
+                    // keeps no raw scan reply, so the first few are named with their status byte
+                    DiagnosticLogger.event("DTC", "$name: ${left.size} record${if (left.size == 1) "" else "s"} with no fault bit set left out: " +
+                        left.take(LEFT_OUT_NAMED).joinToString(", ") + if (left.size > LEFT_OUT_NAMED) ", …" else "")
                 }
                 if (reply is DtcReply.Negative) DiagnosticLogger.event("DTC", "$name refused 0x19 02 — NRC 0x%02X".format(reply.nrc))
                 else if (reply == DtcReply.Malformed) DiagnosticLogger.event("DTC", "$name malformed reply: " +

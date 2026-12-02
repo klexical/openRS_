@@ -209,7 +209,7 @@ class DtcScannerTest {
         assertEquals(faults.toList(), statusesListed(*faults))
     }
 
-    @Test fun `recordsWithoutFault counts the records parsePayload leaves out (#745)`() {
+    @Test fun `recordsWithoutFault names the records parsePayload leaves out (#745)`() {
         val payload = byteArrayOf(
             0x59, 0x02, 0xFF.toByte(),
             0x01, 0x23, 0x00, 0x09,          // P0123, failed + confirmed
@@ -218,7 +218,7 @@ class DtcScannerTest {
             0x01, 0x71, 0x00, 0x10,          // P0171, test not completed since the last clear only
         )
         assertEquals(listOf("P0123"), DtcScanner.parsePayload("PCM", payload).map { it.code })
-        assertEquals(2, DtcScanner.recordsWithoutFault(payload))
+        assertEquals(listOf("U0100-00 status 0x50", "P0171-00 status 0x10"), DtcScanner.recordsWithoutFault(payload))
     }
 
     @Test fun `a confirmed code is called Confirmed, under the stored name PERMANENT (#745)`() {
@@ -227,6 +227,15 @@ class DtcScannerTest {
         assertEquals(listOf("ACTIVE", "PENDING", "PERMANENT", "UNKNOWN"), DtcStatus.entries.map { it.name })
         assertTrue(DtcStatus.PERMANENT.explanation, "clear" in DtcStatus.PERMANENT.explanation &&
             "Will not clear" !in DtcStatus.PERMANENT.explanation)
+    }
+
+    @Test fun `DIAG's scan line and clear dialog say confirmed, never permanent (#745)`() {
+        // A permanent code is one a clear cannot remove; the scan does not read that class and the clear cannot remove it
+        val texts = listOf(com.openrs.dash.ui.DTC_SCAN_HINT, com.openrs.dash.ui.dtcClearBody(6, "PCM, BCM"))
+        texts.forEach { text ->
+            assertTrue(text, "confirmed" in text)
+            assertTrue(text, !text.contains("permanent", ignoreCase = true))
+        }
     }
 
     @Test fun `parsePayload trailing incomplete record ignored and the reply classified malformed`() {

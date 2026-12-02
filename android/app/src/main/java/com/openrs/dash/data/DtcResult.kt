@@ -7,7 +7,7 @@ package com.openrs.dash.data
  * @param code     The formatted DTC string (e.g. "P0234").
  * @param description Human-readable fault description, or empty if the code
  *                   is not in the bundled database.
- * @param status   Whether the fault is active, pending, or permanent.
+ * @param status   Whether the fault is active, pending or confirmed ([DtcStatus]).
  * @param freezeFrame Snapshot of vehicle state at fault occurrence (null if not captured).
  */
 data class DtcResult(
