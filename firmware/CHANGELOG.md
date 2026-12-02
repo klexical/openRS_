@@ -4,6 +4,21 @@ All notable changes to the openrs-fw firmware are documented here.
 
 ---
 
+## Unreleased — source only (not flashed)
+
+Version text: USB v1.63-rc.1 / PRO v1.4-rc.1, so an export tells this build from the USB v1.62 / PRO v1.3 one that was built and never flashed ([#694](https://github.com/klexical/openRS_/issues/694)). It holds every fix of the section below.
+
+### Fixed
+- **A drive-mode change from Track always went to a wrong mode first** — `FRS_DM_GUI_OPEN_BIT` (0x305 byte 4, mask 0x10) was read as "the mode list is already open" and the opening press was skipped when it was set. In a captured session the bit was set exactly while the car was in Track, so every request from Track was one press short (Track to Sport went through Normal, Track to Normal through Drift). The opening press is now always sent and the constant is gone. Host-tested (`tests/test_dm_press.c` in `tests/run.sh`). Not flashed — no vehicle test. ([#694](https://github.com/klexical/openRS_/issues/694))
+- **A simulated drive-mode press sometimes moved the list two steps** — a press was the 0x305 template with the button bit set, sent every 10 ms for 300 ms, while the car's own module went on sending "not pressed" about every 87 ms, so 3 or 4 real frames landed inside each press; in the captured session about 1 press in 9 counted twice (a three-step change then went a full circle and read as "nothing happened"). A press now starts on a real 0x305 frame, answers it and the next one at once with a pressed copy, sends a pressed frame every 10 ms in between and stops 50 ms after the second, so the third real frame is the release: about 175 ms, with no free-running burst (`FRS_DM_PRESS_*`). Why the car counted twice is not proven; `tests/test_dm_press.c` models two receivers that each reproduce it with the old press. A press is not sent when no real 0x305 frame arrives within 500 ms. Not flashed — no vehicle test. ([#694](https://github.com/klexical/openRS_/issues/694))
+- **A change that read as "nothing happened" was never retried** — with no mode change 6 s after the presses the sequence ended, on the first try too. It is now retried once like a wrong landing (`FRS_DM_MAX_ATTEMPTS` stays 2). Host-tested. Not flashed — no vehicle test. ([#694](https://github.com/klexical/openRS_/issues/694))
+- **The adapter could stay deaf after a button press** — in the captured session reception stopped for 43 s about 5 s after an ESC Off request (a 5 s press at 100 Hz) and came back with the next command, which fits a CAN bus-off that was only recovered when a later send failed (bus-off is not logged, so this is the likely cause, not a proven one). The controller state is now checked, and recovered, at the end of every button press. Host-tested. Not flashed — no vehicle test. ([#694](https://github.com/klexical/openRS_/issues/694))
+
+### Changed
+- Drive-mode timing: `FRS_BUTTON_TX_DURATION_MS` (300 ms) removed; `FRS_DM_PRESS_REAL_FRAMES` (2), `FRS_DM_PRESS_TAIL_MS` (50), `FRS_DM_PRESS_SYNC_WAIT_MS` (500), `FRS_DM_PRESS_MAX_MS` (400) added; `FRS_DM_SCROLL_DELAY_MS` and `FRS_DM_ACTIVATION_DELAY_MS` 400 → 500 ms, which keeps press starts about as far apart as before.
+
+---
+
 ## Unreleased — source only (not flashed; built once for PRO in isolation, 2026-10-29)
 
 Version text: USB v1.62-rc.1 / PRO v1.3-rc.1 (owner's choice, so the app can tell fixed adapters from older ones; [#628](https://github.com/klexical/openRS_/issues/628)).
