@@ -129,8 +129,8 @@ ui/
                             Three phases keyed to shiftRpm: 70% breathing, 81% progressive, 95.5% flash
     GlowModifiers.kt      — bloomGlow (double-layer radial) for connection dot,
                             cardGlow (outer shadow + top specular) for ambient card depth
-    GForcePlot.kt         — 2D scatter plot: rectangular grid, corner brackets, auto-scaling axes,
-                            120-dot trail (blue→white age gradient), peak labels, RingBuffer history
+    GForcePlot.kt         — PERF's round G-force chart: session reach wedges (data/GReach.kt); review on tap
+    SteeringBar.kt        — Labelled L / R steering bar under the chart
     Sparkline.kt          — Inline trend chart with glow line + live endpoint dot + gradient fill
     StaggeredEntrance.kt  — StaggeredColumn: fade+slide-up with 40ms stagger delay per child
     InteractionModifiers.kt — pressClick() modifier: clickable + scale-down press feedback combined
