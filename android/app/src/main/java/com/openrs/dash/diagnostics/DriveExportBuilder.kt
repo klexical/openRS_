@@ -349,6 +349,8 @@ internal object DriveExportBuilder {
             codes.forEach { dtc ->
                 val desc = if (dtc.description.isNotEmpty()) dtc.description else "(no description)"
                 appendLine("  ${dtc.displayCode}  [${dtc.status.label}]  $desc")
+                // On a line of its own (#745): the code's line keeps the shape Sapphire's text import reads
+                if (dtc.warningLamp == true) appendLine("      ${com.openrs.dash.ui.DTC_WARNING_LAMP_TAG}")
             }
             appendLine()
         }
@@ -377,6 +379,8 @@ internal object DriveExportBuilder {
                 dtc.failureType?.let { put("failureType", String.format(java.util.Locale.ROOT, "%02X", it)); put("fullCode", dtc.displayCode) }
                 put("description", dtc.description)
                 put("status", dtc.status.name)
+                // Additive (#745): status bit 7, the module asks for a warning lamp. Left out when not known
+                dtc.warningLamp?.let { put("warningLamp", it) }
                 put("severity", com.openrs.dash.data.DtcSeverity.fromCode(dtc.code).name)
             }
             // Include freeze frame if available
