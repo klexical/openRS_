@@ -59,7 +59,7 @@ class DtcScanner(private val ctx: Context) {
          *
          * Relevant bits (ISO 14229-1 §D.2):
          *   bit 0 testFailed         → ACTIVE (current fault)
-         *   bit 3 confirmedDTC       → PERMANENT (stored fault, confirmed across trips)
+         *   bit 3 confirmedDTC       → PERMANENT (shown as "Confirmed": stored after confirmation, removed by a clear)
          *   bit 2 pendingDTC         → PENDING (single-trip, not yet confirmed)
          */
         internal fun classifyStatus(status: Int): DtcStatus = when {
@@ -70,6 +70,43 @@ class DtcScanner(private val ctx: Context) {
         }
 
         /**
+         * The status bits that report a fault (ISO 14229-1 DTC status byte): 0 testFailed, 1 testFailedThisOperationCycle,
+         * 2 pendingDTC, 3 confirmedDTC, 5 testFailedSinceLastClear, 7 warningIndicatorRequested. The other two, 4
+         * testNotCompletedSinceLastClear and 6 testNotCompletedThisOperationCycle, say only that a test has not run.
+         */
+        internal const val FAULT_BITS = 0xAF
+
+        /**
+         * Whether a record's status byte reports a fault. The scan asks with status mask 0xFF, so a module that sets
+         * the two "test not completed" bits returns every code it supports after a clear or at the start of a drive;
+         * such a record is not a fault code and is neither listed nor counted (#745). Whether the RS's modules set
+         * those bits is not known: [recordsWithoutFault] is logged per scan so an export shows it.
+         */
+        internal fun reportsFault(status: Int): Boolean = (status and FAULT_BITS) != 0
+
+        /** The records of a positive reply (padding left out) as (high, mid, failure type, status). */
+        private inline fun forEachRecord(payload: ByteArray, record: (Int, Int, Int, Int) -> Unit) {
+            if (payload.size < 3 || (payload[0].toInt() and 0xFF) != 0x59) return
+            var offset = 3
+            while (offset + DtcReply.RECORD_SIZE <= payload.size) {
+                val high    = payload[offset].toInt()     and 0xFF
+                val mid     = payload[offset + 1].toInt() and 0xFF
+                val failure = payload[offset + 2].toInt() and 0xFF
+                val status  = payload[offset + 3].toInt() and 0xFF
+                offset += DtcReply.RECORD_SIZE
+                if (high == 0 && mid == 0 && failure == 0) continue        // an all-zero DTC is padding
+                record(high, mid, failure, status)
+            }
+        }
+
+        /** How many records of a positive reply [parsePayload] leaves out because no fault bit is set ([reportsFault]). */
+        internal fun recordsWithoutFault(payload: ByteArray): Int {
+            var n = 0
+            forEachRecord(payload) { _, _, _, status -> if (!reportsFault(status)) n++ }
+            return n
+        }
+
+        /**
          * Parse a UDS 0x19/02 response payload into [DtcResult] records.
          * Description lookup uses [DtcDatabase] — returns "" if DB not loaded.
          *
@@ -77,39 +114,23 @@ class DtcScanner(private val ctx: Context) {
          * `59 02 <availability mask>` then 4-byte records `DTC high, DTC middle, DTC low (failure type), status`.
          * Earlier builds read 3-byte records (high, mid, status), which takes the failure-type byte as the status and
          * misaligns every later record (#215). An incomplete trailing record is ignored here; [DtcReply.classify]
-         * already rejects such a reply as MALFORMED. All-zero DTCs are padding.
+         * already rejects such a reply as MALFORMED. All-zero DTCs are padding. A record with no fault bit set is left
+         * out ([reportsFault]).
          */
         internal fun parsePayload(module: String, payload: ByteArray): List<DtcResult> {
-            if (payload.size < 3) return emptyList()
-
-            val serviceId = payload[0].toInt() and 0xFF
-            if (serviceId != 0x59) return emptyList()
-
-            var offset = 3
             val results = mutableListOf<DtcResult>()
-
-            while (offset + DtcReply.RECORD_SIZE <= payload.size) {
-                val high    = payload[offset].toInt()     and 0xFF
-                val mid     = payload[offset + 1].toInt() and 0xFF
-                val failure = payload[offset + 2].toInt() and 0xFF
-                val status  = payload[offset + 3].toInt() and 0xFF
-                offset += DtcReply.RECORD_SIZE
-
-                if (high == 0 && mid == 0 && failure == 0) continue
-
-                val code      = decodeDtcCode(high, mid)
-                val description = DtcDatabase.describe(code)
-                val dtcStatus = classifyStatus(status)
-
-                results += DtcResult(
-                    module      = module,
-                    code        = code,
-                    description = description,
-                    status      = dtcStatus,
-                    failureType = failure
-                )
+            forEachRecord(payload) { high, mid, failure, status ->
+                if (reportsFault(status)) {
+                    val code = decodeDtcCode(high, mid)
+                    results += DtcResult(
+                        module      = module,
+                        code        = code,
+                        description = DtcDatabase.describe(code),
+                        status      = classifyStatus(status),
+                        failureType = failure
+                    )
+                }
             }
-
             return results
         }
 
@@ -144,6 +165,10 @@ class DtcScanner(private val ctx: Context) {
             val (codes, statuses) = interpret(modules, raw)
             raw.payloads.forEach { (name, payload) ->
                 val reply = DtcReply.classify(payload)
+                if (reply == DtcReply.Positive) recordsWithoutFault(payload).takeIf { it > 0 }?.let { n ->
+                    // #745: the count is the evidence of whether this car's modules report "test not completed" records
+                    DiagnosticLogger.event("DTC", "$name: $n record${if (n == 1) "" else "s"} with no fault bit set left out")
+                }
                 if (reply is DtcReply.Negative) DiagnosticLogger.event("DTC", "$name refused 0x19 02 — NRC 0x%02X".format(reply.nrc))
                 else if (reply == DtcReply.Malformed) DiagnosticLogger.event("DTC", "$name malformed reply: " +
                     payload.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) })

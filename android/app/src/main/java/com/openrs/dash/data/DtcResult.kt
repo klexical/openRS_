@@ -32,11 +32,19 @@ data class DtcResult(
             (failureType == null || other.failureType == null || failureType == other.failureType)
 }
 
-enum class DtcStatus(val label: String) {
-    ACTIVE("Active"),
-    PENDING("Pending"),
-    PERMANENT("Permanent"),
-    UNKNOWN("Unknown")
+/**
+ * A fault code's status as the app shows it: [label] in lists, [explanation] in the code's detail sheet.
+ *
+ * The constant names are stored (Room `dtc_codes.status`) and exported (`status` in the scan JSON), so they stay as they
+ * are. [PERMANENT] is ISO 14229-1's confirmedDTC (status bit 3) and is shown as "Confirmed": a confirmed code is removed
+ * by a clear, while a "permanent" code in the emissions sense is one a clear cannot remove, which this scan does not
+ * read (#745).
+ */
+enum class DtcStatus(val label: String, val explanation: String) {
+    ACTIVE("Active", "The fault condition is currently present. The ECU is actively detecting this failure."),
+    PENDING("Pending", "Detected once but not yet confirmed. May clear on the next driving cycle if the condition does not recur."),
+    PERMANENT("Confirmed", "Stored after the fault was confirmed. A clear removes it; it returns if the fault is still there."),
+    UNKNOWN("Unknown", "The ECU returned this code with no recognized status bits set.")
 }
 
 // ── Scan result wrapper ─────────────────────────────────────────────────────

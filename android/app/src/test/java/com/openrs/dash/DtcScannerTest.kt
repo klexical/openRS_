@@ -196,6 +196,39 @@ class DtcScannerTest {
         assertEquals("P0123", results[0].code)
     }
 
+    @Test fun `parsePayload lists a record only when one of its fault bits is set (#745)`() {
+        // ISO 14229-1 DTC status byte: bit 4 = test not completed since the last clear, bit 6 = test not completed this
+        // operation cycle. Neither says the test failed; a module that reports them returns every code it supports
+        // that way after a clear.
+        fun statusesListed(vararg status: Int) = status.filter { st ->
+            DtcScanner.parsePayload("PCM", byteArrayOf(0x59, 0x02, 0xFF.toByte(), 0x01, 0x23, 0x00, st.toByte())).isNotEmpty()
+        }
+        assertEquals("no fault bit: not listed", emptyList<Int>(), statusesListed(0x00, 0x10, 0x40, 0x50))
+        // failed, failed this cycle, pending, confirmed, failed since the last clear, warning lamp requested, and mixes
+        val faults = intArrayOf(0x01, 0x02, 0x04, 0x08, 0x20, 0x80, 0x09, 0x58, 0x2F, 0xFF)
+        assertEquals(faults.toList(), statusesListed(*faults))
+    }
+
+    @Test fun `recordsWithoutFault counts the records parsePayload leaves out (#745)`() {
+        val payload = byteArrayOf(
+            0x59, 0x02, 0xFF.toByte(),
+            0x01, 0x23, 0x00, 0x09,          // P0123, failed + confirmed
+            0xC1.toByte(), 0x00, 0x00, 0x50, // U0100, tests not completed only
+            0x00, 0x00, 0x00, 0x00,          // padding: not a record
+            0x01, 0x71, 0x00, 0x10,          // P0171, test not completed since the last clear only
+        )
+        assertEquals(listOf("P0123"), DtcScanner.parsePayload("PCM", payload).map { it.code })
+        assertEquals(2, DtcScanner.recordsWithoutFault(payload))
+    }
+
+    @Test fun `a confirmed code is called Confirmed, under the stored name PERMANENT (#745)`() {
+        assertEquals("Confirmed", DtcStatus.PERMANENT.label)
+        // Saved scans (Room `dtc_codes.status`) and the export's `status` hold the constant's name: it does not change
+        assertEquals(listOf("ACTIVE", "PENDING", "PERMANENT", "UNKNOWN"), DtcStatus.entries.map { it.name })
+        assertTrue(DtcStatus.PERMANENT.explanation, "clear" in DtcStatus.PERMANENT.explanation &&
+            "Will not clear" !in DtcStatus.PERMANENT.explanation)
+    }
+
     @Test fun `parsePayload trailing incomplete record ignored and the reply classified malformed`() {
         val payload = byteArrayOf(
             0x59, 0x02, 0xFF.toByte(),

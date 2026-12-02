@@ -114,6 +114,17 @@ class DtcScanPathTest {
         assertEquals(3, record.modulesAnswered)
     }
 
+    @Test fun `a record with no fault bit set is not a fault code, and the session log counts it (#745)`() = runTest {
+        // BCM: P0123-00 failed and confirmed (0x09), then U0100-00 with only "test not completed since the last clear"
+        // and "test not completed this operation cycle" (0x50): the module supports that code, it does not report it
+        val (r, _) = scan(listOf(spec("BCM")), mapOf(0x726 to listOf(
+            Reply("t72E8100B5902FF012300"), Reply("t72E82109C1000050AAAA", afterMs = 30L))))
+        assertEquals(ModuleScanStatus.OK, r.moduleStatuses["BCM"])
+        assertEquals(listOf("P0123"), r.codes.map { it.code })
+        val notes = com.openrs.dash.diagnostics.DiagnosticLogger.sessionEvents.filter { it.type == "DTC" }.map { it.message }
+        assertTrue("the session log says one record was left out: $notes", notes.any { "BCM" in it && "1 record" in it })
+    }
+
     @Test fun `all modules valid with zero records — COMPLETE, no codes`() = runTest {
         val (r, _) = scan(all, all.associate { it.requestId to listOf(Reply(sf(it.responseId, 0x59, 0x02, 0xFF))) })
         assertTrue(r.moduleStatuses.values.all { it == ModuleScanStatus.OK })
