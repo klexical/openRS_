@@ -59,22 +59,37 @@ class BackupRulesTest {
     }
 
     /**
-     * The rules cover two folders under `filesDir` and the database folder. A new folder under `filesDir`, or anything on
-     * external storage, would be backed up until it gets its own exclude: this fails first.
+     * The rules cover two folders under `filesDir` and the database folder. Any line of the app's source that names
+     * `filesDir` must name one of those two folders on the same line, and the other storage places Android offers
+     * (external storage, `noBackupFilesDir`, `getDir`, a database path of its own, DataStore) are not used at all, so a
+     * new storage place fails here until it has its exclude. What this cannot see: a folder handed on as a parameter and
+     * given a new child somewhere else. `Room.databaseBuilder` is fine: every database file is under the excluded folder.
      */
     @Test fun `the app stores files only where the rules reach`() {
-        val filesDirChild = Regex("""filesDir\s*,\s*"([^"]*)"""")
         val offenders = ArrayList<String>()
         File(main, "java/com/openrs/dash").walkTopDown().filter { it.extension == "kt" }.forEach { f ->
             f.readLines().forEachIndexed { i, line ->
-                val code = line.substringBefore("//")
-                filesDirChild.findAll(code).forEach {
-                    if (it.groupValues[1].substringBefore('/') !in coveredFolders) offenders += "${f.name}:${i + 1} filesDir/${it.groupValues[1]}"
-                }
-                for (api in listOf("getExternalFilesDir", "externalCacheDir", "getExternalStorageDirectory", "openFileOutput(", "getDir("))
-                    if (api in code) offenders += "${f.name}:${i + 1} $api"
+                val t = line.trim()
+                if (t.startsWith("*") || t.startsWith("/*") || t.startsWith("//")) return@forEachIndexed
+                refused(line.substringBefore("//"))?.let { offenders += "${f.name}:${i + 1} $it" }
             }
         }
         assertEquals("a storage place the backup rules do not cover (add an exclude to both rule files, then to this test)", emptyList<String>(), offenders)
+    }
+
+    private val elsewhere = listOf("getExternalFilesDir", "externalCacheDir", "externalMediaDirs", "getExternalStorageDirectory", "obbDir",
+        "openFileOutput(", "getDir(", "noBackupFilesDir", "getDatabasePath", "openOrCreateDatabase", "DataStore")
+
+    /** Why a line of code is a storage place the rules do not reach, or null. */
+    private fun refused(code: String): String? =
+        if ("filesDir" in code && coveredFolders.none { "\"$it\"" in code || "\"$it/" in code }) "filesDir with no covered folder"
+        else elsewhere.firstOrNull { it in code }
+
+    /** The scan is only worth its rule if it fails: each of these lines is one it must refuse. */
+    @Test fun `the scan refuses a new folder, a resolve and the other storage places`() {
+        for (bad in listOf("""File(ctx.filesDir, "laps")""", """ctx.filesDir.resolve("tracks")""", """val dir = context.filesDir""",
+            """ctx.getExternalFilesDir(null)""", """File(ctx.noBackupFilesDir, "x")""", """ctx.getDatabasePath("other.db")""")) assertTrue(bad, refused(bad) != null)
+        for (good in listOf("""File(ctx.filesDir, "diagnostics")""", """File(context.filesDir, "route_thumbs/drive_1.png")""",
+            """Room.databaseBuilder(context, DriveDatabase::class.java, "openrs_sessions.db")""")) assertEquals(good, null, refused(good))
     }
 }

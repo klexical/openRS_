@@ -30,5 +30,7 @@ paths:
   names `res/xml/data_extraction_rules.xml` (Android 12 and later) and `res/xml/backup_rules.xml` (earlier), which leave
   out `files/diagnostics/`, `files/route_thumbs/` and the database; settings stay in. A new place that stores a log, a
   drive, a position or anything from the car goes inside one of those, or gets its own exclude in both files and in
-  `BackupRulesTest`, which fails on a new folder under `filesDir`. Whether a phone honours the rules is Android's: no
+  `BackupRulesTest`, which fails on a source line that names `filesDir` without one of those folders, or that uses
+  another storage place (external storage, `noBackupFilesDir`, `getDir`, DataStore); a folder handed on as a parameter and
+  given a new child elsewhere is what it cannot see. Whether a phone honours the rules is Android's: no
   backup or transfer has been run on a device or an emulator (#771)
