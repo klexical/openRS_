@@ -30,6 +30,7 @@ void frs_nvs_load(frs_state_t *s) { (void)s; }
 void frs_nvs_erase_restore_keys(void) {}
 void frs_nvs_save_lc(bool e) { (void)e; }
 void frs_nvs_save_ass_kill(bool e) { (void)e; }
+void frs_nvs_save_ss_choice(uint8_t c) { (void)c; }
 void frs_nvs_save_sleep_threshold(uint16_t mv) { (void)mv; }
 void frs_uds_init(void) {}
 void frs_uds_handle_response(uint32_t id, const uint8_t *d, uint8_t n) { (void)id; (void)d; (void)n; }
