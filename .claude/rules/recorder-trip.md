@@ -74,3 +74,13 @@ paths:
   per-drive in-memory figure goes into `summarize`'s live branch, or a crash loses it. Each completed lap rewrites the
   drive's one lap session (`LapTimer.lapsSoFar`), and STOP replaces it (written first, older removed after; no laps removes
   it). The drive started after the restart is a separate drive (#512) (`RecorderProcessDeathTest`)
+- **A stored car value is a current reading or none (#722, the owner's decision)** — beside speed (#515), a point stores
+  RPM, throttle, lateral / longitudinal G, wheel speeds, brake pressure, steering and the gear only while their frame's
+  receipt stamp is at most `BoostRule.LINK_FRESH_MS` old (`PointGap.of`; CanDecoder stamps the receipt tags at most once a
+  second per ID), and tyre readings only within `PointGap.TYRE_FRESH_MS`. Otherwise it stores the column's neutral value
+  and the value's bit in `drive_points.noReading` (v16; null = recorded before, as recorded, never backfilled). Any new
+  reader of these columns goes through `rpmReading()` and its siblings: exports write an empty field or no element, TRIP
+  shows a gap / "— —" / Dim, and the drive's peaks, score and pulls leave the point out (`RecorderHeldValuesTest`). A
+  recorder test whose points should hold these values builds its state with `carValuesCurrent()`. Not covered: the fuel
+  level, drive mode and temperatures of a point (their own rules), a bookmark's speed and RPM, and the lap timer's
+  TOO_SLOW gate, which still reads the held speed. Sapphire must accept an empty `rpm` before such an export reaches it

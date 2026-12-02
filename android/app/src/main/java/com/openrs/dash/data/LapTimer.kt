@@ -40,7 +40,9 @@ data class LapFix(
     val speedKph: Double,
     val rpm: Int = 0,
     val boostPsi: Double = 0.0,
-    val lateralG: Double = 0.0
+    val lateralG: Double = 0.0,
+    /** False when [speedKph] is a held value (no current 0x130 frame, #722): it still gates a crossing, but is no lap peak. */
+    val speedIsCurrent: Boolean = true
 )
 
 /** What the timer did with one fix — logged by DriveRecorder so a missed lap can be told from a fix that never came. */
@@ -204,7 +206,7 @@ class LapTimer {
             if (fix.rpm > currentPeakRpm) currentPeakRpm = fix.rpm
             if (fix.boostPsi > currentPeakBoost) currentPeakBoost = fix.boostPsi
             if (abs(fix.lateralG) > currentPeakLatG) currentPeakLatG = abs(fix.lateralG)
-            if (fix.speedKph > currentPeakSpeed) currentPeakSpeed = fix.speedKph
+            if (fix.speedIsCurrent && fix.speedKph > currentPeakSpeed) currentPeakSpeed = fix.speedKph
         }
 
         val dist = hypot(x, y)

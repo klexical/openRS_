@@ -16,7 +16,7 @@ package com.openrs.dash.data
 data class BoostSweepStats(
     val avgDeltaPsi: Double,         // (actual − target) averaged across loaded samples
     val worstDeltaPsi: Double,       // most-negative delta (ECU asking for more than engine delivers)
-    val worstRpm: Int,               // RPM at the worst-delta sample
+    val worstRpm: Int?,              // RPM at the worst-delta sample; null = that point had no current RPM (#722)
     val maxWgdc: Double,             // peak WGDC % observed on loaded samples
     val wgdcSaturated: Boolean,      // true if maxWgdc >= WGDC_SATURATION_PCT
     val sampleCount: Int,            // number of loaded samples the stats are drawn from
@@ -52,7 +52,7 @@ data class BoostSweepStats(
             val kpaToPsi = KPA_TO_PSI
             var deltaSum = 0.0
             var worst = Double.POSITIVE_INFINITY
-            var worstRpm = 0
+            var worstRpm: Int? = null
             var maxW = 0.0
 
             for (pt in loaded) {
@@ -60,7 +60,7 @@ data class BoostSweepStats(
                 deltaSum += deltaPsi
                 if (deltaPsi < worst) {
                     worst = deltaPsi
-                    worstRpm = pt.rpm
+                    worstRpm = pt.rpmReading()   // none when the point had no current RPM (#722)
                 }
                 if (pt.wgdcPct >= 0.0 && pt.wgdcPct > maxW) maxW = pt.wgdcPct
             }

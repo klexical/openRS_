@@ -254,7 +254,26 @@ object CanDecoder {
         ID_AMBIENT_TEMP to arrayOf("ambientTempC"),
         ID_PCM_AMBIENT  to arrayOf("ambientTempC"),
         ID_SPEED        to arrayOf(SPEED_TAG),                           // the car's speed is known on this connection (#335)
+        // #722: receipt of the frames a drive point's other car values come from, so a stored value is a current one
+        ID_ENGINE_RPM   to arrayOf(RPM_TAG),
+        ID_THROTTLE     to arrayOf(THROTTLE_TAG),
+        ID_PEDALS       to arrayOf(PEDAL_TAG),
+        ID_LAT_ACCEL    to arrayOf(LAT_G_TAG),
+        ID_LONG_ACCEL   to arrayOf(LONG_G_TAG),
+        ID_WHEEL_SPEEDS to arrayOf(WHEELS_TAG),
+        ID_BRAKE_PRESS  to arrayOf(BRAKE_TAG),
+        ID_STEERING     to arrayOf(STEERING_TAG),
     )
+
+    /** Receipt tags of the frames behind a drive point's car values (#722), stamped at most once a second per ID. */
+    const val RPM_TAG = "rpm"
+    const val THROTTLE_TAG = "throttlePct"
+    const val PEDAL_TAG = "accelPedalPct"
+    const val LAT_G_TAG = "lateralG"
+    const val LONG_G_TAG = "longitudinalG"
+    const val WHEELS_TAG = "wheelSpeeds"
+    const val BRAKE_TAG = "brakePressure"
+    const val STEERING_TAG = "steeringAngle"
 
     /** Freshness tag of the car's speed (0x130), cleared at every new connection (#335). */
     const val SPEED_TAG = "speedKph"
@@ -306,7 +325,9 @@ object CanDecoder {
         val tags = FRESH_TAGS[id] ?: return decoded
         if (id == ID_ESC_ABS) return stampEsc(previous, decoded, now)
         val last = previous.fieldLastUpdateMs[tags[0]] ?: 0L
-        return if (now - last >= CAN_STAMP_THROTTLE_MS) decoded.markFresh(*tags, now = now) else decoded
+        // A stamp later than now (the phone's clock stepped back) is due at once, or no frame would renew it until the
+        // clock passed it and every value would read as stopped meanwhile (#722)
+        return if (now - last in 0 until CAN_STAMP_THROTTLE_MS) decoded else decoded.markFresh(*tags, now = now)
     }
 
     /** Last 1 s report of 0x1C0: the throttle's own clock, separate from the `escStatus` stamp that a change also moves. */

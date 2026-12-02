@@ -38,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.speedReadingKph
+import com.openrs.dash.data.rpmReading
+import com.openrs.dash.data.lateralGReading
+import com.openrs.dash.data.throttleReading
 import com.openrs.dash.ui.Accent
 import com.openrs.dash.ui.Brd
 import com.openrs.dash.ui.Dim
@@ -78,15 +81,15 @@ private data class Channel(
 
 private val CHANNELS = listOf(
     Channel("SPD",    { Accent }, valid = { it.speedReadingKph() != null }) { it.speedKph },  // none = no current speed (#515)
-    Channel("RPM",    { Warn })    { it.rpm.toDouble() },
+    Channel("RPM",    { Warn }, valid = { it.rpmReading() != null }) { it.rpm.toDouble() },   // none = no current reading (#722)
     // #207: one line per measurement — CAN 0x0F8 (BOOST; also points recorded before sources were stored, as
     // recorded) and TIP − baro (TIP). A point with no reading, or another source's, is a gap — never 0, never joined.
     Channel("BOOST",  { Ok }, axis = "boost", breakOnInvalid = true,
         valid = { it.boostSource == null || it.boostSource == "CAN_0F8" }) { it.boostPsi },
     Channel("TIP",    { Accent }, axis = "boost", breakOnInvalid = true, valid = { it.boostSource == "TIP_033E" }) { it.boostPsi },
     Channel("OIL",    { Orange }, valid = { it.oilTempC > -90.0 }) { it.oilTempC },  // -99 = not yet received
-    Channel("G-LAT",  { Frost })   { it.lateralG },
-    Channel("THRTL",  { Dim })     { it.throttlePct },
+    Channel("G-LAT",  { Frost }, valid = { it.lateralGReading() != null }) { it.lateralG },
+    Channel("THRTL",  { Dim }, valid = { it.throttleReading() != null }) { it.throttlePct },
     // Boost sweep (#175/#188): TARGET shares BOOST's axis + colour, dashed. Recorder writes
     // 0 kPa target / −1 % WGDC when the DID wasn't freshly polled (#184) — those are gaps.
     Channel("TARGET", { Ok }, axis = "boost", dashed = true, sparse = true,
