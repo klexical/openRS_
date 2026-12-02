@@ -136,7 +136,7 @@ class ModeStageScreenshotTest(private val fontScale: Float) {
                                         stageOpen = true)
                                     Box(Modifier.weight(1f)) {
                                         ModeStage(vs = vs, canControl = vs.isConnected, firmwareApi = AcceptingSender,
-                                            snackbarHostState = snack)
+                                            snackbarHostState = snack, startStopSupported = true)
                                     }
                                 }
                             }

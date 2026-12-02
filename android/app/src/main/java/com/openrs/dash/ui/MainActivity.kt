@@ -230,6 +230,7 @@ class MainActivity : ComponentActivity() {
             val debugLines  by OpenRSDashApp.instance.debugLines.collectAsState()
             val requestCaptureOn by com.openrs.dash.can.RequestCapture.shared.on.collectAsState()   // #209 Step B
             val driveState  by OpenRSDashApp.instance.driveState.collectAsState()
+            val fwLabel     by OpenRSDashApp.instance.firmwareVersionLabel.collectAsState()   // #642 start-stop command
             // Debug TRIP preview: the header's REC / PAUSED indicator shows the sample recording too (nothing records)
             val tripPreview by com.openrs.dash.demo.TripPreview.mode.collectAsState()
             val headerDriveState = remember(tripPreview) {
@@ -478,6 +479,7 @@ class MainActivity : ComponentActivity() {
                                             canControl = isFw && vs.isConnected,
                                             firmwareApi = service?.firmwareApi,
                                             snackbarHostState = snackbarHostState,
+                                            startStopSupported = com.openrs.dash.can.FirmwareStartStop.supported(fwLabel),
                                             onClose = { stageOpen = false },
                                         )
                                     }
