@@ -103,6 +103,32 @@ class FirmwareErrorTextTest {
         assertNoForeignText("DM_CMD", events("DM_CMD").joinToString("\n"), "127.0.0.1", "refused", "Exception")
     }
 
+    /**
+     * #694 — a connection that is never made is not "no answer": nothing was written, so the drive-mode flow must not
+     * watch the car for it. The listener's queue is filled and never served, so the next connect times out.
+     */
+    @Test fun `a connect that times out reads not reached, and the car is not watched for it`() {
+        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val held = ArrayList<java.net.Socket>()
+        try {
+            var full = false
+            for (i in 0 until 64) {   // fill the accept queue until a connect no longer completes
+                val s = java.net.Socket()
+                held += s
+                try { s.connect(java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), server.localPort), 300) }
+                catch (_: java.net.SocketTimeoutException) { full = true; break }
+            }
+            org.junit.Assume.assumeTrue("this host never fills a listener's queue", full)
+            val text = failedText(driveMode(wifi(server.localPort)))
+            assertEquals(FirmwareFailure.driveModeFailed(FirmwareFailure.NOT_REACHED), text)
+            assertTrue(events("DM_CMD").toString(), events("DM_CMD").any { it == "FAILED: ${FirmwareFailure.NOT_REACHED}" })
+            assertFalse(events("DM_CMD").toString(), events("DM_CMD").any { it.startsWith("NO ANSWER") })
+        } finally {
+            held.forEach { try { it.close() } catch (_: IOException) { } }
+            server.close()
+        }
+    }
+
     @Test fun `a refused ESC request logs the status code only`() {
         val port = serveOnce("HTTP/1.1 404 $MARK\r\nContent-Length: 0\r\n\r\n")
         val vs = VehicleState(isConnected = true, escStatus = EscStatus.ON)   // synthetic: ESC Normal reported
