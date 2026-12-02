@@ -33,6 +33,8 @@ paths:
   copy at hundreds of fps). A decoder returning the **same** `state` instance means "recognized, nothing changed".
   `ObdMerge` takes a stamped field only from the reply that stamped it (`ObdMerge.carried`), never by value: a reply is
   a copy of an older snapshot, so its other fields can be older than the live ones (#226, #223, `ObdSnapshotMergeTest`).
+  It tells that by the decode number `markFresh` / `putGeneric` write beside the stamp (`VehicleState.decodeSeq`), never
+  by comparing stamps: a stamp is wall-clock time and can go back (#716). A reply built without them is never taken.
   A new polled field needs its own `markFresh` tag, named like the field, or the merge never takes it.
   - PCM 0x0304 is the charging system's target, not the battery's voltage (#365; with the engine off, on one car, it
     equalled BCM 0x411D and sat below a meter on the battery, #223). DRIVE and the Custom Dashboard label it CHG and show

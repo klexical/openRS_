@@ -16,15 +16,16 @@ object ObdMerge {
     private const val DRIVE_MODE_KEYS = "driveMode"
 
     /**
-     * The reply is a copy of the live-state snapshot with the decoded field stamped, so it carried [tag] when its stamp is
-     * at least as new as the current one. An unrelated reply holds the snapshot's older stamp (or none) and leaves the
-     * field alone — also when another reply for [tag] was merged after the snapshot. (Equal stamps would need two replies
-     * for one DID in the same millisecond; the AWD poller asks one DID at a time.)
+     * Whether the reply decoded [tag]. The reply is a copy of the live-state snapshot, and a decode gives its tag a number
+     * larger than every earlier decode's ([VehicleState.decodeSeq]); so the reply decoded [tag] when its number is larger
+     * than the live one. An unrelated reply holds the snapshot's number (the live one, or a smaller one when another reply
+     * for [tag] was merged after the snapshot) and leaves the field alone, so a value written without a decode since the
+     * snapshot (the odometer from CAN 0x360) is not put back either. The numbers are not times: a wall clock that is
+     * corrected backwards changes nothing here.
      */
     private fun carried(tag: String, current: VehicleState, obd: VehicleState): Boolean {
-        val incoming = obd.fieldLastUpdateMs[tag] ?: return false
-        val held = current.fieldLastUpdateMs[tag] ?: return true
-        return incoming >= held
+        val incoming = obd.decodeSeq[tag] ?: return false
+        return incoming > (current.decodeSeq[tag] ?: 0L)
     }
 
     fun merge(current: VehicleState, obd: VehicleState): VehicleState =
@@ -114,5 +115,6 @@ object ObdMerge {
             fieldLastUpdateMs = VehicleState.mergeStamps(current.fieldLastUpdateMs,
                 obd.fieldLastUpdateMs.filterKeys { !it.startsWith(DRIVE_MODE_KEYS) && !it.startsWith(CanDecoder.ESC_FRAME_PREFIX) &&
                     it !in LaunchControl.CAN_TAGS }),
+            decodeSeq = VehicleState.mergeStamps(current.decodeSeq, obd.decodeSeq),
         )
 }

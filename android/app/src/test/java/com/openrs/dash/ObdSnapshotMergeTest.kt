@@ -18,9 +18,6 @@ class ObdSnapshotMergeTest {
     private fun kr1(raw: Int) = reply(0x05, 0x62, 0x03, 0xEC, (raw shr 8) and 0xFF, raw and 0xFF)
     private val rduTemp = reply(0x04, 0x62, 0x1E, 0x8A, 0x5A)
 
-    /** The live state one poll cycle later: two replies for one DID are never stamped in the same millisecond on the car. */
-    private fun VehicleState.aged() = copy(fieldLastUpdateMs = fieldLastUpdateMs.mapValues { it.value - 1_000L })
-
     /** Parses each frame against [snapshot] first, then merges the results into [live] in order. */
     private fun parsedTogether(live: VehicleState, snapshot: VehicleState, vararg parse: (VehicleState, (VehicleState) -> Unit) -> Unit): VehicleState {
         val pending = ArrayList<VehicleState>()
@@ -32,7 +29,6 @@ class ObdSnapshotMergeTest {
         var live = VehicleState(isConnected = true)
         ObdResponseParser.parsePcmResponse(tip(100), live) { live = ObdMerge.merge(live, it) }
         assertEquals(100.0, live.tipActualKpa, 0.01)
-        live = live.aged()
 
         val after = parsedTogether(live, live,
             { s, out -> ObdResponseParser.parsePcmResponse(tip(220), s, out) },
@@ -53,7 +49,6 @@ class ObdSnapshotMergeTest {
     @Test fun `a reply from another module does not put an older PCM value back`() {
         var live = VehicleState(isConnected = true)
         ObdResponseParser.parsePcmResponse(tip(100), live) { live = ObdMerge.merge(live, it) }
-        live = live.aged()
         val after = parsedTogether(live, live,
             { s, out -> ObdResponseParser.parsePcmResponse(tip(180), s, out) },
             { s, out -> ObdResponseParser.parseAwdResponse(rduTemp, s, out) })
@@ -65,5 +60,23 @@ class ObdSnapshotMergeTest {
         ObdResponseParser.parsePcmResponse(tip(140), live) { live = ObdMerge.merge(live, it) }
         assertEquals(140.0, live.tipActualKpa, 0.01)
         assert(live.fieldLastUpdateMs.containsKey("tipActualKpa"))
+    }
+
+    @Test fun `a reply decoded after the wall clock stepped back still lands`() {
+        var live = VehicleState(isConnected = true)
+        ObdResponseParser.parsePcmResponse(tip(100), live) { live = ObdMerge.merge(live, it) }
+        // The held stamps are a minute ahead of the clock the next decode reads
+        live = live.copy(fieldLastUpdateMs = live.fieldLastUpdateMs.mapValues { it.value + 60_000L })
+        ObdResponseParser.parsePcmResponse(tip(220), live) { live = ObdMerge.merge(live, it) }
+        assertEquals(220.0, live.tipActualKpa, 0.01)
+    }
+
+    @Test fun `an unrelated reply does not put back a value written without a stamp since its snapshot`() {
+        val snapshot = VehicleState(isConnected = true, odometerKm = 1000)
+        val live = snapshot.copy(odometerKm = 1001)             // CAN 0x360 moved it on; no stamp
+        var merged = live
+        ObdResponseParser.parsePcmResponse(tip(150), snapshot) { merged = ObdMerge.merge(live, it) }
+        assertEquals(1001L, merged.odometerKm)
+        assertEquals(150.0, merged.tipActualKpa, 0.01)
     }
 }
