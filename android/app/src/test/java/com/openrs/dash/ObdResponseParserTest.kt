@@ -186,15 +186,17 @@ class ObdResponseParserTest {
 
     @Test
     fun `PCM - AFR desired`() {
-        // DID 0xF444: B4 * 0.1144
-        // 128 -> 128 * 0.1144 = 14.64
+        // DID 0xF444: λ = raw / 32768 from both bytes, on the measured AFR's stoichiometric ratio (#721)
         var result: VehicleState? = null
-        ObdResponseParser.parsePcmResponse(
-            makeResponse(0xF4, 0x44, 128, 0),   // 0xF444 is two bytes (λ); rc.8 #251 refuses a one-byte reply
-            blank
-        ) { result = it }
-        assertNotNull(result)
-        assertEquals(14.64, result!!.afrDesired, 0.1)
+        ObdResponseParser.parsePcmResponse(makeResponse(0xF4, 0x44, 128, 0), blank) { result = it }
+        assertEquals(14.7, result!!.afrDesired, 1e-9)                    // was 14.64 from the high byte alone
+        // The low byte counts: λ 0x7333 / 32768 = 0.9
+        ObdResponseParser.parsePcmResponse(makeResponse(0xF4, 0x44, 0x73, 0x33), blank) { result = it }
+        assertEquals(0.9 * 14.7, result!!.afrDesired, 0.001)            // was 0x73 × 0.1144 = 13.16
+        // Commanded and measured agree for the same raw value
+        var measured: VehicleState? = null
+        ObdResponseParser.parsePcmResponse(makeResponse(0xF4, 0x34, 0x73, 0x33), blank) { measured = it }
+        assertEquals(measured!!.afrActual, result!!.afrDesired, 0.01)
     }
 
     @Test
@@ -926,5 +928,20 @@ class ObdResponseParserTest {
         ) { result = it }
         assertNotNull(result)
         assertEquals(1024.0, result!!.awdClutchPressureR, 0.1)
+    }
+
+    @Test
+    fun `BCM multi-frame 0x280B - a pressure outside the single-frame bounds is no reading`() {
+        // 62 280B, sensor ID 00 00 00 01, pressure, temperature raw 60 (20 °C), status 6
+        fun report(raw: Int) = byteArrayOf(0x62, 0x28, 0x0B, 0, 0, 0, 1, (raw shr 8).toByte(), raw.toByte(), 60, 6)
+        val mapped = blank.copy(tpmsSensorIdLF = 1)
+        var result: VehicleState? = null
+        ObdResponseParser.parseBcmReassembled(report(700), mapped) { result = it }       // 35.0 psi
+        assertEquals(35.0, result!!.tirePressLF, 1e-9)
+        result = null
+        ObdResponseParser.parseBcmReassembled(report(4000), mapped) { result = it }      // 200 psi: was stored
+        assertNull(result)
+        ObdResponseParser.parseBcmReassembled(report(20), mapped) { result = it }        // 1 psi
+        assertNull(result)
     }
 }
