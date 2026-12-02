@@ -42,14 +42,16 @@ data class DtcResult(
  * the owner's pick (#745): Active / Pending / History, the grouping scan tools show.
  *
  * The constant names are stored (Room `dtc_codes.status`) and exported (`status` in the scan JSON), so they stay as they
- * are. [PERMANENT] is a code the module has stored that is not failing now and is shown as "History"; a clear removes
- * it. A "permanent" code in the emissions sense is one a clear cannot remove, which this scan does not read.
+ * are. [PERMANENT] is a code the module holds from an earlier failure and does not report as failing, shown as
+ * "History"; a clear removes it. A "permanent" code in the emissions sense is one a clear cannot remove, which this scan
+ * does not read. The sentences say what the flags say and no more: a flag reports a test's result, and a test that has
+ * not run this cycle (bit 6) reports nothing, so History never says the fault is gone.
  */
 enum class DtcStatus(val label: String, val explanation: String) {
-    ACTIVE("Active", "The module reports this fault as failing now: on its latest test, or earlier in this ignition cycle."),
+    ACTIVE("Active", "The module reports that this fault failed on its latest test, or earlier in this ignition cycle."),
     PENDING("Pending", "Detected but not yet confirmed. May clear on the next driving cycle if the condition does not recur."),
-    PERMANENT("History", "Set earlier and stored by the module. It was not failing at the time of this scan. A clear removes it; it returns if the fault comes back."),
-    UNKNOWN("Unknown", "The ECU returned this code with no recognized status bits set.")
+    PERMANENT("History", "The module holds this code from an earlier failure. It did not report it as failing at the time of this scan; its check may not have run yet. A clear removes it; it returns if the fault comes back."),
+    UNKNOWN("Unknown", "The module returned this code with no failed, pending or confirmed flag set.")
 }
 
 // ── Scan result wrapper ─────────────────────────────────────────────────────

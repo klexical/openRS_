@@ -84,8 +84,8 @@ class DtcScannerTest {
     // classifyStatus — the status byte's flags (ISO 14229-1 names) grouped as scan tools show them (#745, owner's pick:
     // Active / Pending / History)
     //
-    // bit 0 testFailed, bit 1 testFailedThisOperationCycle → ACTIVE: failing now
-    // bit 3 confirmedDTC                                    → PERMANENT, shown as "History": stored, not failing now
+    // bit 0 testFailed, bit 1 testFailedThisOperationCycle → ACTIVE: failed on the latest test, or earlier in this cycle
+    // bit 3 confirmedDTC                                    → PERMANENT, shown as "History": held, not reported as failing
     // bit 2 pendingDTC (not confirmed)                      → PENDING
     // bit 5 testFailedSinceLastClear alone                  → PERMANENT ("History")
     // bit 7 warningIndicatorRequested                       → the "Warning lamp on" tag, beside any status
@@ -93,18 +93,18 @@ class DtcScannerTest {
 
     private fun statusOf(vararg bytes: Int) = bytes.map { DtcScanner.classifyStatus(it) }.distinct()
 
-    @Test fun `a code failing now is Active - on the latest test or earlier in this cycle (#745)`() {
+    @Test fun `a code that failed on the latest test or earlier in this cycle is Active (#745)`() {
         // Bit 1 counts: a module need not support bit 0, and then a present fault would never read Active
         assertEquals(listOf(DtcStatus.ACTIVE), statusOf(0x01, 0x02, 0x03, 0x09, 0x05, 0x0A, 0x0E, 0x2F, 0xAF, 0xFF))
     }
 
-    @Test fun `a stored code that is not failing now is History (#745)`() {
+    @Test fun `a code held from an earlier failure and not reported as failing is History (#745)`() {
         // confirmed; confirmed + failed since the last clear; + test not completed this cycle; + pending; + the lamp
         assertEquals(listOf(DtcStatus.PERMANENT), statusOf(0x08, 0x28, 0x48, 0x0C, 0x2C, 0x88))
         assertEquals("failed since the last clear, neither pending nor confirmed", DtcStatus.PERMANENT, DtcScanner.classifyStatus(0x20))
     }
 
-    @Test fun `a code detected but not confirmed, and not failing now, is Pending (#745)`() {
+    @Test fun `a code detected but not confirmed, and not reported as failing, is Pending (#745)`() {
         assertEquals(listOf(DtcStatus.PENDING), statusOf(0x04, 0x24, 0x44, 0x84))
     }
 
@@ -221,10 +221,16 @@ class DtcScannerTest {
         assertEquals(listOf("Active", "Pending", "History", "Unknown"), DtcStatus.entries.map { it.label })
         // Saved scans (Room `dtc_codes.status`) and the export's `status` hold the constant's name: it does not change
         assertEquals(listOf("ACTIVE", "PENDING", "PERMANENT", "UNKNOWN"), DtcStatus.entries.map { it.name })
+        // The sentences say what the flags say. Bit 1 alone is "failed earlier in this cycle", not "failing now"; with
+        // bit 6 set the check has not run this cycle, so History never says the fault was not there
         val history = DtcStatus.PERMANENT.explanation
-        assertTrue(history, "not failing" in history && "clear removes it" in history && "Will not clear" !in history)
+        assertTrue(history, "did not report it as failing" in history && "its check may not have run yet" in history)
+        assertTrue(history, "clear removes it" in history && "Will not clear" !in history && "was not failing" !in history)
         assertTrue(DtcStatus.PENDING.explanation, "not yet confirmed" in DtcStatus.PENDING.explanation)
-        assertTrue(DtcStatus.ACTIVE.explanation, "failing now" in DtcStatus.ACTIVE.explanation)
+        val active = DtcStatus.ACTIVE.explanation
+        assertTrue(active, "failed on its latest test, or earlier in this ignition cycle" in active && "failing now" !in active)
+        // Bit 7 alone reads Unknown beside the lamp tag: the sentence must not say no flag is set
+        assertTrue(DtcStatus.UNKNOWN.explanation, "no failed, pending or confirmed flag" in DtcStatus.UNKNOWN.explanation)
     }
 
     @Test fun `DIAG's scan line and clear dialog name the three statuses, never permanent or confirmed (#745)`() {

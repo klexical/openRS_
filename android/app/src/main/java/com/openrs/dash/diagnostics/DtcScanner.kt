@@ -56,10 +56,11 @@ class DtcScanner(private val ctx: Context) {
 
         /**
          * Map the UDS DTC status byte to a [DtcStatus]. The flags keep ISO 14229-1's names; they are grouped the way
-         * scan tools show a code, as failing now, pending or history (the owner's pick; #745 holds the comparison):
-         *   bit 0 testFailed or bit 1 testFailedThisOperationCycle → ACTIVE: failing now. Bit 1 counts because a module
-         *     need not support bit 0, and its present fault would then never read Active.
-         *   bit 3 confirmedDTC → PERMANENT, shown as "History": stored, not failing now
+         * scan tools show a code, as active, pending or history (the owner's pick; #745 holds the comparison):
+         *   bit 0 testFailed or bit 1 testFailedThisOperationCycle → ACTIVE: failed on the latest test, or earlier in
+         *     this cycle. Bit 1 counts because a module need not support bit 0, and its present fault would then never
+         *     read Active.
+         *   bit 3 confirmedDTC → PERMANENT, shown as "History": held from an earlier failure, not reported as failing
          *   bit 2 pendingDTC, not confirmed → PENDING
          *   bit 5 testFailedSinceLastClear alone → PERMANENT ("History"): it failed since the last clear
          *   none of these (bit 7 alone) → UNKNOWN
