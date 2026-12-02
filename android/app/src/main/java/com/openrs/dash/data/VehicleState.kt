@@ -191,14 +191,23 @@ data class VehicleState(
     // Read by UI to classify FieldState (Warming/Available/Stale/Unavailable).
     // Written by ObdResponseParser + PidRegistry on every successful decode.
     val fieldLastUpdateMs: Map<String, Long> = emptyMap(),
+    /**
+     * Key = field tag, value = the number of the decode that last wrote it, from one counter for the whole process
+     * ([nextDecode]). [ObdMerge] reads it to tell whether a reply decoded a field: the wall-clock stamp above cannot say
+     * that when the clock is corrected backwards (#716). Not a time, and read by nothing else.
+     */
+    val decodeSeq: Map<String, Long> = emptyMap(),
 ) {
     /** Stamp one or more field tags as fresh (used by Mode 22 + catalog decoders). */
     fun markFresh(vararg tags: String, now: Long = System.currentTimeMillis()): VehicleState {
         if (tags.isEmpty()) return this
         val updated = HashMap<String, Long>(fieldLastUpdateMs.size + tags.size)
         updated.putAll(fieldLastUpdateMs)
-        for (tag in tags) updated[tag] = now
-        return copy(fieldLastUpdateMs = updated)
+        val seq = HashMap<String, Long>(decodeSeq.size + tags.size)
+        seq.putAll(decodeSeq)
+        val n = nextDecode()
+        for (tag in tags) { updated[tag] = now; seq[tag] = n }
+        return copy(fieldLastUpdateMs = updated, decodeSeq = seq)
     }
 
     /**
@@ -213,10 +222,14 @@ data class VehicleState(
         val newFreshness = HashMap<String, Long>(fieldLastUpdateMs.size + 1).apply {
             putAll(fieldLastUpdateMs); put(field, now)
         }
-        return copy(genericValues = newGenerics, fieldLastUpdateMs = newFreshness)
+        return copy(genericValues = newGenerics, fieldLastUpdateMs = newFreshness, decodeSeq = decodeSeq + (field to nextDecode()))
     }
 
     companion object {
+        private val decodeCounter = java.util.concurrent.atomic.AtomicLong()
+        /** The next decode's number: larger than every number given before in this process, whatever the clock reads. */
+        private fun nextDecode(): Long = decodeCounter.incrementAndGet()
+
         /**
          * Merge two freshness maps keeping the newer stamp per tag. OBD updates are
          * built from a snapshot of the live state, so a plain `+` could roll back a
@@ -448,6 +461,8 @@ data class SessionMarks(
     val tireStartRF: Double = -1.0,
     val tireStartLR: Double = -1.0,
     val tireStartRR: Double = -1.0,
+    /** How far the G-force chart has been pushed in each direction (PERF). */
+    val gReach: GReach = GReach(),
 ) {
     /** These marks after [vs]'s readings; this same instance when none moves. */
     fun updatedFrom(vs: VehicleState): SessionMarks {
@@ -467,6 +482,7 @@ data class SessionMarks(
             tireStartRF = start(tireStartRF, vs.tirePressRF),
             tireStartLR = start(tireStartLR, vs.tirePressLR),
             tireStartRR = start(tireStartRR, vs.tirePressRR),
+            gReach = gReach.updatedFrom(vs.lateralG, vs.longitudinalG, vs.yawRate, vs.steeringAngle),
         )
         return if (next == this) this else next
     }

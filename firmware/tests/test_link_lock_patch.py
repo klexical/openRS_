@@ -50,6 +50,13 @@ class LinkLockPatchTest(unittest.TestCase):
         self.assertLess(lock, post.index("frs_set_drive_mode("), "lock check comes before any car command")
         self.assertIn('{\\"ok\\":false,\\"locked\\":true}', post)
 
+    def test_rest_start_stop_is_a_locked_car_command(self):
+        # #642: {"startStop":…} presses the 0x260 button, so the lock check names it and comes before the press
+        post = self.c[self.c.index("static esp_err_t frs_post_handler"):]
+        lock = post.index("frs_car_commands_locked()")
+        self.assertIn('cJSON_GetObjectItem(root, "startStop")', post[:lock])
+        self.assertLess(lock, post.index("frs_set_start_stop("))
+
     def test_check_flags_each_factory_default(self):
         defines = re.search(r"#define OPENRS_AP_PASS_DEFAULT.*?#define UPSTREAM_BLE_PIN_DEFAULT \d+", self.c, re.S).group(0)
         fn = re.search(r"static bool openrs_link_defaults\(void\)\n\{.*?\n\}", self.c, re.S).group(0)

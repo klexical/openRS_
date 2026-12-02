@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +55,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
@@ -66,7 +70,7 @@ import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.anim.CarDiagram
 import com.openrs.dash.ui.anim.GForcePlot
 import com.openrs.dash.ui.anim.RingBuffer
-import com.openrs.dash.ui.anim.SteeringArc
+import com.openrs.dash.ui.anim.SteeringBar
 import com.openrs.dash.ui.anim.TOPDOWN_ASPECT
 import com.openrs.dash.ui.anim.WHEEL_ANCHORS
 import com.openrs.dash.data.thermalBandForTire
@@ -676,7 +680,8 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
 // ═══════════════════════════════════════════════════════════════════════════
 @Composable fun GForceSection(held: VehicleState, onReset: () -> Unit) {
     val vs = held.liveOrRest()   // held last-frame G / yaw / steer must not read as live
-    val accent = LocalThemeAccent.current
+    val live = vs.isConnected
+    val reach = vs.session.gReach
     val animLatG by animateFloatAsState(vs.lateralG.toFloat(), spring(stiffness = Spring.StiffnessHigh), label = "latG")
     val animLonG by animateFloatAsState(vs.longitudinalG.toFloat(), spring(stiffness = Spring.StiffnessHigh), label = "lonG")
 
@@ -688,58 +693,60 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
         lastTrailTime.longValue = now
         gTrail.push(vs.lateralG.toFloat() to vs.longitudinalG.toFloat())
     }
+    // Live or review: changes only on a tap of the chart, never by itself (a view that flips at every stop is not
+    // predictable on a mount)
+    var review by rememberSaveable { mutableStateOf(false) }
 
     SectionLabel("G-FORCE & DYNAMICS")
     Column(Modifier.fillMaxWidth().instrumentSurface().padding(horizontal = 12.dp, vertical = 12.dp)) {
-        // G-Force dot plot — always square (equal g per dp on both axes). Its side comes from the screen
-        // alone: full width on tall phones, 34 % of the height under 800 dp so a 360 × 720 dp phone keeps the
-        // current LAT / LON / VERT readings above the nav bar, 280 dp on wide layouts. Never resizes with readings.
-        val screenH = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp().value }
-        val gPlotSide = when {
-            isWideLayout() -> 280.dp
-            screenH < 800  -> (screenH * 0.34f).dp
-            else           -> Dp.Infinity
-        }
-        val gPlotModifier = Modifier.widthIn(max = gPlotSide).fillMaxWidth().aspectRatio(1f)
-            .align(Alignment.CenterHorizontally).padding(4.dp)
-        // The plot's words at most at font 1.3: larger, they ran over each other in the fixed square (pictureTextDensity)
+        // The chart is always square (equal g per dp on both axes) and its side comes from the screen alone: the card's
+        // width on a phone, 320 dp on wide layouts. It never resizes with readings. The four readings sit in the
+        // corners the circle leaves free.
+        val maxSide = if (isWideLayout()) 320.dp else 360.dp
+        val plotModifier = Modifier.widthIn(max = maxSide).fillMaxWidth().aspectRatio(1f)
+            .align(Alignment.CenterHorizontally)
+        // The chart's words at most at font 1.3: larger, they ran over each other in the fixed square (pictureTextDensity)
         androidx.compose.runtime.CompositionLocalProvider(LocalDensity provides pictureTextDensity()) {
-            GForcePlot(
-                lateralG = animLatG,
-                longitudinalG = animLonG,
-                trail = gTrail.toList(),
-                peakLatG = vs.session.peakLateralG.toFloat(),
-                peakLonG = vs.session.peakLongitudinalG.toFloat(),
-                modifier = gPlotModifier,
-                dotColor = accent,
-                isConnected = vs.isConnected
+            Box(
+                plotModifier.clickable(
+                    enabled = live, role = Role.Button,
+                    onClickLabel = if (review) "Show the live view" else "Show the session review",
+                ) { review = !review },
+            ) {
+                GForcePlot(
+                    lateralG = animLatG,
+                    longitudinalG = animLonG,
+                    trail = gTrail.toList(),
+                    reach = reach,
+                    review = review && live,
+                    modifier = Modifier.fillMaxSize(),
+                    isConnected = live,
+                )
+                val corners = gForceCorners(vs, review && live)
+                GForceCorner(corners[0], Alignment.TopStart)
+                GForceCorner(corners[1], Alignment.TopEnd)
+                GForceCorner(corners[2], Alignment.BottomStart)
+                GForceCorner(corners[3], Alignment.BottomEnd)
+            }
+            Spacer(Modifier.height(6.dp))
+            SteeringBar(
+                angleDeg = vs.steeringAngle.toFloat(),
+                largestLeftDeg = reach.steerLeft,
+                largestRightDeg = reach.steerRight,
+                modifier = Modifier.widthIn(max = maxSide).fillMaxWidth().padding(horizontal = 18.dp)   // the circle's width
+                    .align(Alignment.CenterHorizontally),
+                isConnected = live,
+                review = review,
             )
         }
-
-        // V2: Steering angle arc — semicircle below G-force plot
-        SteeringArc(
-            angle = vs.steeringAngle.toFloat(),
-            modifier = Modifier.fillMaxWidth(0.4f).height(28.dp)
-                .align(Alignment.CenterHorizontally),
-            isConnected = vs.isConnected
-        )
-
         Spacer(Modifier.height(6.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Brd.copy(alpha = borderAlpha(0.4f))))
+        InstrumentMeta(
+            "VERT G " + if (live) "%.2f".format(vs.verticalG) else "— —",
+            Modifier.align(Alignment.CenterHorizontally),
+        )
         Spacer(Modifier.height(8.dp))
-        // Readouts — one grid inside the panel (was six separate cards). Offline → dashes.
-        fun d(v: String) = if (vs.isConnected) v else "— —"
-        Row(Modifier.fillMaxWidth()) {
-            MiniReadout("LAT G",  d("%.2f".format(animLatG)),  Modifier.weight(1f))
-            MiniReadout("LON G",  d("%.2f".format(animLonG)),  Modifier.weight(1f))
-            MiniReadout("VERT G", d("%.2f".format(vs.verticalG)), Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth()) {
-            MiniReadout("YAW",      d("%.1f°/s".format(vs.yawRate)),    Modifier.weight(1f))
-            MiniReadout("STEER",    d("%.1f°".format(vs.steeringAngle)), Modifier.weight(1f))
-            MiniReadout("COMBINED", d("%.2f".format(vs.combinedG)),     Modifier.weight(1f))
-        }
+        // One line at every font size: at 2.0 it wrapped to two and moved RESET PEAKS (FitLabel shrinks it instead)
+        InstrumentLabel(gForceHint(live, review), Modifier.align(Alignment.CenterHorizontally), fit = true)
         Spacer(Modifier.height(10.dp))
         Box(
             Modifier.fillMaxWidth().heightIn(min = 44.dp)
@@ -749,6 +756,55 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
         ) {
             InstrumentLabel("↺  RESET PEAKS", color = Mid)
         }
+    }
+}
+
+/** One corner of the G-force chart: a caption, the large value, and a small second line. */
+internal data class GForceCornerText(val label: String, val value: String, val sub: String)
+
+/** The line under the chart that says which view is showing and how to change it. */
+internal fun gForceHint(live: Boolean, review: Boolean): String = when {
+    !live -> "CONNECT TO SEE G-FORCE"
+    review -> "REVIEW · TAP CHART FOR LIVE"
+    else -> "LIVE · TAP CHART FOR REVIEW"
+}
+
+/**
+ * The chart's four corners, in the order top-left, top-right, bottom-left, bottom-right: lateral, longitudinal, combined
+ * g and yaw rate. Live shows the reading large with the session peak under it; [review] swaps them. Disconnected, every
+ * value is a dash and no peak shows (a held last frame must not read as live).
+ *
+ * Readings are magnitudes with no L / R or ACC / BRK letter: which sign of 0x180's lateral g is a right-hand turn, and of
+ * 0x160's longitudinal g is acceleration, has no named source and is not confirmed on the car. Steering's sign has one
+ * (the DBC's SteeringAngleSign), so SteeringBar keeps L / R.
+ */
+internal fun gForceCorners(vs: VehicleState, review: Boolean): List<GForceCornerText> {
+    if (!vs.isConnected) return listOf("LAT G", "LON G", "COMBINED", "YAW °/s").map { GForceCornerText(it, "— —", "") }
+    val reach = vs.session.gReach
+    fun g(v: Double) = "%.2f".format(abs(v))
+    fun corner(label: String, liveText: String, peakText: String) =
+        if (review) GForceCornerText("PEAK $label", peakText, "LIVE $liveText")
+        else GForceCornerText(label, liveText, "PEAK $peakText")
+    return listOf(
+        corner("LAT G", g(vs.lateralG), g(vs.session.peakLateralG)),
+        corner("LON G", g(vs.longitudinalG), g(vs.session.peakLongitudinalG)),
+        corner("COMBINED", g(vs.combinedG), g(reach.peakCombined.toDouble())),
+        corner("YAW °/s", "%.1f".format(abs(vs.yawRate)), "%.1f".format(reach.peakYaw)),
+    )
+}
+
+@Composable private fun BoxScope.GForceCorner(text: GForceCornerText, corner: Alignment) {
+    val end = corner == Alignment.TopEnd || corner == Alignment.BottomEnd
+    val bottom = corner == Alignment.BottomStart || corner == Alignment.BottomEnd
+    Column(
+        Modifier.align(corner).semantics(mergeDescendants = true) {},
+        horizontalAlignment = if (end) Alignment.End else Alignment.Start,
+    ) {
+        val label = @Composable { InstrumentLabel(text.label) }
+        val sub = @Composable { InstrumentMeta(text.sub, color = Mid) }
+        if (bottom) sub() else label()
+        DataNum(text.value, 26.sp, if (text.value.startsWith("—")) Dim else Frost)
+        if (bottom) label() else sub()
     }
 }
 
