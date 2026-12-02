@@ -2,6 +2,7 @@ package com.openrs.dash.ui.anim
 
 import com.openrs.dash.data.GReach
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /**
@@ -11,7 +12,16 @@ import org.junit.Test
  */
 class GForcePlotLayoutTest {
 
-    @Test fun `circle is centred in the canvas with room for ACCEL and BRAKE`() {
+    @Test fun `the chart's top and bottom labels name the sign of longitudinal g and no direction of travel`() {
+        // Owner rule: no car fact without a named source. Which sign of 0x160 is acceleration is unconfirmed on the car.
+        assertEquals("LON +", G_LABEL_LON_POSITIVE)
+        assertEquals("LON −", G_LABEL_LON_NEGATIVE)
+        for (label in listOf(G_LABEL_LON_POSITIVE, G_LABEL_LON_NEGATIVE)) {
+            assertFalse(label, Regex("ACC|BRAKE|BRK", RegexOption.IGNORE_CASE).containsMatchIn(label))
+        }
+    }
+
+    @Test fun `circle is centred in the canvas with room for the labels above and below`() {
         val c = gForceCircle(width = 936f, height = 936f, labelBand = 54f)
         assertEquals(468f, c.cx, 0f)
         assertEquals(468f, c.cy, 0f)

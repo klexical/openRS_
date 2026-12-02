@@ -52,7 +52,11 @@ internal fun gForceScale(peakCombinedG: Float): Float =
 /** The chart's circle inside its canvas, px. */
 internal data class GForceCircle(val cx: Float, val cy: Float, val radius: Float)
 
-/** The circle is centred in the canvas; [labelBand] is kept clear above and below it for ACCEL / BRAKE. */
+/** The chart's top and bottom labels: the sign of longitudinal g, never a direction of travel (unconfirmed on the car). */
+internal const val G_LABEL_LON_POSITIVE = "LON +"
+internal const val G_LABEL_LON_NEGATIVE = "LON −"
+
+/** The circle is centred in the canvas; [labelBand] is kept clear above and below it for the LON + / LON − labels. */
 internal fun gForceCircle(width: Float, height: Float, labelBand: Float): GForceCircle =
     GForceCircle(width / 2f, height / 2f, max(0f, min(width, height) / 2f - labelBand))
 
@@ -65,9 +69,11 @@ internal fun gSectorStartAngle(sector: Int): Float = 180f - sector * G_SECTOR_DE
 
 /**
  * The round G-force chart: rings every 0.25 g out to [gForceScale], one wedge per direction lit cell by cell as far as the
- * session has reached ([reach]), the live dot with its short trail, and ACCEL / BRAKE at the top and bottom.
+ * session has reached ([reach]), the live dot with its short trail, and LON + / LON − at the top and bottom. The labels
+ * name the sign of the reading and no direction of travel: that 0x160's positive longitudinal g is acceleration has no
+ * named source and is not confirmed on the car (#689).
  *
- * X = lateral g (positive right), Y = longitudinal g (positive accel, up). [review] brightens the wedges and marks the
+ * X = lateral g (positive right), Y = longitudinal g (positive up). [review] brightens the wedges and marks the
  * peak along each half-axis and the largest combined reading; the trail then shows as dots. Disconnected, only the dimmed
  * rings and an "awaiting data" line draw, so a parked chart never reads as a live trace.
  */
@@ -147,10 +153,10 @@ fun GForcePlot(
             drawCircle(accent.copy(alpha = flash.value), r, centre, style = Stroke((1.5f + flash.value * 4f).dp.toPx()))
         }
 
-        // ── ACCEL / BRAKE ──────────────────────────────────────────
-        val accelM = textMeasurer.measure("ACCEL ↑", axisStyle)
+        // ── LON + / LON − ──────────────────────────────────────────
+        val accelM = textMeasurer.measure(G_LABEL_LON_POSITIVE, axisStyle)
         drawText(accelM, topLeft = Offset(c.cx - accelM.size.width / 2f, c.cy - r - accelM.size.height - 3.dp.toPx()))
-        val brakeM = textMeasurer.measure("BRAKE ↓", axisStyle)
+        val brakeM = textMeasurer.measure(G_LABEL_LON_NEGATIVE, axisStyle)
         drawText(brakeM, topLeft = Offset(c.cx - brakeM.size.width / 2f, c.cy + r + 3.dp.toPx()))
 
         if (!isConnected) {
