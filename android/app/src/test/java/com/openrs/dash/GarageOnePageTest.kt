@@ -12,8 +12,13 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.openrs.dash.data.DtcResult
+import com.openrs.dash.data.DtcScanResult
+import com.openrs.dash.data.DtcStatus
 import com.openrs.dash.data.EscStatus
+import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.ui.GaragePage
 import com.openrs.dash.ui.UserPrefs
 import org.junit.Assert.assertEquals
@@ -37,6 +42,9 @@ import java.time.Duration
 class GarageOnePageTest {
 
     private val live = VehicleState(isConnected = true, escStatus = EscStatus.fromInt(0))
+
+    /** The cards read the session's scan record, which is process-wide: a class run before this one may have left a scan. */
+    @org.junit.Before fun noScanYet() = DiagnosticLogger.dtcScans.newSession()
 
     /** Every text, content description and state description of GaragePage's composition (unmerged tree). */
     private fun garageSays(vs: VehicleState): List<String> {
@@ -75,14 +83,106 @@ class GarageOnePageTest {
         }
     }
 
-    @Test fun `GARAGE is one page - car health, fault codes, car modules and adapter without a picker`() {
+    @Test fun `GARAGE is one page - export logs, car, features, adapter, then the tools`() {
         val said = garageSays(live.copy(rduEnabled = true))
-        for (heading in listOf("CAR HEALTH", "DTC SCANNER", "CAR MODULES", "ADAPTER", "DIAGNOSTICS", "DEVELOPER")) {
-            assertTrue("$heading on GARAGE: $said", heading in said)
-        }
-        assertTrue("the car modules' rows are on the same page: $said", "Launch Control" in said && "Rear Drive Unit" in said)
+        val headings = listOf("Export logs", "CAR", "RS FEATURES", "ADAPTER", "DEVELOPER")
+        for (heading in headings) assertTrue("$heading on GARAGE: $said", heading in said)
+        assertTrue("the RS features are on the same page: $said", "Launch Control" in said && "Rear Drive Unit" in said)
         assertTrue("no CONTROL / DIAG picker: $said", "CONTROL" !in said && "DIAG" !in said)
-        val order = listOf("CAR HEALTH", "DTC SCANNER", "CAR MODULES", "ADAPTER", "DIAGNOSTICS", "DEVELOPER").map { said.indexOf(it) }
-        assertEquals("health and codes first, tools last: $said", order.sorted(), order)
+        val order = headings.map { said.indexOf(it) }
+        assertEquals("the export first, tools last: $said", order.sorted(), order)
+    }
+
+    /** Each fact once: the link state is the header pill's, and the fault-code result is the CAR card's headline. */
+    @Test fun `GARAGE says nothing twice - no LIVE status, one fault-code line, one charging figure`() {
+        val said = garageSays(live.copy(rduEnabled = true, batteryVoltage = 14.2))
+        assertEquals("no STATUS readout on GARAGE: $said", emptyList<String>(), said.filter { it == "STATUS" || it == "LIVE" })
+        assertEquals("no DTCs count beside the headline: $said", emptyList<String>(), said.filter { it == "DTCs" })
+        assertEquals("the fault-code headline, once: $said", 1, said.count { it == "Fault codes not checked" })
+        assertEquals("the charging figure, once: $said", 1, said.count { it == com.openrs.dash.data.ChargeTarget.DIAG_LABEL })
+        assertTrue("the old section names are gone: $said",
+            listOf("CAR HEALTH", "DTC SCANNER", "CAR MODULES", "DIAGNOSTICS", "CRASH HISTORY").none { it in said })
+    }
+
+    /**
+     * The CAR headline and the Export logs row read one record, the session's scan record (#708): GARAGE composed anew
+     * (after a visit to another tab, or with a scan made on connect) holds no scan state of its own, and must still
+     * say what the export carries.
+     */
+    @Test fun `a scan already in the session's record leads the CAR card on a freshly composed GARAGE`() {
+        val modules = listOf("PCM", "BCM")
+        val codes = List(2) { DtcResult(module = "PCM", code = "P010$it", description = "", status = DtcStatus.ACTIVE) }
+        DiagnosticLogger.dtcScans.newSession()
+        try {
+            val ticket = DiagnosticLogger.dtcScans.begin("auto", modules, 1L)
+            DiagnosticLogger.dtcScans.complete(ticket, DtcScanResult(codes, modules.associateWith { ModuleScanStatus.OK }), 2L)
+            val said = garageSays(live)
+            assertTrue("the export row carries the scan: $said", "2 codes · 2 of 2 modules" in said)
+            assertTrue("the CAR headline says the same: $said", "2 fault codes" in said)
+            assertTrue("never 'not checked' beside a scan: $said", "Fault codes not checked" !in said)
+        } finally {
+            DiagnosticLogger.dtcScans.newSession()
+        }
+    }
+
+    /** The cards follow the session's record by themselves: a scan finishing elsewhere needs no other reason to redraw. */
+    @Test fun `the session's scan record is a flow the page can follow`() {
+        DiagnosticLogger.dtcScans.newSession()
+        try {
+            assertEquals(null, DiagnosticLogger.dtcScans.record.value)
+            val ticket = DiagnosticLogger.dtcScans.begin("auto", listOf("PCM"), 1L)
+            assertEquals(com.openrs.dash.data.DtcScanStatus.RUNNING, DiagnosticLogger.dtcScans.record.value?.status)
+            DiagnosticLogger.dtcScans.interrupt(ticket, 2L, "connection ended")
+            assertEquals(com.openrs.dash.data.DtcScanStatus.INTERRUPTED, DiagnosticLogger.dtcScans.record.value?.status)
+            assertTrue(DiagnosticLogger.dtcScans.record.value === DiagnosticLogger.lastDtcScan)
+        } finally {
+            DiagnosticLogger.dtcScans.newSession()
+        }
+    }
+
+    @Test fun `the export card names its button and what the file will hold`() {
+        val said = garageSays(live)
+        assertTrue("the export button: $said", "EXPORT LOGS" in said)
+        assertTrue("no snapshot wording left: $said", said.none { it.contains("SNAPSHOT") })
+        for (row in listOf("App and adapter log", "Fault-code scan", "Drive being recorded", "Crash records")) {
+            assertTrue("$row row: $said", row in said)
+        }
+        assertTrue("a scan can start from the card while connected: $said", "SCAN" in said)
+        assertTrue("with no link the card offers no scan: ${garageSays(VehicleState())}", "SCAN" !in garageSays(VehicleState()))
+    }
+
+    /**
+     * The emulator's large-font check reads two text boxes under 3 dp apart on one line as run together. The title takes
+     * the row's spare width, so its box must end short of the count's.
+     */
+    @Test fun `the export card's title box ends short of its ready count`() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        activity.setContent {
+            Box(Modifier.fillMaxSize()) {
+                GaragePage(debugLines = emptyList(), vs = live, p = UserPrefs(), snackbarHostState = SnackbarHostState())
+            }
+        }
+        idleFrames(6)
+        val compose = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        val boxes = mutableMapOf<String, androidx.compose.ui.geometry.Rect>()
+        fun walk(n: SemanticsNode) {
+            n.config.getOrNull(SemanticsProperties.Text)?.forEach { boxes.putIfAbsent(it.text, n.boundsInRoot) }
+            n.children.forEach { walk(it) }
+        }
+        walk((compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
+        val density = activity.resources.displayMetrics.density
+        controller.pause().stop().destroy()
+        idleFrames(8)
+        val title = boxes.getValue("Export logs")
+        val count = boxes.entries.first { it.key.endsWith(" READY") }.value
+        assertTrue("the count is on the title's line: $title $count", count.top < title.bottom && title.top < count.bottom)
+        assertTrue("3 dp or more between the boxes: $title $count", (count.left - title.right) / density >= 3f)
+    }
+
+    /** The adapter card and the crash history behind it are reachable without the car (the section used to vanish). */
+    @Test fun `the adapter card shows with no link`() {
+        val said = garageSays(VehicleState())
+        assertTrue("ADAPTER with no link: $said", "ADAPTER" in said)
     }
 }

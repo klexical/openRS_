@@ -33,6 +33,13 @@
 #      goes on to the end and then fails. The screen and the font are put back (411 dp, font 1.0) before the end.
 #      A letter cut at a box's edge or a word broken across lines is not readable from a UI dump: the Robolectric
 #      screenshot tests' TextFitAudit checks those; here the screenshots show them to a person.
+#   9. The opening per app task (#213), after the end's reads: the debug build's startup trace (StartupTrace, the log
+#      tag openRS_Startup) writes "opening: visible" once for each opening screen shown. Counted before and after each
+#      step: Home and a launch of the same task must show none (a resume); a launch into a NEW task
+#      (`am start -f 0x18000000`: new task, even when one exists) while the process stays the one from the cold start
+#      must show one. That is the case the per-process gate missed: a new task after a Recents dismissal with the
+#      process kept alive. The demo process is not kept alive by a foreground service, so a real Recents dismissal
+#      here would end it and prove only a cold start; the second task keeps the process and asks the same question.
 # Screenshots (owner decision 2026-11-30: demo mode only, a run artifact kept 7 days): with SMOKE_SHOTS_DIR set, one PNG
 # per tab (paused), demo scenario, trip preview and the frame check's TRIP, written there as NN-<what>.png; the workflow
 # uploads that folder. Without it no screenshot is taken. A screenshot is never printed or read back here.
@@ -323,6 +330,36 @@ font_pass() {
   intent trippreview off
   FONT_DONE=$((FONT_DONE + 1))
 }
+# openings <where>: OPENINGS = the opening screens the startup trace names in the log ("opening: visible", one per
+# opening shown; debug builds only). Only this tag is read, and none of it is printed
+openings() {
+  call --private "reading the startup trace $1" logcat -d -s openRS_Startup:I
+  OPENINGS=$(grep -c 'opening: visible' <<<"$OUT" || true)
+}
+# opening_check: header item 9
+opening_check() {
+  local before after
+  openings "before Home"; before="$OPENINGS"
+  [ "$before" -ge 1 ] || echo "::warning::the startup trace holds no opening from the cold start (the log may have rolled over); the steps below count from $before"
+  call "pressing Home" shell input keyevent KEYCODE_HOME
+  pause "on the home screen" "$STEP_S"
+  # the cold start's own intent (component only: extras are not part of an intent's identity), so the system brings the
+  # task to the front and starts nothing new
+  call "the launch of the same task" shell am start -W -n "$COMPONENT"
+  pause "after the launch of the same task" "$SETTLE_S"
+  resumed "after Home and a launch of the same task"; alive "after Home and a launch of the same task"
+  openings "after Home and a launch"; after="$OPENINGS"
+  [ "$after" = "$before" ] || fail "the opening screen replayed on a resume from Home: $before in the startup trace before, $after after (#213)"
+  echo "Opening: none on a resume from Home (process $PID1)"
+  call "the launch into a new task" shell am start -W -f 0x18000000 -n "$COMPONENT" --es demo driving
+  pause "after the launch into a new task" "$SETTLE_S"
+  resumed "after the launch into a new task"; alive "after the launch into a new task"
+  openings "after the launch into a new task"
+  [ "$OPENINGS" = $((after + 1)) ] || fail "a new app task in the same process showed $((OPENINGS - after)) opening screens, expected 1 (#213: the opening is once per task, not once per process)"
+  log_check "after the launch into a new task"
+  echo "Opening: shown once for a new app task in the same process (process $PID1)"
+  summary "Opening per app task (#213): none on a resume from Home, one for a new task in the same process"
+}
 need_demo() { [ "$(fact demo)" = 1 ] || fail "$1: no DEMO label in the UI dump (the header must say DEMO in demo mode)"; }
 
 # 1. Set up, install, prove the installed file
@@ -431,6 +468,9 @@ ui "at the end"
 need_demo "at the end"
 resumed "at the end"
 alive "at the end"; log_check "at the end"
+
+# 7. The opening per app task (header item 9)
+opening_check
 [ "$FAULTS" -eq 0 ] || fail "large fonts: $FAULTS text faults (texts over each other or run together): $FAULT_WHERE"
 n_tabs=$(wc -w <<<"$TABS" | tr -d ' '); n_s=$(wc -w <<<"$SCENARIOS" | tr -d ' '); n_p=$(wc -w <<<"$PREVIEWS" | tr -d ' ')
 echo "Emulator smoke OK: $n_tabs tabs, $n_s demo scenarios, $n_p trip previews; process $PID1 throughout; $CHECKS log checks clean"

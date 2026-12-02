@@ -5,6 +5,7 @@ import com.openrs.dash.can.BleGattCore
 import com.openrs.dash.can.BleSetupPolicy
 import com.openrs.dash.can.GattLink
 import com.openrs.dash.can.ObdConstants
+import com.openrs.dash.can.PcmPollSchedule
 import com.openrs.dash.can.PcmRequestLedger
 import com.openrs.dash.can.SlcanConnection
 import com.openrs.dash.can.SlcanTransport
@@ -174,17 +175,23 @@ class BleWriteOutcomeTest {
     // The car (rc.8 over Bluetooth on the Pro): every poll write answered GATT 13, replies later than the 150 ms gap, KR2 /
     // KR3 (0x03ED / 0x03EE) never answering. rc.7 withdrew the request on the (then thrown) GATT 13 and paced at the gap
     // alone: a batch while running is the 7 fast DIDs + 1 slow DID (8 × 150 ms), or 9 while recording (MAP joins, #271).
+    // Since #736 TIP is asked a second time in each batch (PcmPollSchedule.tipTwice): 9 × 150, or 10 × 150 recording.
 
-    /** TIP-to-TIP windows of PCM lines after the first [skip] batches (engine running: one batch per window). */
+    /**
+     * Batch windows of PCM lines after the first [skip] batches (engine running: a batch starts with TIP, the first line
+     * or the TIP after a slow DID; TIP's second request inside the batch does not start one, #736).
+     */
     private fun batches(f: Fake, skip: Int = 2): List<List<Pair<Long, String>>> {
         val pcm = f.lines.filter { it.second.startsWith("t7E08") }
-        val starts = pcm.indices.filter { pcm[it].second == ObdConstants.PCM_QUERY_TIP_ACTUAL }
+        val starts = pcm.indices.filter {
+            pcm[it].second == ObdConstants.PCM_QUERY_TIP_ACTUAL && (it == 0 || pcm[it - 1].second in ObdConstants.PCM_SLOW_QUERIES)
+        }
         return starts.zipWithNext().drop(skip).map { (a, b) -> pcm.subList(a, b) }
     }
 
-    /** Time from each TIP write to the next one, after the first [skip] batches. */
+    /** Time from each batch's first write (TIP) to the next batch's, after the first [skip] batches. */
     private fun tipPeriods(f: Fake, skip: Int = 2): List<Long> =
-        f.lines.filter { it.second == ObdConstants.PCM_QUERY_TIP_ACTUAL }.map { it.first }.zipWithNext { a, b -> b - a }.drop(skip)
+        batches(f, skip = 0).map { it.first().first }.zipWithNext { a, b -> b - a }.drop(skip)
 
     /**
      * Every PCM write GATT 13, replies 200 ms after the write, KR2 / KR3 silent: each batch takes its requests × the
@@ -201,15 +208,16 @@ class BleWriteOutcomeTest {
         }
         advanceTimeBy(60_000L)
         val fast = ObdConstants.pcmFastQueries(recording)
-        val rc7BatchMs = (fast.size + 1) * ObdConstants.PCM_FAST_GAP_MS            // 8 × 150, or 9 × 150 recording
+        val batchFast = PcmPollSchedule.tipTwice(fast)                             // TIP twice per batch (#736)
+        val rc7BatchMs = (batchFast.size + 1) * ObdConstants.PCM_FAST_GAP_MS       // 9 × 150, or 10 × 150 recording
         val periods = tipPeriods(link.first)
         assertTrue("batches: ${periods.size}", periods.size >= 10)
         assertTrue("TIP-to-TIP periods (ms): $periods, rc.7 batch $rc7BatchMs", periods.all { it in rc7BatchMs - 25..rc7BatchMs + 25 })
         val windows = batches(link.first)
         windows.forEach { w ->
             val sent = w.map { it.second }
-            assertEquals(sent.toString(), fast, sent.take(fast.size))
-            assertEquals(sent.toString(), fast.size + 1, sent.size)
+            assertEquals(sent.toString(), batchFast, sent.take(batchFast.size))
+            assertEquals(sent.toString(), batchFast.size + 1, sent.size)
             assertTrue(sent.toString(), sent.last() in ObdConstants.PCM_SLOW_QUERIES)
         }
     }
@@ -218,7 +226,7 @@ class BleWriteOutcomeTest {
         assertRc7Pacing(recording = false)
     }
 
-    @Test fun `GATT 13 polls while recording - nine requests (MAP joins) take the rc_7 time, no line is written twice (#333)`() = runTest {
+    @Test fun `GATT 13 polls while recording - ten requests (MAP joins, TIP twice) take the rc_7 pacing, no line is written twice (#333)`() = runTest {
         assertRc7Pacing(recording = true)
     }
 
@@ -250,8 +258,8 @@ class BleWriteOutcomeTest {
         advanceTimeBy(60_000L)
         val periods = batches(link.first).map { w -> w.last().first - w.first().first }
         assertTrue("batches: ${periods.size}", periods.size >= 10)
-        // TIP to the slow DID spans the 7 fast requests: 5 wait their 200 ms reply, KR2 / KR3 the full window — about
-        // 1 600 ms; pacing at the gap alone would be 7 × 150 = 1 050 ms
+        // TIP to the slow DID spans the 8 fast requests (TIP twice, #736): 6 wait their 200 ms reply, KR2 / KR3 the full
+        // window — about 1 800 ms; pacing at the gap alone would be 8 × 150 = 1 200 ms
         val floor = 5 * 200L + 2 * PcmRequestLedger.REPLY_WINDOW_MS - 100L
         assertTrue("TIP-to-last-line spans (ms): $periods, floor $floor", periods.all { it >= floor })
     }

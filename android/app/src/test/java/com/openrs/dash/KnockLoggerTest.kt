@@ -126,6 +126,16 @@ class KnockLoggerTest {
     }
 
     @Test
+    fun `csv leaves iat_c empty when no intake temperature was received (#750)`() {
+        // -99.0 = intake air temperature not received (CLAUDE.md, sentinel values); an export prints no reading as an empty field (#523)
+        val csv = DriveExportBuilder.buildKnockCsv(listOf(ev(1000, 2.0, iat = -99.0), ev(2000, 2.0, iat = -5.5)))
+        val header = csv.lines()[1].split(",")
+        fun iat(row: String) = row.split(",")[header.indexOf("iat_c")]
+        assertEquals("", iat(csv.lines().first { it.startsWith("1000,") }))
+        assertEquals("a received sub-zero temperature is printed", "-5.5", iat(csv.lines().first { it.startsWith("2000,") }))
+    }
+
+    @Test
     fun `csv emits lat lng when gps fix is present`() {
         val events = listOf(
             KnockEventEntity(

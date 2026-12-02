@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
  *  - a request registered before its write is [withdraw]n when the write fails — it never reached the bus;
  *  - a positive reply echoes its DID and resolves only that DID's oldest request — never the older ones (a reply may
  *    still come for them: send A, B; B answers; send C; A's late NRC must not land on C);
+ *    it also ends the poller's wait ([Request.paced]) for that DID's newest request (#736);
  *  - a request unanswered for [maxAgeMs] **lapses**: it stops pacing the poller but stays a possible owner of every later
  *    NRC until a positive reply for its own DID resolves it — no timeout ever releases it (a configured time is not a
  *    bound on when an ECU answers and identifies nothing). While any lapsed request is unresolved, NRCs are charged to
@@ -25,6 +26,14 @@ class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
     class Request internal constructor(val did: Int, val sentAtMs: Long) {
         /** Completed when a final reply (positive, or an NRC attributed to it) arrives. */
         val reply = CompletableDeferred<Unit>()
+        /**
+         * The poller's wait ([REPLY_WINDOW_MS]): completed with [reply], and also when a positive for this DID resolves an
+         * older request of it while this is its newest (#736). After one lost reply of a DID polled more often than
+         * [maxAgeMs] (TIP, twice per round), each answer resolves the request before it, so waiting on [reply] would cost
+         * the whole window for every later request of that DID. Pacing only: which request a reply answers is unchanged.
+         */
+        val paced = CompletableDeferred<Unit>()
+        internal fun finish() { reply.complete(Unit); paced.complete(Unit) }
         /** Got a response-pending: waits for its final reply without a time limit. */
         internal var awaitingFinal = false
     }
@@ -50,7 +59,11 @@ class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
      */
     @Synchronized fun positive(did: Int): Boolean {
         val i = outstanding.indexOfFirst { it.did == did }
-        if (i >= 0) { outstanding.removeAt(i).reply.complete(Unit); return true }
+        if (i >= 0) {
+            outstanding.removeAt(i).finish()
+            outstanding.lastOrNull { it.did == did }?.paced?.complete(Unit)
+            return true
+        }
         val j = lapsed.indexOf(did)
         if (j >= 0) { lapsed.removeAt(j); return true }
         return false
@@ -72,7 +85,7 @@ class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
         if (evicted || lapsed.isNotEmpty()) return null
         val first = outstanding.firstOrNull() ?: return null
         if (outstanding.any { it.did != first.did }) return null
-        outstanding.removeFirst().reply.complete(Unit)
+        outstanding.removeFirst().finish()
         return first.did
     }
 

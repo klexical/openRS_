@@ -5,8 +5,9 @@ import com.openrs.dash.can.ObdConstants
 /**
  * One freshness rule for PCM-polled readings (#217): how old a polled value may be before it is shown as stale rather
  * than current. Derived from the poll schedule ([com.openrs.dash.can.PcmPollSchedule]):
- *  - engine running: the fast group (TIP, WGDC, knock retard) refreshes every cycle (~1.2 s) → [FAST_REFRESH_MS];
- *    every other PCM DID rotates through the slow group (~25 s) → [ObdConstants.PCM_SLOW_REFRESH_MS];
+ *  - engine running: the fast group (TIP, WGDC, knock retard) refreshes every cycle (~1.35 s, ~1.5 s while a drive
+ *    records; TIP twice per cycle, #736) → [FAST_REFRESH_MS]; every other PCM DID rotates through the slow group
+ *    (~27 s, ~30 s while recording) → [ObdConstants.PCM_SLOW_REFRESH_MS];
  *  - engine off: every PCM DID is swept every ~34 s → [ObdConstants.PCM_SLOW_REFRESH_MS].
  * A value is stale past twice its refresh period (the [fieldState] default). A value whose DID stopped answering or
  * stopped being polled therefore stops looking live, instead of being held forever.
