@@ -409,9 +409,11 @@ data class StartStop(
         const val TAG = "startStop2D8"
         /**
          * [latched] is the car's report only while 0x2D8 keeps arriving (#748): a stamp older than this is a held value.
-         * A chosen value: the firmware's own limit for a 0x2D8 frame (1 s) plus the app's 1 s stamp throttle.
+         * A chosen value: the app's 1 s stamp throttle plus room for two late frames. On one car, parked, over
+         * Bluetooth, 0x2D8 came about every 0.1 s with gaps up to 1.1 s while the link was up, so a stamp can be 2.1 s old
+         * while the car is heard (#748). The adapter applies its own limit (a frame under 1 s old) before it presses.
          */
-        const val FRESH_MS = 2_000L
+        const val FRESH_MS = 3_000L
 
         /**
          * What the car reports now: [latched] while its frame is at most [FRESH_MS] old, else null (unknown). The Mode

@@ -14,11 +14,24 @@ import org.junit.Test
 
 /** The Mode stage's start-stop wording and chip rule (#642, the owner's approved wording). */
 class StartStopStageRulesTest {
-    @Test fun `the car's start-stop report is its 0x2D8 frame while that frame is at most 2 s old (#748)`() {
-        val t = 1_700_000_000_000L
-        val blank = VehicleState(isConnected = true)
-        fun frame(vs: VehicleState, off: Boolean, at: Long) =
-            CanDecoder.stampFresh(0x2D8, vs, CanDecoder.decode(0x2D8, byteArrayOf(if (off) 0x80.toByte() else 0), vs)!!, at)
+    private val t = 1_700_000_000_000L
+    private val blank = VehicleState(isConnected = true)
+    private fun frame(vs: VehicleState, off: Boolean, at: Long) =
+        CanDecoder.stampFresh(0x2D8, vs, CanDecoder.decode(0x2D8, byteArrayOf(if (off) 0x80.toByte() else 0), vs)!!, at)
+
+    /**
+     * The receipt is stamped at most once a second, so while the car is heard its stamp can be a throttle period plus one
+     * frame gap old. On one car, parked, over Bluetooth, 0x2D8 gaps reached 1.1 s with the link up (#748): a 2 s limit
+     * read such a moment as "the frames stopped".
+     */
+    @Test fun `a 1,1 s gap in 0x2D8 right after the stamp throttle keeps the report known (#748)`() {
+        val stamped = frame(blank, off = true, at = t)
+        val held = frame(stamped, off = true, at = t + 950)                // inside the throttle: the stamp stays at t
+        assertEquals(t, held.fieldLastUpdateMs[StartStop.TAG])
+        assertEquals("just before the next frame, 1.1 s after the last one", true, StartStop.reported(held, t + 950 + 1_100 - 1))
+    }
+
+    @Test fun `the car's start-stop report is its 0x2D8 frame while that frame's stamp is at most FRESH_MS old (#748)`() {
         assertNull("no 0x2D8 on this connection", StartStop.reported(blank, t))
         val first = frame(blank, off = true, at = t)
         assertEquals(true, StartStop.reported(first, t))
@@ -28,7 +41,7 @@ class StartStopStageRulesTest {
         assertNull("the phone's clock stepped back", StartStop.reported(first, t - 1))
         // Frames that keep arriving keep it known: the receipt is stamped again once the 1 s throttle has passed
         val later = frame(frame(first, off = true, at = t + 500), off = false, at = t + 1_500)
-        assertEquals(false, StartStop.reported(later, t + 3_000))
+        assertEquals(false, StartStop.reported(later, t + 1_500 + StartStop.FRESH_MS))
         assertNull("a value with no receipt", StartStop.reported(blank.copy(startStop = StartStop(latched = true)), t))
     }
 
