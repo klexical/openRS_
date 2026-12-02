@@ -45,15 +45,25 @@ name: project-review
 # app's own post comes back from another login than `<app slug>[bot]`, the history above would read nothing, so the
 # run fails loudly (after the post) instead of letting later clears pass.
 #
+# Two models (Q231, the owner's ask 2026-12-01): every pull request is reviewed independently by the two models that did
+# not write it. Each verdict names the reviewer's model and the writer's (`model`, `writer`), and its status text carries
+# them as `<model>/<writer>`. A model never reviews its own model's work, one reviewer tag keeps one model, and every
+# verdict on a head must name the same writer; the run refuses otherwise. The first clear posts pending ("Review clear
+# 1/2"), and only a clear from the second model posts success ("Review clear 2/2"), so the required check stays unmet
+# until both have cleared the same head. A REAL-GAP from either still blocks every clear, as before. A withdrawal that
+# leaves no REAL-GAP posts "REAL-GAP withdrawn n/2", success only at 2/2. Statuses from before Q231 carry no models: their
+# REAL-GAPs and withdrawals still count, their clears count for no model. Like the tag, the model is a rule the
+# reviewers keep (every thread is the owner's account), checked against the review reports.
+#
 # No checkout, no `uses:` and no GITHUB_TOKEN permission: this workflow needs no actions.lock entry, runs nothing of a
 # pull request and no third-party code with the key. Its tests: .github/scripts/test-project-review.rb.
 
 # The run's name is public. GitHub does not enforce `type: number` on a REST dispatch, so the number reaches the name
 # only through this guard: a whole number from 1 to 999999 shows as its digits, anything else as "refused (not a
 # number)", and a few values (such as "0x10") stop the run before it starts. The input check in the second step then fails
-# the run, so it posts nothing. The verdict is a choice, which GitHub does enforce.
+# the run, so it posts nothing. The verdict, the model and the writer are choices, which GitHub does enforce.
 run-name: >-
-  project-review: pull request ${{ inputs.pr >= 1 && inputs.pr <= 999999 && !contains(format('{0}', fromJSON(inputs.pr)), '.') && format('{0}', fromJSON(inputs.pr)) || 'refused (not a number)' }}, ${{ inputs.verdict }}
+  project-review: pull request ${{ inputs.pr >= 1 && inputs.pr <= 999999 && !contains(format('{0}', fromJSON(inputs.pr)), '.') && format('{0}', fromJSON(inputs.pr)) || 'refused (not a number)' }}, ${{ inputs.verdict }} by ${{ inputs.model }}
 
 on:
   workflow_dispatch:
@@ -79,6 +89,16 @@ on:
         description: "The review report's file name (a-z, 0-9, dot, dash, underscore; at most 44)"
         required: true
         type: string
+      model:
+        description: "The model the reviewing session ran on (its get_session check)"
+        required: true
+        type: choice
+        options: [ opus, fable, sonnet ]
+      writer:
+        description: "The model the session that wrote the change ran on"
+        required: true
+        type: choice
+        options: [ opus, fable, sonnet ]
 
 permissions: {}
 
@@ -107,6 +127,8 @@ jobs:
           VERDICT: ${{ inputs.verdict }}
           REVIEWER: ${{ inputs.reviewer }}
           REPORT: ${{ inputs.report }}
+          MODEL: ${{ inputs.model }}
+          WRITER: ${{ inputs.writer }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] || fail "a re-run of an old run never posts: dispatch again"
@@ -115,6 +137,9 @@ jobs:
           [[ "$REVIEWER" =~ ^[0-9a-f]{12}$ ]] || fail "reviewer: the reviewer tag, 12 lower-case hex characters"
           [[ "$REPORT" =~ ^[a-z0-9][a-z0-9._-]{0,43}$ ]] || fail "report: a report file name (a-z, 0-9, . _ -), at most 44"
           case "$VERDICT" in clear|real-gap|withdrawn-gap) ;; *) fail "verdict: clear, real-gap or withdrawn-gap" ;; esac
+          case "$MODEL" in opus|fable|sonnet) ;; *) fail "model: opus, fable or sonnet" ;; esac
+          case "$WRITER" in opus|fable|sonnet) ;; *) fail "writer: opus, fable or sonnet" ;; esac
+          [ "$MODEL" != "$WRITER" ] || fail "a reviewer never reviews a change written on its own model (Q231)"
 
       - name: Check the head and post the verdict
         env:
@@ -123,6 +148,8 @@ jobs:
           VERDICT: ${{ inputs.verdict }}
           REVIEWER: ${{ inputs.reviewer }}
           REPORT: ${{ inputs.report }}
+          MODEL: ${{ inputs.model }}
+          WRITER: ${{ inputs.writer }}
           REPO: ${{ github.repository }}
           API: ${{ github.api_url }}
           APP_ID: ${{ vars.PROJECT_REVIEW_APP_ID }}
@@ -180,31 +207,61 @@ jobs:
               <<< "$list" >> "$seen" || fail "the head's statuses could not be read"
             [ "$(jq 'length' <<< "$list")" = 100 ] || break
           done
-          standing=$(jq -rs '
+          # Q231: every verdict names the reviewer's model and the writer's model. A clear counts once per model, and the
+          # status turns success only when REQUIRED models other than the writer's have each cleared this head with no
+          # REAL-GAP standing; until then a clear posts pending. One-reviewer statuses from before Q231 (no models in the
+          # text) still count as REAL-GAPs and withdrawals, but a clear of theirs counts for no model.
+          hist=$(jq -cs '
             (add // []) | reverse
-            | reduce .[] as $s ({};
-                ((($s.description // "") | capture("^(?<k>Review found a REAL-GAP|Review REAL-GAP withdrawn|Review clear \\(REAL-GAP withdrawn\\)|Review clear): (?<r>[0-9a-f]{12}/[a-z0-9][a-z0-9._-]{0,43}) \\(PR ")) // {k: ""}) as $m
-                | if   $m.k == "Review found a REAL-GAP" and $s.state == "failure" then .[$m.r] = true
-                  elif ($m.k == "Review REAL-GAP withdrawn" and $s.state == "failure") or
-                       ($m.k == "Review clear (REAL-GAP withdrawn)" and $s.state == "success") then del(.[$m.r])
-                  elif $m.k == "Review clear" and $s.state == "success" then .
-                  else error("unreadable") end)
-            | keys | join(" ")' "$seen") || fail "a project-review status of the app's on the head could not be read: fails closed"
-          echo "Standing REAL-GAPs on ${SHA:0:8}: ${standing:-none}"
+            | reduce .[] as $s ({gaps: {}, clears: {}, tags: {}, writers: {}};
+                ((($s.description // "") | capture("^(?<k>Review found a REAL-GAP|Review REAL-GAP withdrawn|Review clear \\(REAL-GAP withdrawn\\)|REAL-GAP withdrawn|Review clear)(?<n> [0-2]/2)?: (?<r>(?<t>[0-9a-f]{12})/[a-z0-9][a-z0-9._-]{0,43})(?<v> (?<m>opus|fable|sonnet)/(?<w>opus|fable|sonnet))? \\(PR ")) // {k: ""}) as $m
+                | $s.state as $st
+                | if ($m.v // "") == "" then
+                    if   $m.k == "Review found a REAL-GAP" and ($m.n // "") == "" and $st == "failure" then .gaps[$m.r] = true
+                    elif (($m.k == "Review REAL-GAP withdrawn" and $st == "failure") or
+                          ($m.k == "Review clear (REAL-GAP withdrawn)" and $st == "success")) and ($m.n // "") == "" then .gaps |= del(.[$m.r])
+                    elif $m.k == "Review clear" and ($m.n // "") == "" and $st == "success" then .
+                    else error("unreadable") end
+                  else
+                    (($m.n // "") | ltrimstr(" ") | .[0:1]) as $n
+                    | (if $n == "2" then "success" else "pending" end) as $want
+                    | .tags[$m.t][$m.m] = true | .writers[$m.w] = true
+                    | if   $m.k == "Review found a REAL-GAP" and $n == "" and $st == "failure" then .gaps[$m.r] = true | .clears |= del(.[$m.r])
+                      elif $m.k == "REAL-GAP withdrawn" and $n == "" and $st == "failure" then .gaps |= del(.[$m.r])
+                      elif $m.k == "REAL-GAP withdrawn" and $n != "" and $st == $want then .gaps |= del(.[$m.r])
+                      elif $m.k == "Review clear" and $n != "" and $n != "0" and $st == $want then .clears[$m.r] = $m.m
+                      else error("unreadable") end
+                  end)' "$seen") || fail "a project-review status of the app's on the head could not be read: fails closed"
+          standing=$(jq -r '.gaps | keys | join(" ")' <<< "$hist")
+          writers=$(jq -r '.writers | keys | join(" ")' <<< "$hist")
+          tag_models=$(jq -r --arg t "$REVIEWER" '.tags[$t] // {} | keys | join(" ")' <<< "$hist")
+          echo "Standing REAL-GAPs on ${SHA:0:8}: ${standing:-none}; models cleared: $(jq -r '[.clears[]] | unique | join(" ")' <<< "$hist")"
+          [ "$MODEL" != "$WRITER" ] || fail "a reviewer on $MODEL never reviews a change written on $MODEL (Q231)"
+          [ -z "$writers" ] || [ "$writers" = "$WRITER" ] || fail "this head's earlier verdicts name the writer's model as $writers, not $WRITER: check which model wrote it"
+          [ -z "$tag_models" ] || [ "$tag_models" = "$MODEL" ] || fail "reviewer tag $REVIEWER already gave a verdict on this head as $tag_models: one tag, one model"
           where="(PR $PR to $base)"
           key="$REVIEWER/$REPORT"
+          models="$MODEL/$WRITER"
+          REQUIRED=2                     # models other than the writer's that must each clear the head
+          cleared() {                    # cleared [MODEL]: distinct models with a clear standing, counting MODEL for this key
+            jq -r --arg k "$key" --arg m "${1:-}" '[(.clears | del(.[$k]) | .[]), ($m | select(. != ""))] | unique | length' <<< "$hist"
+          }
           case "$VERDICT" in
             clear)
               [ -z "$standing" ] || fail "this head has a standing REAL-GAP ($standing): the clear is refused, and that is final for this head; a fix goes to a new head, or its reviewer withdraws it with withdrawn-gap"
-              st=success; text="Review clear: $key $where" ;;
+              n=$(cleared "$MODEL")
+              if [ "$n" -ge "$REQUIRED" ]; then st=success; else st=pending; fi
+              text="Review clear $n/$REQUIRED: $key $models $where" ;;
             real-gap)
-              st=failure; text="Review found a REAL-GAP: $key $where" ;;
+              st=failure; text="Review found a REAL-GAP: $key $models $where" ;;
             withdrawn-gap)
               [[ " $standing " == *" $key "* ]] || fail "no REAL-GAP of reviewer $REVIEWER and report $REPORT stands on this head (standing: ${standing:-none}): a reviewer withdraws only its own"
               if [ "$standing" = "$key" ]; then
-                st=success; text="Review clear (REAL-GAP withdrawn): $key $where"
+                n=$(cleared)
+                if [ "$n" -ge "$REQUIRED" ]; then st=success; else st=pending; fi
+                text="REAL-GAP withdrawn $n/$REQUIRED: $key $models $where"
               else
-                st=failure; text="Review REAL-GAP withdrawn: $key $where"     # another REAL-GAP still stands
+                st=failure; text="REAL-GAP withdrawn: $key $models $where"     # another REAL-GAP still stands
               fi ;;
           esac
           run_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
