@@ -31,8 +31,9 @@ paths:
   stamps with `VehicleState.mergeStamps` (per-key max) or the UI reads every OBD field as STALE. CAN-sourced THERMAL
   fields are stamped by `CanDecoder.stampFresh()`, throttled to 1 s per ID — never `markFresh()` per CAN frame (a map
   copy at hundreds of fps). A decoder returning the **same** `state` instance means "recognized, nothing changed".
-  `ObdMerge` keeps a field through its "not received" sentinel; a field whose valid range includes its default (REQ L / R:
-  0 Nm, PCM 0x0304) is merged by the reply's own stamp (`ObdMerge.carried`), never by value (#226, #223).
+  `ObdMerge` takes a stamped field only from the reply that stamped it (`ObdMerge.carried`), never by value: a reply is
+  a copy of an older snapshot, so its other fields can be older than the live ones (#226, #223, `ObdSnapshotMergeTest`).
+  A new polled field needs its own `markFresh` tag, named like the field, or the merge never takes it.
   - PCM 0x0304 is the charging system's target, not the battery's voltage (#365; with the engine off, on one car, it
     equalled BCM 0x411D and sat below a meter on the battery, #223). DRIVE and the Custom Dashboard label it CHG and show
     it only by `ChargeTarget.showable` (engine running, from a reply decoded while it ran), "— —" for a reported 0; GARAGE
