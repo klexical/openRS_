@@ -161,3 +161,8 @@ paths:
   `+FRS:LOCKED` / `{"locked":true}`. Data reading stays open: the lock protects the car commands, the passwords protect
   the links. Host tests: `test_links_locked.c`, `test_link_lock_patch.py`; app: `FirmwareErrorTextTest`,
   `BufferBoundsTest`. Whether the Bluetooth link enforces the PIN on the car is a hardware check (#640)
+- **A `+FRS:` reply does not name its command (#720)** — `BleFirmwareApi` sends one command at a time and, after one
+  that got no answer, holds the next until that answer arrives late (discarded) or `LATE_ANSWER_MS` after the unanswered
+  write (`BleCommandSendFailureTest`). 10 s is a chosen value: no adapter timing was measured, and an answer later than
+  that is still read as the next command's. Matching by key needs the firmware to echo it (not done; firmware is the
+  owner's)

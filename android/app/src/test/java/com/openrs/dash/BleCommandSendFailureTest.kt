@@ -52,6 +52,7 @@ class BleCommandSendFailureTest {
     private inner class FakeGatt(val core: BleGattCore, val scope: CoroutineScope) : GattLink {
         var frs = FrsWrite.OK
         var reply = "+FRS:OK"                                   // the adapter's answer to an acknowledged AT+FRS
+        var replyAfterMs: Long? = 50L                            // how long after the write's acknowledgement; null = never
         val frsWrites = mutableListOf<String>()
         var slcanWriteStatus: (String) -> Int = { BleSetupPolicy.GATT_SUCCESS }
         var closed = false
@@ -69,10 +70,10 @@ class BleCommandSendFailureTest {
             }
             frsWrites += text
             when (frs) {
-                FrsWrite.OK -> scope.launch {
+                FrsWrite.OK -> { val answer = reply; val after = replyAfterMs; scope.launch {
                     delay(10); core.onWrite(BleSetupPolicy.GATT_SUCCESS)
-                    delay(50); core.onNotify(pro.notify, "$reply\r".toByteArray())
-                }
+                    if (after != null) { delay(after); core.onNotify(pro.notify, "$answer\r".toByteArray()) }
+                } }
                 FrsWrite.NO_CALLBACK -> Unit
                 FrsWrite.CALLBACK_FAILS -> scope.launch { delay(10); core.onWrite(BleSetupPolicy.GATT_INSUFFICIENT_AUTHENTICATION) }
                 FrsWrite.REFUSED -> return false
@@ -319,5 +320,41 @@ class BleCommandSendFailureTest {
         }
         // An ERROR word with something other than a comma after it is not an error the firmware writes
         assertEquals(com.openrs.dash.can.FirmwareFailure.UNEXPECTED_REPLY, failureText(replyTo("+FRS:ERRORS")))
+    }
+
+    // ── #720: a reply does not name its command ──────────────────────────────────────────────────────────────────
+
+    @Test fun `a late OK for one command is not the next command's acceptance`() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.replyAfterMs = 7_000L                                    // after the 5 s wait has ended
+        assertEquals(com.openrs.dash.can.FirmwareFailure.NO_REPLY, api.setDriveMode(1).exceptionOrNull()?.message)
+
+        link.first.reply = "+FRS:BUSY"; link.first.replyAfterMs = 3_000L    // the adapter refuses the second one
+        val second = api.setDriveMode(2)
+        assertTrue("the second command's own answer was BUSY, got $second", second.exceptionOrNull() is com.openrs.dash.can.BusyException)
+        assertEquals(2, link.frsWrites)
+    }
+
+    @Test fun `after an unanswered command the next one goes out once the late window has passed, and is answered`() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.replyAfterMs = null
+        val firstWrite = testScheduler.currentTime
+        assertEquals(com.openrs.dash.can.FirmwareFailure.NO_REPLY, api.setDriveMode(1).exceptionOrNull()?.message)
+
+        link.first.replyAfterMs = 50L
+        assertTrue(api.setEscMode(1).isSuccess)
+        assertTrue("held to the end of the first command's window", testScheduler.currentTime - firstWrite >= BleFirmwareApi.LATE_ANSWER_MS)
+        assertTrue("and no longer than that plus its own answer", testScheduler.currentTime - firstWrite < BleFirmwareApi.LATE_ANSWER_MS + 1_000L)
+    }
+
+    @Test fun `an answered command does not hold the next one`() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        assertTrue(api.setDriveMode(1).isSuccess)
+        val t = testScheduler.currentTime
+        assertTrue(api.setEscMode(1).isSuccess)
+        assertTrue(testScheduler.currentTime - t < 1_000L)
     }
 }

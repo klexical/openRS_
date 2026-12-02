@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -92,8 +94,19 @@ interface FirmwareCommandSender {
  * Commands are written to the same transport (BLE GATT, TCP, or WebSocket) that
  * carries SLCAN frames. Responses (`+FRS:OK`, `+FRS:BUSY`, `+FRS:LOCKED`, `+FRS:ERROR,msg`) are
  * routed to [SlcanConnection.commandResponseChannel] by the frame dispatch loop.
+ *
+ * A reply does not name its command, so one command is out at a time, and after a command that got no answer in
+ * [REPLY_WAIT_MS] the next one is held until that answer arrives late (it is discarded) or [LATE_ANSWER_MS] have passed
+ * since the unanswered write (#720): a late `OK` is never read as the next command's acceptance. An answer later than
+ * that can still be misread. [clock] is a monotonic millisecond clock.
  */
-class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandSender {
+class BleFirmwareApi(
+    private val connection: SlcanConnection,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
+) : FirmwareCommandSender {
+    private val oneAtATime = Mutex()
+    /** When the last command that got no answer was written ([clock]); null once its answer came or its window passed. */
+    private var unansweredWriteAt: Long? = null
 
     override suspend fun setDriveMode(mode: Int): Result<Unit> =
         sendCommand("driveMode", mode.toString())
@@ -101,9 +114,16 @@ class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandS
     override suspend fun setEscMode(mode: Int): Result<Unit> =
         sendCommand("escMode", mode.toString())
 
-    private suspend fun sendCommand(key: String, value: String): Result<Unit> {
+    private suspend fun sendCommand(key: String, value: String): Result<Unit> = oneAtATime.withLock {
         val transport = connection.transport
             ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NOT_CONNECTED))
+
+        // An earlier command's answer may still be on its way: wait for it or for the end of its window, and discard it
+        unansweredWriteAt?.let { writtenAt ->
+            val left = LATE_ANSWER_MS - (clock() - writtenAt)
+            if (left > 0) withTimeoutOrNull(left) { connection.commandResponseChannel.receive() }
+            unansweredWriteAt = null
+        }
 
         // Drain any stale responses
         while (connection.commandResponseChannel.tryReceive().isSuccess) { }
@@ -111,6 +131,7 @@ class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandS
         // A failed send is a failed command, never an exception out of the Result contract: the UI launches have no
         // catch. BleGattCore throws IOException when a write is refused, fails or isn't acknowledged (#218 closes the
         // link then). Cancellation isn't an IOException — it still ends the caller.
+        val writtenAt = clock()
         try {
             transport.writeLine("AT+FRS=$key,$value\r")
         } catch (e: java.io.IOException) {
@@ -119,12 +140,21 @@ class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandS
                     FirmwareFailure.gattTail(e)))
         }
 
-        // Wait up to 5 seconds for response
-        val response = withTimeoutOrNull(5_000L) {
+        val response = withTimeoutOrNull(REPLY_WAIT_MS) {
             connection.commandResponseChannel.receive()
-        } ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
-
+        }
+        if (response == null) {
+            unansweredWriteAt = writtenAt
+            return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
+        }
         return classifyReply(response)
+    }
+
+    companion object {
+        /** How long a command waits for its answer. */
+        const val REPLY_WAIT_MS = 5_000L
+        /** After an unanswered command's write, how long its answer is still expected. A chosen value: no adapter timing was measured. */
+        const val LATE_ANSWER_MS = 10_000L
     }
 
     /**
