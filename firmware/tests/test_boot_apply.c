@@ -61,7 +61,9 @@ void host_task_delay(TickType_t ticks) {
 }
 static TaskFunction_t q_fn[8]; static void *q_arg[8]; static int q_head, q_tail;
 BaseType_t host_task_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, int prio, TaskHandle_t *h) {
-    (void)name; (void)stack; (void)prio; (void)h; q_fn[q_tail] = fn; q_arg[q_tail] = arg; q_tail++; return pdPASS;
+    (void)stack; (void)prio; (void)h;
+    if (strcmp(name, "frs_ssdrv") == 0) return pdPASS;   // the start-stop drive watch loops forever (test_start_stop.c)
+    q_fn[q_tail] = fn; q_arg[q_tail] = arg; q_tail++; return pdPASS;
 }
 static void run_tasks(void) { while (q_head < q_tail) { int i = q_head++; q_fn[i](q_arg[i]); } }
 
