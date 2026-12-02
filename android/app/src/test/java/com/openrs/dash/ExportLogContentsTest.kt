@@ -3,6 +3,7 @@ package com.openrs.dash
 import com.openrs.dash.data.DtcResult
 import com.openrs.dash.data.DtcScanRecord
 import com.openrs.dash.data.DtcScanResult
+import com.openrs.dash.data.DtcScanStatus
 import com.openrs.dash.data.DtcStatus
 import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.diagnostics.ExportLogContents
@@ -86,5 +87,39 @@ class ExportLogContentsTest {
         assertEquals("Fault codes not checked", carHeadline(null, false, 0, true).text)
         assertEquals("Connect to the car to scan", carHeadline(null, false, 0, false).sub)
         assertEquals("Scanning for fault codes", carHeadline(null, true, 3, true).text)
+    }
+
+    private fun ended(status: DtcScanStatus, ok: Set<String>) = record(ok).copy(status = status)
+
+    /** A record is in the export whatever its status, but only a scan that ran to its end is a scan of the car. */
+    @Test fun `a running, cancelled, interrupted or failed scan record is not a ready scan`() {
+        val running = row(contents(scan = ended(DtcScanStatus.RUNNING, emptySet())), ExportLogContents.SCAN_TITLE)
+        assertEquals(State.MISSING, running.state); assertEquals("Scanning now", running.detail)
+        val cancelled = row(contents(scan = ended(DtcScanStatus.CANCELLED, setOf("PCM", "BCM"))), ExportLogContents.SCAN_TITLE)
+        assertEquals(State.MISSING, cancelled.state); assertEquals("Cancelled · 2 of 6 modules", cancelled.detail); assertEquals("RESCAN", cancelled.actionLabel)
+        val interrupted = row(contents(scan = ended(DtcScanStatus.INTERRUPTED, setOf("PCM"))), ExportLogContents.SCAN_TITLE)
+        assertEquals(State.MISSING, interrupted.state); assertEquals("Interrupted · 1 of 6 modules", interrupted.detail)
+        val failed = row(contents(scan = ended(DtcScanStatus.FAILED, emptySet())), ExportLogContents.SCAN_TITLE)
+        assertEquals(State.MISSING, failed.state); assertEquals("No module answered · 0 of 6 modules", failed.detail)
+        assertEquals("0 OF 2 READY", contents(connected = false, sessionMs = 0L, scan = ended(DtcScanStatus.CANCELLED, emptySet())).headline)
+    }
+
+    @Test fun `the CAR headline says a cut-short scan was not finished, never that no module answered`() {
+        val cancelled = carHeadline(ended(DtcScanStatus.CANCELLED, emptySet()), false, 0, true)
+        assertEquals("Fault-code scan not finished", cancelled.text); assertEquals("Cancelled · 0 of 6 modules scanned", cancelled.sub)
+        assertEquals(Level.WARN, cancelled.level)
+        assertEquals("Interrupted · 2 of 6 modules scanned", carHeadline(ended(DtcScanStatus.INTERRUPTED, setOf("PCM", "BCM")), false, 0, true).sub)
+        // Codes it did read still lead
+        assertEquals("2 fault codes", carHeadline(record(setOf("PCM"), codes = 2).copy(status = DtcScanStatus.CANCELLED), false, 0, true).text)
+        assertEquals("Scanning for fault codes", carHeadline(ended(DtcScanStatus.RUNNING, emptySet()), false, 0, true).text)
+    }
+
+    /** The message bar is the activity's; the Adapter sheet is a window over it (#268). */
+    @Test fun `the adapter sheet closes before the reboot message is shown`() {
+        val order = mutableListOf<String>()
+        kotlinx.coroutines.runBlocking {
+            com.openrs.dash.ui.rebootAndSay(reboot = { order += "reboot" }, closeSheet = { order += "close" }, say = { order += "say:$it" })
+        }
+        assertEquals(listOf("reboot", "close", "say:" + com.openrs.dash.ui.ADAPTER_REBOOTING), order)
     }
 }

@@ -122,6 +122,21 @@ class GarageOnePageTest {
         }
     }
 
+    /** The cards follow the session's record by themselves: a scan finishing elsewhere needs no other reason to redraw. */
+    @Test fun `the session's scan record is a flow the page can follow`() {
+        DiagnosticLogger.dtcScans.newSession()
+        try {
+            assertEquals(null, DiagnosticLogger.dtcScans.record.value)
+            val ticket = DiagnosticLogger.dtcScans.begin("auto", listOf("PCM"), 1L)
+            assertEquals(com.openrs.dash.data.DtcScanStatus.RUNNING, DiagnosticLogger.dtcScans.record.value?.status)
+            DiagnosticLogger.dtcScans.interrupt(ticket, 2L, "connection ended")
+            assertEquals(com.openrs.dash.data.DtcScanStatus.INTERRUPTED, DiagnosticLogger.dtcScans.record.value?.status)
+            assertTrue(DiagnosticLogger.dtcScans.record.value === DiagnosticLogger.lastDtcScan)
+        } finally {
+            DiagnosticLogger.dtcScans.newSession()
+        }
+    }
+
     @Test fun `the export card names its button and what the file will hold`() {
         val said = garageSays(live)
         assertTrue("the export button: $said", "EXPORT LOGS" in said)
