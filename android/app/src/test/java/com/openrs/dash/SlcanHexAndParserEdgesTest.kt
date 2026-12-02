@@ -239,7 +239,7 @@ class SlcanHexAndParserEdgesTest {
     /** Frames whose IDs and data hold hex letters, across decoders. */
     private val stream = listOf(OIL_115, "t1308000000000000" + "1A2B", "t2F080AB3CD0000000000", "t1A480000000082000000", "t09080000C1FF617D0000")
 
-    private fun comparable(vs: VehicleState) = vs.copy(lastUpdate = 0L, fieldLastUpdateMs = emptyMap())
+    private fun comparable(vs: VehicleState) = vs.copy(lastUpdate = 0L, fieldLastUpdateMs = emptyMap(), decodeSeq = emptyMap())
 
     @Test fun `lower and mixed case streams produce the same state as upper case, stamps included`() = runTest {
         val upper = Run(this, listOf(SACRIFICE) + stream).state.value

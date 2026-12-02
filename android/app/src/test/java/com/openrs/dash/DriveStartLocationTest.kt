@@ -280,7 +280,7 @@ class DriveStartLocationTest {
     private fun knockThroughService(svc: CanDataService) {
         Thread.sleep(2)                                                      // a new stamp: the gate takes each decode once
         val now = System.currentTimeMillis()
-        val reply = appVs.readings.value.copy(ignCorrCyl1 = 2.5, fieldLastUpdateMs = appVs.readings.value.fieldLastUpdateMs + ("ignCorrCyl1" to now))
+        val reply = appVs.readings.value.copy(ignCorrCyl1 = 2.5).markFresh("ignCorrCyl1", now = now)   // as the decoder stamps it
         val m = CanDataService::class.java.getDeclaredMethod("mergeObdState", VehicleState::class.java).apply { isAccessible = true }
         m.invoke(svc, reply)
     }
