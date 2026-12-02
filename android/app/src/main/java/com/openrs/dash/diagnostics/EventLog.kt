@@ -32,8 +32,9 @@ import java.util.concurrent.atomic.AtomicLong
  *  - [emit] never blocks and never throws. Lines go through a fixed queue to one writer thread; a full queue drops the
  *    line and counts it ([Counts.queueDropped]), so a stalled disk costs events and never a CAN frame;
  *  - every limit is counted and exported ([Counts], LOG LIMITS): [MAX_SESSION_BYTES] per session (the last
- *    [RESERVED_BYTES] are kept for [RESERVED_KINDS]), and on the phone the newest [MAX_SESSIONS] sessions, none older
- *    than [MAX_AGE_MS], [MAX_TOTAL_BYTES] in all, pruned oldest first when a session starts.
+ *    [RESERVED_BYTES] are kept for [RESERVED_KINDS]), and on the phone the newest [MAX_SESSIONS] sessions,
+ *    [MAX_TOTAL_BYTES] in all, pruned oldest first when a session starts. How long a session is kept is the user's
+ *    "Keep logs for" setting, applied with the other saved logs by [LogStorage].
  */
 object EventLog {
     const val SCHEMA = "openrs.events/1"
@@ -42,7 +43,6 @@ object EventLog {
     const val MAX_SESSION_BYTES = 20L * 1024 * 1024
     const val RESERVED_BYTES = 2L * 1024 * 1024
     const val MAX_SESSIONS = 20
-    const val MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
     const val MAX_TOTAL_BYTES = 50L * 1024 * 1024
     const val QUEUE_LINES = 256
     /** Kinds that keep writing into the reserved end of a session's allowance. */
@@ -89,6 +89,8 @@ object EventLog {
     private val capDropped = AtomicLong()
     @Volatile private var writeFailed = false
     @Volatile private var thread: Thread? = null
+    /** The file the writer has open, for [LogStorage]: the running session's log is never deleted. */
+    @Volatile internal var runningFile: File? = null; private set
 
     /** The recorder's current position while a drive is being recorded, else null. Set once by the app. */
     @Volatile var position: () -> Pair<Double, Double>? = { null }
@@ -223,7 +225,7 @@ object EventLog {
 
         private fun start(m: Start) {
             m.dir.mkdirs()
-            prune(m.dir, wallClock())
+            prune(m.dir)
             val n = nextNumber(m.dir)
             val h = m.header
             val sb = StringBuilder(256)
@@ -232,7 +234,9 @@ object EventLog {
                 .put("adapter", h.adapter).put("link", h.link).put("android", h.android.toLong()).put("phone", h.phone)
             sb.append("}\n")
             written = 0L; capNoted = false; queueDropNoted = 0L
-            out = File(m.dir, "$PREFIX$n$SUFFIX").outputStream().buffered()
+            val file = File(m.dir, "$PREFIX$n$SUFFIX")
+            out = file.outputStream().buffered()
+            runningFile = file
             write(sb.toString().toByteArray(Charsets.UTF_8))
         }
 
@@ -269,7 +273,7 @@ object EventLog {
 
         private fun close() {
             try { out?.flush(); out?.close() } catch (_: Exception) { writeFailed = true }
-            out = null
+            out = null; runningFile = null
         }
 
         /**
@@ -280,7 +284,7 @@ object EventLog {
         private fun failed() {
             synchronized(lock) { if (writing == session) { writeFailed = true; open = false } }
             try { out?.close() } catch (_: Exception) { }
-            out = null
+            out = null; runningFile = null
         }
     }
 
@@ -292,12 +296,13 @@ object EventLog {
             .mapNotNull { f -> f.name.removePrefix(PREFIX).removeSuffix(SUFFIX).toIntOrNull()?.let { it to f } }
             .sortedBy { it.first }
 
-    /** Oldest first, until the new session fits: at most [MAX_SESSIONS] with it, none past [MAX_AGE_MS], [MAX_TOTAL_BYTES] in all. */
-    internal fun prune(dir: File, nowMs: Long) {
+    /** The kept sessions' files under [diagnosticsDir], oldest first. */
+    internal fun savedFiles(diagnosticsDir: File): List<File> = sessionFiles(File(diagnosticsDir, DIR)).map { it.second }
+
+    /** Oldest first, until the new session fits: at most [MAX_SESSIONS] with it, [MAX_TOTAL_BYTES] in all. */
+    internal fun prune(dir: File) {
         val kept = sessionFiles(dir).toMutableList()
         fun drop(i: Int) { kept.removeAt(i).second.delete() }
-        var i = 0
-        while (i < kept.size) if (nowMs - kept[i].second.lastModified() > MAX_AGE_MS) drop(i) else i++
         while (kept.size > MAX_SESSIONS - 1) drop(0)
         while (kept.isNotEmpty() && kept.sumOf { it.second.length() } > MAX_TOTAL_BYTES - MAX_SESSION_BYTES) drop(0)
     }
