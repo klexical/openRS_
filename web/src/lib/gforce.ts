@@ -11,6 +11,7 @@ export interface GForceSample { latG: number; speedKph: number | null; driveMode
 export function gForceSamples(points: TripPoint[], target = 2000): GForceSample[] {
   const valid: GForceSample[] = []
   for (const p of points) {
+    if (p.latG == null) continue   // no current reading at the point (#722): no dot, never one at 0 g
     if (Math.abs(p.latG) > 0.01 || (p.speedKph ?? 0) > 5) valid.push({ latG: p.latG, speedKph: p.speedKph, driveMode: p.driveMode })
   }
   if (valid.length <= target) return valid

@@ -61,7 +61,7 @@ describe('rc.7 release export with both pressure sources missing → Sapphire (#
       .toBe(true)
     // the rest of the drive carried on through the gap
     const none = pts.filter((p) => p.boostSource == null)
-    expect(none.every((p) => p.rpm > 0 && p.lat !== 0)).toBe(true)
+    expect(none.every((p) => p.rpm! > 0 && p.lat !== 0)).toBe(true)
   })
 
   it('no peak is created from the missing stretch — one per measured source', () => {

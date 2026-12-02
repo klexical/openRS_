@@ -35,8 +35,9 @@ describe('drive CSV rows (#204)', () => {
     expect(trip.points.map((p) => p.driveMode)).toEqual(['--', 'Sport'])
   })
 
-  it('a non-numeric or empty rpm is rejected with the file and row', async () => {
-    for (const rpm of ['abc', '', '3,5']) {
+  // An empty rpm is a point with no current reading since #722 (import.emptyCarValues.test.ts), no longer a damaged row
+  it('a non-numeric rpm is rejected with the file and row', async () => {
+    for (const rpm of ['abc', '3,5']) {
       const bad = [MARKER, HEADER, ROWS[0], ROWS[1].replace(',3500,', `,${rpm},`)].join('\n')
       const err = await rejection(importZip(await one(bad)))
       expect(err).toBeInstanceOf(ImportError)
