@@ -55,6 +55,12 @@ import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -395,7 +401,23 @@ private fun TripPageContent(
     }
 
     val historyPreview = preview != null && preview != TripPreview.Mode.RECORDING && preview != TripPreview.Mode.PAUSED
-    val isLive = !historyPreview && (vehicleState.isConnected || driveState.isRecording)
+    // #772: while connected or recording the lower panel has two views, LIVE (readings, START / STOP) and HISTORY (the
+    // saved drives), behind a switch at its top. It opens on LIVE at every connection and every drive start or end
+    // (the preview's history modes open on HISTORY); disconnected and idle there is nothing live, so the history alone.
+    val liveAvailable = vehicleState.isConnected || driveState.isRecording
+    var historyChosen by remember(liveAvailable, driveState.isRecording, historyPreview) { mutableStateOf(historyPreview) }
+    val isLive = liveAvailable && !historyChosen
+    val panelSwitch: @Composable () -> Unit = {
+        if (liveAvailable) TripPanelSwitch(history = historyChosen) { history ->
+            if (!history && historyChosen) {   // back to LIVE: the map follows the live drive again, not a picked one
+                selectedDriveId = null
+                selectedDrive = null
+                selectedDrivePoints = emptyList()
+                mapBookmarks = emptyList()
+            }
+            historyChosen = history
+        }
+    }
     val cameraPositionState = rememberCameraPositionState()
 
     // #293: at large fonts the live map's 55 % share left its overlays no room; it keeps LIVE_MAP_MIN while the readings
@@ -404,7 +426,7 @@ private fun TripPageContent(
     // While the replay covers the page, TalkBack must not reach the page under it (its texts read as if on screen)
     val replayShown = replayDrive != null && replayPoints.isNotEmpty()
     BoxWithConstraints(Modifier.fillMaxSize().then(if (replayShown) Modifier.clearAndSetSemantics {} else Modifier)) {
-    val liveMapH = if (isLive) liveMapHeight(maxHeight - navClearance) else null
+    val liveMapH = if (isLive) liveMapHeight(maxHeight - navClearance - TRIP_PANEL_SWITCH_HEIGHT) else null
     Column(Modifier.fillMaxSize().background(Bg).padding(bottom = navClearance)) {
         // ── Map section ──────────────────────────────────────────────
         // pointerInput tracks touch state so the parent HorizontalPager
@@ -424,7 +446,7 @@ private fun TripPageContent(
                     }
                 }
         ) {
-            val mapPoints = if (driveState.isRecording) {
+            val mapPoints = if (driveState.isRecording && (isLive || selectedDriveId == null)) {
                 driveState.recentPoints
             } else if (selectedDriveId != null) {
                 selectedDrivePoints
@@ -780,6 +802,7 @@ private fun TripPageContent(
 
         // ── Bottom section: HUD (live) or History (idle) ─────────────
         if (isLive) {
+            panelSwitch()
             LiveHud(
                 vehicleState = vehicleState,
                 driveState = driveState,
@@ -806,6 +829,7 @@ private fun TripPageContent(
                 modifier = (if (liveMapH != null) Modifier.weight(1f) else Modifier.weight(0.45f)).fillMaxWidth()
             )
         } else {
+            panelSwitch()
             DriveHistoryList(
                 drives = drives,
                 prefs = prefs,
@@ -1056,6 +1080,22 @@ private fun LiveHud(
     val accent = LocalThemeAccent.current
     val boostClockMs = if (visible) com.openrs.dash.ui.wallClockMs() else System.currentTimeMillis()
 
+    // #772: STOP asks first. The question belongs to the drive it was asked for: it closes, and its STOP & SAVE does
+    // nothing, once that drive has ended (auto-record's stop) or another started, and when TRIP is left (recorder-trip
+    // rule: anything modal inside TRIP gates on visible).
+    var stopAskedFor by remember { mutableStateOf<Long?>(null) }
+    val askedOpen = stopAskedFor != null && stopAskedFor == driveState.driveId && driveState.isRecording && visible
+    LaunchedEffect(askedOpen) { if (!askedOpen) stopAskedFor = null }
+    if (askedOpen) StopTripDialog(
+        paused = driveState.isPaused,
+        onConfirm = {
+            val still = stopAskedFor == driveState.driveId && driveState.isRecording
+            stopAskedFor = null
+            if (still) onStop()
+        },
+        onDismiss = { stopAskedFor = null },
+    )
+
     Column(
         modifier
             .background(Bg)
@@ -1195,7 +1235,7 @@ private fun LiveHud(
                     com.openrs.dash.data.DriveAction.PAUSE ->
                         RecButton("PAUSE", Mid, filled = false, Modifier.weight(1f), onPause)
                     com.openrs.dash.data.DriveAction.STOP ->
-                        RecButton("STOP", Orange, filled = false, Modifier.weight(0.5f), onStop)
+                        RecButton("STOP", Orange, filled = false, Modifier.weight(0.5f)) { stopAskedFor = driveState.driveId }
                 }
             }
         }
@@ -1290,6 +1330,82 @@ private fun MapControl(
             contentAlignment = Alignment.Center
         ) { content() }
     }
+}
+
+/** The LIVE | HISTORY switch's height with its margins (#772): the live map gives it this much at large fonts. */
+internal val TRIP_PANEL_SWITCH_HEIGHT = 56.dp
+
+/**
+ * The switch at the top of TRIP's lower panel while connected or recording (#772): LIVE (readings, START / STOP) or
+ * HISTORY (the saved drives). Two radio buttons in one selectable group ([SegmentedPicker]), 48 dp tall.
+ */
+@Composable
+private fun TripPanelSwitch(history: Boolean, onSelect: (history: Boolean) -> Unit) {
+    Box(Modifier.fillMaxWidth().height(TRIP_PANEL_SWITCH_HEIGHT).background(Bg)
+        .padding(horizontal = Tokens.PagePad, vertical = 4.dp), contentAlignment = Alignment.Center) {
+        SegmentedPicker(
+            options = listOf(TRIP_PANEL_LIVE, TRIP_PANEL_HISTORY),
+            selected = if (history) TRIP_PANEL_HISTORY else TRIP_PANEL_LIVE,
+            onSelect = { onSelect(it == TRIP_PANEL_HISTORY) },
+            fill = true,
+            minTarget = 44.dp,
+        )
+    }
+}
+
+internal const val TRIP_PANEL_LIVE = "LIVE"
+internal const val TRIP_PANEL_HISTORY = "HISTORY"
+
+/** The STOP confirmation's wording (#772; user-visible, the owner's sign-off on the PR). */
+internal const val STOP_TRIP_TITLE = "Stop recording?"
+internal const val STOP_TRIP_TEXT = "The drive ends and is saved to your history."
+internal const val STOP_TRIP_KEEP = "KEEP RECORDING"
+internal const val STOP_TRIP_KEEP_PAUSED = "KEEP PAUSED"
+internal const val STOP_TRIP_CONFIRM = "STOP & SAVE"
+
+/**
+ * Asks before STOP ends the drive (#772, the owner's choice of a confirmation over a hold): STOP sits beside PAUSE and a
+ * mis-tap in a moving car ended and saved the drive. Built to be used while moving: two full-width 56 dp buttons, the safe
+ * one first (TalkBack reads it first) and holding the focus; Back and a tap outside keep the drive too. Only
+ * [STOP_TRIP_CONFIRM] calls [onConfirm].
+ */
+@Composable
+internal fun StopTripDialog(paused: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val accent = LocalThemeAccent.current
+    val keepFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Surf)
+                .border(Tokens.CardBorder, Brd, RoundedCornerShape(16.dp))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            UIText(STOP_TRIP_TITLE, 20.sp, Frost, FontWeight.Bold,
+                modifier = Modifier.semantics { heading() })
+            UIText(STOP_TRIP_TEXT, 15.sp, Mid)
+            Spacer(Modifier.height(4.dp))
+            val shape = RoundedCornerShape(12.dp)
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .focusRequester(keepFocus)
+                    .clip(shape)
+                    .background(accent, shape)
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onDismiss() },
+                contentAlignment = Alignment.Center
+            ) { MonoText(if (paused) STOP_TRIP_KEEP_PAUSED else STOP_TRIP_KEEP, 15.sp, Bg, FontWeight.Bold) }
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .clip(shape)
+                    .background(InstrumentFill, shape)
+                    .border(1.dp, Orange.copy(alpha = borderAlpha(0.7f)), shape)
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onConfirm() },
+                contentAlignment = Alignment.Center
+            ) { MonoText(STOP_TRIP_CONFIRM, 15.sp, textColor(Orange), FontWeight.Bold) }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { keepFocus.requestFocus() } }
 }
 
 /** 48 dp recording action: filled (primary) or outlined in [color]. */
@@ -1573,8 +1689,12 @@ internal fun SwipeDriveCard(
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
+        // #772: HISTORY is reachable while a drive records; the drive being recorded is never deleted from its card
+        enableDismissFromEndToStart = drive.endTime != 0L,
         backgroundContent = {
-            Box(
+            // Only while the card is moving: at rest the label sat under the card, where TalkBack and the fit audit
+            // still found it (#772)
+            if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) Box(
                 Modifier.fillMaxSize()
                     .clip(RoundedCornerShape(10.dp))
                     .background(Orange.copy(alpha = 0.15f))
@@ -1596,7 +1716,8 @@ internal fun SwipeDriveCard(
             onRename = onRename,
             onTagsChanged = onTagsChanged,
             onReplay = onReplay,
-            onCompare = onCompare
+            onCompare = onCompare,
+            onDeleteRequest = { confirmDelete = true }
         )
     }
 }
@@ -1613,7 +1734,8 @@ private fun DriveCard(
     onRename: () -> Unit,
     onTagsChanged: (String) -> Unit = {},
     onReplay: () -> Unit = {},
-    onCompare: () -> Unit = {}
+    onCompare: () -> Unit = {},
+    onDeleteRequest: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val accent = LocalThemeAccent.current
@@ -1638,24 +1760,26 @@ private fun DriveCard(
             .clip(RoundedCornerShape(Tokens.CardRadius))
             .combinedClickable(onClick = { onClick() }, onLongClick = { onLongClick() })
             .animateContentSize(tween(250, easing = EaseOut))
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 12.dp)
     ) {
-        // Header: name/time + status badge + duration
+        // Header: name/time + status badges, then the duration in its own slot and the "⋯" actions menu (#772). The name
+        // and badges flow onto more lines at large fonts; the duration and ⋯ never move into them.
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                itemVerticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).padding(vertical = 10.dp)
             ) {
                 // Drive name or time
                 val displayName = drive.name ?: timeFormat.format(Date(drive.startTime))
                 UIText(
                     displayName, 14.sp, Frost, FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f, fill = false).clickable { onRename() }
+                    modifier = Modifier.clickable { onRename() }
                 )
 
                 // Badges only for states worth noticing — every finished drive used to say COMPLETE
@@ -1668,10 +1792,20 @@ private fun DriveCard(
                 if (drive.aggressionScore > 0) CardBadge("SCORE ${drive.aggressionScore}", Mid)
             }
 
-            MonoText(durationStr, 12.sp, Mid, FontWeight.Medium)
+            Spacer(Modifier.width(8.dp))
+            androidx.compose.material3.Text(
+                durationStr, fontSize = 12.sp, fontFamily = ShareTechMono, color = textColor(Mid),
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
+            )
+            DriveCardMenu(
+                drive = drive,
+                onSummary = onSummary, onExport = onExport, onRename = onRename, onReplay = onReplay,
+                onCompare = onCompare, onTagsChanged = onTagsChanged, onDelete = onDeleteRequest,
+                modifier = Modifier.offset(x = 10.dp)
+            )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(2.dp))
 
         // Peaks — one readout row with units (was 7 sp captions over unlabelled 9 sp numbers)
         val cells = buildList {
@@ -1683,15 +1817,20 @@ private fun DriveCard(
             peak.psiOrNull?.let { psi -> add(peak.label to prefs.boostPsi(psi).text) }
             if (drive.peakLateralG > 0) add("LAT G" to "%.2f g".format(drive.peakLateralG))
         }
-        Row(Modifier.fillMaxWidth()) {
+        // #772: the readings wrap onto a second line rather than run together at large fonts; each value stays whole
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             cells.forEach { (label, value) ->
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.widthIn(min = 44.dp)) {
                     InstrumentLabel(label)
                     Spacer(Modifier.height(2.dp))
-                    DataNum(value, 14.sp, Frost)
+                    DataNum(value, 14.sp, Frost, oneLine = true)
                 }
             }
-            repeat(5 - cells.size) { Spacer(Modifier.weight(1f)) }
         }
 
         // Route thumbnail (or GPS dot fallback)
@@ -1770,7 +1909,7 @@ private fun DriveCard(
                 // neutral. REPLAY used to be amber, which reads as a warning. 44 dp tall (were 36).
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (drive.endTime > 0) CardAction("SUMMARY", primary = true, Modifier.weight(1f), onSummary)
-                    CardAction("SHARE", primary = false, Modifier.weight(1f), onExport)
+                    CardAction("EXPORT", primary = false, Modifier.weight(1f), onExport)
                     CardAction("RENAME", primary = false, Modifier.weight(1f), onRename)
                 }
                 if (drive.endTime > 0 && drive.hasGps) {
@@ -1780,6 +1919,83 @@ private fun DriveCard(
                         CardAction("COMPARE", primary = false, Modifier.weight(1f), onCompare)
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The drive card's actions menu's spoken name (#772; user-visible to TalkBack, the owner's sign-off on the PR). */
+internal const val DRIVE_ACTIONS_LABEL = "Drive actions"
+private val DRIVE_TAGS = listOf("TRACK", "COMMUTE", "CRUISE", "SPIRITED", "RAIN")
+
+/**
+ * The visible "⋯" on every drive card (#772): one menu with every action the card's gestures reach (a tap shows
+ * SUMMARY / EXPORT / RENAME / REPLAY / COMPARE and the tags, a swipe deletes), in the owner's order. Items that the
+ * selected card would not offer are left out the same way (SUMMARY / REPLAY need an ended drive, REPLAY / COMPARE GPS);
+ * the drive still recording has no DELETE. Tags toggle in place and keep the menu open; DELETE asks ([DeleteTripDialog]).
+ */
+@Composable
+private fun DriveCardMenu(
+    drive: DriveEntity,
+    onSummary: () -> Unit,
+    onExport: () -> Unit,
+    onRename: () -> Unit,
+    onReplay: () -> Unit,
+    onCompare: () -> Unit,
+    onTagsChanged: (String) -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = LocalThemeAccent.current
+    var open by remember { mutableStateOf(false) }
+    val ended = drive.endTime > 0
+    Box(modifier) {
+        Box(
+            Modifier.size(48.dp)
+                .clip(CircleShape)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "open") { open = true }
+                .semantics { contentDescription = DRIVE_ACTIONS_LABEL },
+            contentAlignment = Alignment.Center
+        ) {
+            MonoText("\u22EF", 20.sp, Mid, FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = Surf2,
+        ) {
+            @Composable fun item(label: String, color: Color = Frost, action: () -> Unit) =
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { MonoText(label, 13.sp, color, FontWeight.Bold) },
+                    onClick = { open = false; action() },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            if (ended) item("SUMMARY", action = onSummary)
+            item("EXPORT", action = onExport)
+            item("RENAME", action = onRename)
+            if (ended && drive.hasGps) item("REPLAY", action = onReplay)
+            if (ended && drive.hasGps) item("COMPARE", action = onCompare)
+            androidx.compose.material3.HorizontalDivider(color = Brd)
+            val activeTags = remember(drive.tags) { drive.tags.split(",").filter { it.isNotBlank() }.toMutableStateList() }
+            DRIVE_TAGS.forEach { tag ->
+                val on = tag in activeTags
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { MonoText(tag, 13.sp, if (on) actionInk(accent) else Mid, FontWeight.Bold) },
+                    leadingIcon = { MonoText(if (on) "\u2713" else " ", 13.sp, actionInk(accent), FontWeight.Bold,
+                        modifier = Modifier.width(14.dp).clearAndSetSemantics {}) },
+                    onClick = {
+                        if (on) activeTags.remove(tag) else activeTags.add(tag)
+                        onTagsChanged(activeTags.joinToString(","))
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                        role = androidx.compose.ui.semantics.Role.Checkbox
+                        toggleableState = androidx.compose.ui.state.ToggleableState(on)
+                    }
+                )
+            }
+            if (ended) {
+                androidx.compose.material3.HorizontalDivider(color = Brd)
+                item("DELETE", Orange, onDelete)
             }
         }
     }
@@ -1846,7 +2062,8 @@ private fun formatDuration(ms: Long): String {
 }
 
 private fun groupDrivesByDate(drives: List<DriveEntity>): List<Pair<String, List<DriveEntity>>> {
-    val now = System.currentTimeMillis()
+    // The preview's sample drives are dated from the preview's clock (fixed in the screenshot goldens, #772)
+    val now = if (drives.any { it.id < 0 }) TripPreview.now() else System.currentTimeMillis()
     return drives.groupBy { drive -> driveDateLabel(drive.startTime, now) }.toList()
 }
 

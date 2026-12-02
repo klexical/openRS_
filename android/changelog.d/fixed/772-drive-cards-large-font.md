@@ -1,0 +1,1 @@
+- **Drive cards at large fonts** — A drive card's peak readings wrap onto a second line instead of running together, and the duration keeps its own slot beside a long name and its badges (font 1.3 and up). ([#772](https://github.com/klexical/openRS_/issues/772))

@@ -48,7 +48,9 @@ ui/
                             ThresholdLegend, MiniReadout, Telltale, ReadoutGrid/Readout (grouped readings panel, dense +
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
-  TripPage.kt (trip/)      — TRIP tab: live Google Map + drive history list; see trip/DriveMap.kt
+  TripPage.kt (trip/)      — TRIP tab: live Google Map + lower panel: LIVE | HISTORY switch while connected or recording
+                            (#772), live readings + START / STOP (STOP asks, StopTripDialog), drive history cards ("⋯" menu
+                            with every action; tap / swipe / long press stay as shortcuts); see trip/DriveMap.kt
   GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668)
   DiagPage.kt              — GARAGE body (#708): Export logs + CAR cards (GarageCards.kt), slot, DEVELOPER tools
   MorePage.kt              — GarageModulesAndAdapter (RS FEATURES, ADAPTER card + sheet); ThemePicker; escChipEnabled

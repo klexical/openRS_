@@ -1,0 +1,1 @@
+- **STOP asks first** — STOP on TRIP opens a confirmation ("Stop recording?") with large KEEP RECORDING and STOP & SAVE buttons, the safe one first and focused, instead of ending and saving the drive on one tap beside PAUSE. ([#772](https://github.com/klexical/openRS_/issues/772))

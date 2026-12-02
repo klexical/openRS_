@@ -14,6 +14,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -267,7 +268,9 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
                 ?: n.children.firstNotNullOfOrNull { textOf(it) }
             fun walk(n: SemanticsNode) {
                 val text = n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
-                val livePill = n.config.getOrNull(SemanticsActions.OnClick) != null && textOf(n) == LinkUi.LIVE.pill
+                // Only the header's pill: TRIP's LIVE | HISTORY switch also reads LIVE, as a selectable option (#772)
+                val livePill = n.config.getOrNull(SemanticsActions.OnClick) != null && textOf(n) == LinkUi.LIVE.pill &&
+                    n.config.getOrNull(SemanticsProperties.Selected) == null
                 if ((text != null && commit.length == 7 && commit in text) || livePill) {
                     val b = n.boundsInWindow
                     boxes += covers.size to Rect(frame.left + b.left.toInt(), frame.top + b.top.toInt(),
@@ -383,6 +386,21 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
                 onConfirm = {}, onDismiss = {},
             )
         }
+    }
+
+    /**
+     * TRIP's HISTORY while connected (#772): the LIVE | HISTORY switch and the sample history's cards (TripPreview, dated
+     * from a fixed clock), so a card that runs its readings together or into its duration moves a golden and fails
+     * [TextFitAudit]. Every card at font 1.0 and 1.3 (the review found the faults at 1.3); at 2.0 the panel shows under a
+     * card per screenful, so the first screenful only (the lazy list composes only what it shows).
+     */
+    @Test fun tripHistory() = shoot("trip_history", driving, paged = fontScale < 2f) {
+        DisposableEffect(Unit) {
+            com.openrs.dash.demo.TripPreview.fixedNowMs = 1_795_780_800_000L + 15 * 3_600_000L
+            com.openrs.dash.demo.TripPreview.set(com.openrs.dash.demo.TripPreview.Mode.HISTORY)
+            onDispose { com.openrs.dash.demo.TripPreview.set(null); com.openrs.dash.demo.TripPreview.fixedNowMs = null }
+        }
+        Frame(3, driving) { TripPage(DriveState(), driving, UserPrefs(), settled = false) }
     }
 
     @Test fun garage() = shoot("garage", driving) {
