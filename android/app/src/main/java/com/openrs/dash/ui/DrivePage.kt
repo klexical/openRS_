@@ -379,7 +379,8 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
             Triple("AVERAGE", econ(econState.avgL100km, valid && econState.avgL100km > 0), p.economyUnitText),
             // No range until the session has its own average: "—" and "learning" in the unit's place (owner's wording)
             if (valid && econState.distanceToEmptyKm > 0) Triple("TO EMPTY", p.range(econState.distanceToEmptyKm).value, p.distanceUnitText)
-            else Triple("TO EMPTY", "—", RANGE_LEARNING),
+            // Not connected: nothing is being learned, so the cell reads "—" beside its unit like the others
+            else Triple("TO EMPTY", "—", if (vs.isConnected) RANGE_LEARNING else p.distanceUnitText),
             // #336: "—" until a figure
             Triple("FUEL USED", if (valid && econState.fuelUsedL > 0) p.fuelVolume(econState.fuelUsedL).value else "—", p.fuelUnitText),
     )

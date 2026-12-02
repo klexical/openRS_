@@ -24,6 +24,13 @@ class RangeLearningTest {
         assertEquals(Triple("TO EMPTY", "—", "learning"), economyCells(moving, econ, p)[2])
     }
 
+    @Test fun `DRIVE - not connected, nothing is being learned - a dash beside the unit`() {
+        val econ = FuelEconomy.EconomyState(isValid = true)
+        val cell = economyCells(moving.copy(isConnected = false), econ, p)[2]
+        assertEquals("—", cell.second)
+        assertEquals(economyCells(moving, FuelEconomy.EconomyState(avgL100km = 10.0, distanceToEmptyKm = 100.0, isValid = true), p)[2].third, cell.third)
+    }
+
     @Test fun `DRIVE - a range reads its value and the distance unit`() {
         val econ = FuelEconomy.EconomyState(avgL100km = 10.0, distanceToEmptyKm = 100.0, isValid = true)
         val cell = economyCells(moving, econ, p)[2]
