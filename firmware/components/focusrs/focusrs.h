@@ -9,8 +9,8 @@ extern "C" {
 
 // ── Firmware version (returned to Android app via OPENRS? probe) ───────────
 // Actual value is patched per-target by apply_patches.py.
-// USB → "USB v1.62-rc.1"   PRO → "PRO v1.3-rc.1"
-#define OPENRS_FW_VERSION   "USB v1.62-rc.1"
+// USB → "USB v1.63-rc.1"   PRO → "PRO v1.4-rc.1"
+#define OPENRS_FW_VERSION   "USB v1.63-rc.1"
 
 // ── Drive mode values ──────────────────────────────────────────
 // Confirmed from live CAN log (0x1B0 byte6 upper nibble, DBC VAL_ 432):
@@ -57,30 +57,37 @@ extern "C" {
 #define FRS_ASS_BTN_BYTE    0
 #define FRS_ASS_BTN_BIT     0x01
 
-// Drive mode press: must outpace BCM's ~10 Hz broadcast on 0x305.
-// 10 ms intervals = 100 Hz → BCM sees pressed bit in majority of frames.
-// 300ms hold gives 30 injected frames per press vs ~3 BCM frames.
+// Button press frames go out every 10 ms (drive mode, ESC).
 #define FRS_BUTTON_TX_INTERVAL_MS   10
-#define FRS_BUTTON_TX_DURATION_MS   300
+
+// Drive mode press (#694): locked to the car's own 0x305 frames. The car's module keeps sending "not pressed" about
+// every 87 ms (one car, captured); a press sent as a free-running 300 ms burst had 3 or 4 of those frames land inside
+// it, and about 1 press in 9 moved the mode menu two steps. A press now starts on a real frame, which is answered at
+// once with a pressed copy, is held with a pressed frame every 10 ms through FRS_DM_PRESS_REAL_FRAMES real frames
+// (each answered the same way), and ends FRS_DM_PRESS_TAIL_MS after the last of them, so the next real frame is the
+// release. Two frames is about 175 ms, a human tap. Not checked in a car yet (#694).
+#define FRS_DM_PRESS_REAL_FRAMES    2     // real 0x305 frames a press is held through
+#define FRS_DM_PRESS_TAIL_MS        50    // pressed frames go on this long after the last held real frame
+#define FRS_DM_PRESS_SYNC_WAIT_MS   500   // no real 0x305 frame in this time: the press is not sent
+#define FRS_DM_PRESS_MAX_MS         400   // real frames stopped mid-press: the press ends here
 
 // Hybrid scroll-then-wait drive mode controller.
-// Sends the calculated number of scroll presses (open-loop), then waits
-// for the car's ~4-second auto-confirm before checking CAN. This avoids
-// the old closed-loop issue where 1.5s retry timeouts caused extra
-// scroll presses during the auto-confirm window, overshooting the target.
+// Sends the calculated number of scroll presses (open-loop), then waits for the car to apply the highlighted mode
+// before checking CAN: no HS-CAN signal shows the open menu or the highlighted mode (#694), and the car applies it
+// about 2.5 s after the last press (one car, captured). The older closed loop pressed again during that wait and
+// overshot.
 //
 // Focus RS mode selector behaviour (owner's manual):
 //   1. First press → mode list appears, current mode highlighted
 //   2. Each press → highlight scrolls forward (N→S→T→D→N)
-//   3. Wait ~4s (or press OK) → highlighted mode is SET, CAN updates
-#define FRS_DM_SCROLL_DELAY_MS      400   // delay between scroll presses
-#define FRS_DM_ACTIVATION_DELAY_MS  400   // delay after activation press
+//   3. Wait (or press OK) → highlighted mode is SET, CAN updates
+// The first press only opens the list in every mode, Track included (#694): there is no "menu already open" signal.
+// 0x305 byte 4 mask 0x10, once read as one, is set while the car is in Track.
+#define FRS_DM_SCROLL_DELAY_MS      500   // delay between scroll presses
+#define FRS_DM_ACTIVATION_DELAY_MS  500   // delay after activation press
 #define FRS_DM_CONFIRM_WAIT_MS      6000  // wait for auto-confirm after scrolling
 #define FRS_DM_CONFIRM_POLL_MS      50    // poll interval during confirm wait
-#define FRS_DM_MAX_ATTEMPTS         2     // retry entire sequence if wrong mode confirmed
-
-// 0x305 byte4 bit 4 — BCM sets this when the mode selector GUI is visible.
-#define FRS_DM_GUI_OPEN_BIT         0x10
+#define FRS_DM_MAX_ATTEMPTS         2     // one retry, after a wrong mode or no change (a full circle reads as none)
 
 // ESC / ASS injection rate — must outpace BCM's 40 Hz broadcast on 0x260.
 // 10 ms intervals = 100 Hz → ABS module sees the pressed bit in >50% of frames.
@@ -89,6 +96,12 @@ extern "C" {
 #define FRS_ESC_LONG_PRESS_MS       5000
 #define FRS_ESC_PRESS_GAP_MS        1000   // between the two presses of Off → Sport
 #define FRS_ESC_CONFIRM_WAIT_MS     3000   // after the presses: a 0x1C0 frame must report the target (#125)
+
+// Drive mode press states (frs_state_t.dm_press)
+#define FRS_DM_PRESS_IDLE      0
+#define FRS_DM_PRESS_ARMED     1   // waiting for a real 0x305 frame to start on
+#define FRS_DM_PRESS_HELD      2   // pressed frames going out
+#define FRS_DM_PRESS_RELEASED  3   // a real frame past the held count arrived: the car has seen the release
 
 // CAN TX — abort a button sequence after this many consecutive failures.
 #define FRS_TX_MAX_CONSECUTIVE_ERR  5
@@ -110,6 +123,10 @@ typedef struct {
     // Template frames captured from live CAN bus at runtime
     uint8_t  frame_305_template[8];   // 0x305 drive mode button
     bool     frame_305_valid;
+    // Drive mode press in progress (#694): FRS_DM_PRESS_* state, real 0x305 frames held through, ms since the last one
+    uint8_t  dm_press;
+    uint8_t  dm_press_frames;
+    uint16_t dm_press_since_ms;
     uint8_t  frame_260_template[8];   // 0x260 body control (ESC + ASS)
     bool     frame_260_valid;
     // CAN bus health
