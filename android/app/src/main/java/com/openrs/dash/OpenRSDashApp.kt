@@ -87,8 +87,7 @@ class OpenRSDashApp : Application() {
     /** Drive database — shared across DriveRecorder, CanDataService, and UI. */
     val driveDb: DriveDatabase by lazy { DriveDatabase.getInstance(this) }
 
-    /** Drive recorder — owned by CanDataService, but accessible globally for UI. */
-    val driveRecorder: DriveRecorder by lazy {
+    private val recorderHolder = lazy {
         DriveRecorder(
             context          = this,
             vehicleStateFlow = vehicleState,
@@ -96,6 +95,9 @@ class OpenRSDashApp : Application() {
             db               = driveDb
         )
     }
+
+    /** Drive recorder — owned by CanDataService, but accessible globally for UI. */
+    val driveRecorder: DriveRecorder by recorderHolder
 
     /** Live drive state flow — observed by MAP tab. */
     val driveState: StateFlow<DriveState> get() = driveRecorder.driveState
@@ -108,6 +110,11 @@ class OpenRSDashApp : Application() {
         CrashTelemetryBuffer.startCollecting()
         com.openrs.dash.ui.ThermalReadinessSession.start()
         com.openrs.dash.data.BoostSession.log = { com.openrs.dash.diagnostics.DiagnosticLogger.event("BOOST_SOURCE", it) }
+        // #252: an event line carries the recorder's own position while a drive is being recorded, and none otherwise
+        // Read on the frame thread: never the call that builds the recorder
+        com.openrs.dash.diagnostics.EventLog.position = {
+            if (recorderHolder.isInitialized()) driveRecorder.freshFix()?.let { it.latitude to it.longitude } else null
+        }
         createNotificationChannel()
         com.openrs.dash.ui.StartupTrace.mark("Application.onCreate end")
     }
