@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openrs.dash.diagnostics.PressWatch
 import com.openrs.dash.diagnostics.ResearchDepth
 import com.openrs.dash.diagnostics.ResearchPlan
 import com.openrs.dash.diagnostics.ResearchRun
@@ -51,6 +52,22 @@ internal object ResearchRunText {
         "A few minutes for most modules and longer for the PCM, with the ignition on, so watch the battery. " +
         "An estimate, not a measurement."
     const val STOP = "STOP"
+
+    const val PRESS = "PRESS WHAT YOU WANT FOUND"
+    const val PRESS_DETAIL = "Watches which signals change while you press one thing a few times: a button, a pedal, " +
+        "a switch. Nothing is sent to the car. What changed goes into the export as positions and counts."
+    const val PRESS_START = "START WATCHING"
+    const val PRESS_DONE = "DONE"
+    const val PRESS_GO = "Press one thing a few times, wait a moment, then the next."
+    const val PRESS_NONE = "Nothing has changed yet"
+
+    fun baseline(leftMs: Long): String = "Hands off for ${(leftMs + 999) / 1000} s: learning what changes by itself"
+
+    /** "3 times · 8 s ago", and whether the app already decodes that ID (the others are the ones worth a look). */
+    fun change(c: PressWatch.Change, nowMs: Long, decoded: Boolean): String {
+        val ago = ((nowMs - c.lastAtMs).coerceAtLeast(0L) / 1000).let { if (it == 0L) "now" else "$it s ago" }
+        return (if (c.count == 1) "1 time" else "${c.count} times") + " · $ago · " + if (decoded) "ID the app decodes" else "ID not decoded"
+    }
 
     fun heading(s: ResearchRun.State): String = when (s.phase) {
         Phase.IDLE -> "Not run yet"
@@ -106,6 +123,10 @@ internal object ResearchRunText {
     onStart: (ResearchDepth, String?) -> Unit,
     onStop: () -> Unit,
     deepModules: List<String> = ResearchPlan.modules,
+    press: PressWatch.Snapshot = PressWatch.Snapshot(),
+    /** Null hides the press watch (no link to watch). */
+    onPressWatch: ((start: Boolean) -> Unit)? = null,
+    decodedIds: Set<Int> = emptySet(),
 ) {
     val accent = LocalThemeAccent.current
     Column(Modifier.fillMaxWidth()) {
@@ -170,6 +191,30 @@ internal object ResearchRunText {
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center
                     ) { MonoLabel(module, 11.sp, if (refusal == null) actionInk(accent) else Dim, FontWeight.Bold, 0.6.sp) }
+                }
+            }
+            if (onPressWatch != null) {
+                Spacer(Modifier.height(16.dp))
+                InstrumentLabel(ResearchRunText.PRESS)
+                when (press.phase) {
+                    PressWatch.Phase.OFF -> {
+                        UIText(ResearchRunText.PRESS_DETAIL, 12.sp, Dim, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+                        SheetButton(ResearchRunText.PRESS_START, accent, filled = false, enabled = true) { onPressWatch(true) }
+                    }
+                    PressWatch.Phase.BASELINE ->
+                        UIText(ResearchRunText.baseline(press.baselineLeftMs), 14.sp, Frost, modifier = Modifier.padding(vertical = 8.dp))
+                    PressWatch.Phase.WATCHING -> {
+                        UIText(ResearchRunText.PRESS_GO, 13.sp, Mid, modifier = Modifier.padding(top = 2.dp, bottom = 6.dp))
+                        if (press.changes.isEmpty()) UIText(ResearchRunText.PRESS_NONE, 13.sp, Dim)
+                        press.changes.forEach { c ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                MonoLabel(c.label, 13.sp, Frost, FontWeight.Bold)
+                                UIText(ResearchRunText.change(c, nowMs, c.canId in decodedIds), 12.sp, Dim)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        SheetButton(ResearchRunText.PRESS_DONE, accent, filled = false, enabled = true) { onPressWatch(false) }
+                    }
                 }
             }
         }

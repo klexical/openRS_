@@ -113,6 +113,7 @@ internal class LinkSession(
     private fun processCanFrame(canId: Int, data: ByteArray, fps: Double): PerfRunEntity? {
         if (DemoMode.isActive) return null   // late frame after demo took over
         onFrameCounted()
+        com.openrs.dash.diagnostics.PressWatch.shared.onFrame(canId, data, System.currentTimeMillis())   // off: one volatile read (#708)
         val outcome = telemetry.onCanFrame(canId, fps) { current ->
             val decoded = CanDecoder.decode(canId, data, current)
             when {

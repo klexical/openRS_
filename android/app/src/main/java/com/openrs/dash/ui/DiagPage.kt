@@ -1050,7 +1050,11 @@ import kotlin.math.roundToInt
         } // DEVELOPER AnimatedVisibility
 
         if (researchSheetOpen) {
-            GarageSheet(ResearchRunText.TITLE, ResearchRunText.SUB, onDismiss = { researchSheetOpen = false }) {
+            GarageSheet(ResearchRunText.TITLE, ResearchRunText.SUB, onDismiss = {
+                researchSheetOpen = false
+                // The watch's list is only on this sheet: closing it ends the watch and writes what it saw
+                com.openrs.dash.diagnostics.PressWatch.shared.stop(System.currentTimeMillis())
+            }) {
                 val now = wallClockMs()
                 val stationary = com.openrs.dash.data.DriveState.freshSpeedKph(vs, now)?.let { it <= 0.0 }
                 val refusal = if (onResearchStart == null) com.openrs.dash.diagnostics.ResearchRun.Refusal.NO_LINK
@@ -1064,6 +1068,13 @@ import kotlin.math.roundToInt
                     nowMs = now,
                     onStart = { depth, module -> lastRefusal = onResearchStart?.invoke(depth, module) },
                     onStop = { com.openrs.dash.diagnostics.ResearchRun.shared.requestStop() },
+                    press = com.openrs.dash.diagnostics.PressWatch.shared.snapshot(now),
+                    // Passive, but only a live link has frames to watch; a simulation's frames never reach it
+                    onPressWatch = if (vs.isConnected && !com.openrs.dash.demo.DemoMode.isActive) { start ->
+                        val watch = com.openrs.dash.diagnostics.PressWatch.shared
+                        if (start) watch.start(System.currentTimeMillis()) else watch.stop(System.currentTimeMillis())
+                    } else null,
+                    decodedIds = com.openrs.dash.can.CanDecoder.KNOWN_IDS,
                 )
             }
         }

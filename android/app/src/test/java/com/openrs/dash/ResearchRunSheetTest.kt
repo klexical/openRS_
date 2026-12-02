@@ -107,4 +107,11 @@ class ResearchRunSheetTest {
         assertEquals("No closing fault-code scan: the car moved" to false, ResearchRunText.faultCodes(done.copy(end = End.MOVED, newCodes = null)))
         assertEquals("Stopped: the car moved", ResearchRunText.heading(done.copy(end = End.MOVED)))
     }
+
+    @Test fun `the press watch's words say the hands-off time, then each change with its count and age`() {
+        assertEquals("Hands off for 3 s: learning what changes by itself", ResearchRunText.baseline(2_100L))
+        val c = com.openrs.dash.diagnostics.PressWatch.Change(0x2D8, 0, 0x80, 3, lastAtMs = 52_000L)
+        assertEquals("3 times · 8 s ago · ID not decoded", ResearchRunText.change(c, 60_000L, decoded = false))
+        assertEquals("1 time · now · ID the app decodes", ResearchRunText.change(c.copy(count = 1, lastAtMs = 60_000L), 60_000L, decoded = true))
+    }
 }
