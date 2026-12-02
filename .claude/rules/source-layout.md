@@ -108,7 +108,7 @@ data/
                             (#207): the one boost rule for every consumer + what a recorded value is; see the boostKpa gotcha
   ChargeTarget.kt         — PCM 0x0304, the charging target (#365): the reply's stamps (+ RUNNING_TAG when decoded with the
                             engine running) and `showable` — the one rule for DRIVE's CHG cell and the Custom Dashboard
-  DriveDatabase.kt        — Room DB v13: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
+  DriveDatabase.kt        — Room DB v16: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
                             peakBoostSource/boostPolicy v13), DrivePointEntity (+ boostSource/baroKpa v13), KnockEventEntity
                             (+ cylinder v11, boostSource v13), DtcCodeEntity (+ failureType v13), DriveDao, migrations
                             v1→…→v13 (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =

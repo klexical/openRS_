@@ -42,6 +42,9 @@ import com.google.maps.android.compose.rememberCameraPositionState
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.speedReadingKph
+import com.openrs.dash.data.rpmReading
+import com.openrs.dash.data.gearReading
+import com.openrs.dash.data.lateralGReading
 import com.openrs.dash.ui.*
 import kotlinx.coroutines.delay
 
@@ -208,8 +211,8 @@ fun DriveReplayView(
                     ReadoutGrid(
                         rows = listOf(
                             listOf(Readout("SPEED", v(currentPoint.speedReadingKph()?.let { prefs.speed(it).text } ?: "\u2014 \u2014")),
-                                Readout("RPM", v("${currentPoint.rpm}")),
-                                Readout("GEAR", v(currentPoint.gear.ifEmpty { "\u2014 \u2014" })),
+                                Readout("RPM", v(currentPoint.rpmReading()?.toString() ?: "\u2014 \u2014")),   // "— —": no current reading (#722)
+                                Readout("GEAR", v(currentPoint.gearReading() ?: "\u2014 \u2014")),
                                 // #207: the point's own source when recorded (TIP / BOOST); no reading → "— —"; points from
                                 // before sources were stored: as recorded, "source not recorded"
                                 com.openrs.dash.data.StoredBoost.point(currentPoint).let { b ->
@@ -221,7 +224,7 @@ fun DriveReplayView(
                                     sub = if (com.openrs.dash.data.OilPtuMapping.isCurrent(drive.oilPtuMapping)) null
                                           else com.openrs.dash.data.OilPtuMapping.UNKNOWN_TAG),
                                 Readout("COOLANT", v(cltText)),
-                                Readout("LAT G", v("%.2f g".format(currentPoint.lateralG))),
+                                Readout("LAT G", v(currentPoint.lateralGReading()?.let { "%.2f g".format(it) } ?: "\u2014 \u2014")),
                                 Readout("MODE", v(currentPoint.driveMode.uppercase()))),
                         ),
                         dense = true

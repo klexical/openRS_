@@ -1,0 +1,157 @@
+package com.openrs.dash
+
+import android.location.Location
+import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.data.DriveEntity
+import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.data.VehicleState
+import com.openrs.dash.diagnostics.DriveExportBuilder
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * #722 (the owner's decision: a stored car value is a current reading or empty) — #515 did this for speed; RPM, throttle,
+ * the two G values, wheel speeds, brake pressure, steering, the gear and the tyre readings were still stored as held
+ * when their frames or polls stopped with the link up, and the drive's peak RPM, peak lateral G and score read them.
+ * The real DriveRecorder on an in-memory Room database, fixes through its own loop, the recorder's clock set by the test
+ * (RecorderHarness), as RecorderStaleSpeedTest.
+ */
+@RunWith(RobolectricTestRunner::class)
+class RecorderHeldValuesTest {
+
+    private val h = RecorderHarness()
+    @After fun tearDown() = h.close()
+
+    private fun fix(i: Int) = Location("t").apply {
+        latitude = 51.5 + i * 1e-4; longitude = -0.1; bearing = 0f; speed = 20f; time = System.currentTimeMillis()
+    }
+
+    /**
+     * One fix per second for [seconds] s. The car's frames arrive up to and including second [framesUntil] (receipt
+     * stamps as CanDecoder writes them); after that VehicleState keeps changing only where [held] says so, with the old
+     * stamps: values no frame sent.
+     */
+    private fun record(seconds: Int, framesUntil: Int, tyresAt: (Long) -> Long? = { it },
+                       held: (Int, VehicleState) -> VehicleState = { _, s -> s }): Pair<DriveEntity, List<DrivePointEntity>> {
+        val base = h.now
+        fun state(i: Int): VehicleState {
+            val t = base + i * 1_000L
+            val live = VehicleState(isConnected = true, rpm = 3_000.0, speedKph = 60.0, throttlePct = 40.0, throttleHasSource = true,
+                lateralG = 0.30, longitudinalG = -0.10, brakePressure = 12.0, steeringAngle = -8.0,
+                wheelSpeedFL = 60.0, wheelSpeedFR = 60.1, wheelSpeedRL = 59.9, wheelSpeedRR = 60.2,
+                tirePressLF = 36.0, tirePressRF = 36.5, tirePressLR = 35.0, tirePressRR = 35.5,
+                tireTempLF = 30.0, tireTempRF = 31.0, tireTempLR = 29.0, tireTempRR = 28.0, lastUpdate = t)
+                .carValuesCurrent(base + minOf(i, framesUntil) * 1_000L)
+            val tyres = tyresAt(t)?.let { at -> listOf("LF", "RF", "LR", "RR").flatMap { listOf("tirePress$it" to at, "tireTemp$it" to at) } } ?: emptyList()
+            val s = live.copy(fieldLastUpdateMs = live.fieldLastUpdateMs + tyres)
+            // The held value differs only once the last frame is older than the 2 s limit: until then it is that frame's value
+            return if (i > framesUntil + 2) held(i, s) else s
+        }
+        h.vs.value = state(0)
+        val rec = with(h) { recorder().recording() }
+        check(h.waitUntil { h.gps.opened.get() > 0 }) { "no location updates" }
+        for (i in 0 until seconds) {
+            h.now = base + i * 1_000L
+            h.vs.value = state(i)
+            val before = rec.driveState.value.totalPointCount
+            h.gps.current!!.trySend(fix(i))
+            check(h.waitUntil { rec.driveState.value.totalPointCount == before + 1 }) { "point $i not recorded" }
+        }
+        val id = rec.driveState.value.driveId
+        h.join(rec.stopDrive())
+        return h.dao.getDrive(id)!! to h.dao.getPoints(id)
+    }
+
+    private fun csvRows(points: List<DrivePointEntity>): List<Map<String, String>> {
+        val lines = DriveExportBuilder.buildCsv(points).lines().filter { it.isNotBlank() }
+        val header = lines[1].split(',')
+        return lines.drop(2).map { header.zip(it.split(',')).toMap() }
+    }
+
+    private val carColumns = listOf("rpm", "gear", "wheel_fl_kph", "wheel_fr_kph", "wheel_rl_kph", "wheel_rr_kph",
+        "lateral_g", "longitudinal_g", "brake_pressure", "steering_angle", "throttle_pct")
+
+    @Test fun `frames stop after second 0 - later points store no car value, and the held ones reach no export or peak`() {
+        // After the frames stop VehicleState still holds a 7,000 rpm, 1.4 g reading no frame sent
+        val (drive, points) = record(8, framesUntil = 0) { _, s -> s.copy(rpm = 7_000.0, lateralG = 1.4, throttlePct = 100.0) }
+        assertEquals(8, points.size)
+        // Current while the receipt stamp is at most 2 s old (seconds 0, 1, 2), none after
+        points.take(3).forEach { p ->
+            assertEquals(0, p.noReading)
+            assertEquals(3_000, p.rpm); assertEquals(0.30, p.lateralG, 0.0); assertEquals(60.1, p.wheelSpeedFR, 0.0)
+        }
+        points.drop(3).forEach { p ->
+            assertEquals("every car value is marked as no reading", 0xFF, p.noReading)
+            assertEquals("and the held value is not stored", 0, p.rpm)
+            assertEquals(0.0, p.lateralG, 0.0); assertEquals(0.0, p.throttlePct, 0.0); assertEquals(0.0, p.wheelSpeedFL, 0.0)
+            assertEquals("", p.gear)
+        }
+
+        val rows = csvRows(points)
+        rows.take(3).forEach { r -> carColumns.forEach { c -> assertTrue("$c has a value while current", r.getValue(c).isNotEmpty()) } }
+        rows.drop(3).forEach { r -> carColumns.forEach { c -> assertEquals("$c is empty once its frames stopped", "", r.getValue(c)) } }
+        val gpx = DriveExportBuilder.buildGpx(drive, points, "20260101_000000")
+        for (el in listOf("rpm", "lateralG", "longitudinalG", "brakePressure", "steeringAngle"))
+            assertEquals("GPX $el elements", 3, Regex("<openrs:$el>").findAll(gpx).count())
+        val rc = DriveExportBuilder.buildRaceChronoCsv(points).lines().drop(1).filter { it.isNotBlank() }.last().split(',')
+        assertEquals("RaceChrono G, G, rpm, throttle, gear", listOf("", "", "", "", ""), rc.subList(5, 10))
+        assertEquals("RaceChrono brake", "", rc.last())
+        val ta = DriveExportBuilder.buildTrackAddictCsv(points).lines().drop(1).filter { it.isNotBlank() }.last().split(',')
+        assertEquals("TrackAddict G, G, rpm, throttle, gear", listOf("", "", "", "", ""), ta.subList(4, 9))
+
+        assertEquals("peak RPM from current readings only", 3_000, drive.peakRpm)
+        assertEquals("peak lateral G from current readings only", 0.30, drive.peakLateralG, 1e-9)
+        val peaks = org.json.JSONObject(DriveExportBuilder.buildProfileJson(drive, points)).getJSONArray("peaks")
+            .let { a -> (0 until a.length()).map { a.getJSONObject(it) } }.associate { it.getString("type") to it.getDouble("value") }
+        assertEquals(3_000.0, peaks.getValue("RPM"), 0.0)
+        assertEquals(0.30, peaks.getValue("LATERAL_G"), 1e-9)
+        val colour = { p: DrivePointEntity -> com.openrs.dash.ui.trip.pointColor(p, com.openrs.dash.ui.trip.ColorMode.THROTTLE) }
+        assertEquals("TRIP map: a point with no throttle reading is Dim", com.openrs.dash.ui.Dim, colour(points.last()))
+    }
+
+    @Test fun `control - frames at every fix store every value as before`() {
+        val (drive, points) = record(6, framesUntil = 99)
+        assertTrue(points.all { it.noReading == 0 })
+        assertTrue(points.all { it.rpm == 3_000 && it.throttlePct == 40.0 && it.steeringAngle == -8.0 && it.brakePressure == 12.0 })
+        assertTrue(csvRows(points).all { r -> carColumns.all { r.getValue(it).isNotEmpty() } })
+        assertEquals(3_000, drive.peakRpm)
+    }
+
+    @Test fun `a car without 0x076 - the pedal's frames make the throttle a reading`() {
+        val base = h.now
+        h.vs.value = VehicleState(isConnected = true, accelPedalPct = 55.0, throttleHasSource = false, lastUpdate = base,
+            fieldLastUpdateMs = mapOf(CanDecoder.PEDAL_TAG to base))
+        val rec = with(h) { recorder().recording() }
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        h.gps.current!!.trySend(fix(0))
+        check(h.waitUntil { rec.driveState.value.totalPointCount == 1 })
+        val id = rec.driveState.value.driveId
+        h.join(rec.stopDrive())
+        val p = h.dao.getPoints(id).single()
+        assertEquals(55.0, p.throttlePct, 0.0)
+        assertEquals("throttle is a reading; the values with no frame are not", 0, p.noReading!! and com.openrs.dash.data.PointGap.THROTTLE)
+        assertTrue(p.noReading!! and com.openrs.dash.data.PointGap.RPM != 0)
+    }
+
+    @Test fun `tyre readings older than a minute are stored as not received`() {
+        val start = h.now
+        val (_, points) = record(3, framesUntil = 99, tyresAt = { start - 61_000L })
+        assertTrue(points.all { it.tirePressLF == -1.0 && it.tirePressRR == -1.0 && it.tireTempLF == -99.0 && it.tireTempRR == -99.0 })
+        assertTrue(csvRows(points).all { it.getValue("tire_press_lf_psi") == "" && it.getValue("tire_temp_rr_c") == "" })
+        val (_, current) = RecorderHeldValuesTest().let { other -> try { other.record(2, framesUntil = 99) } finally { other.tearDown() } }
+        assertTrue(current.all { it.tirePressLF == 36.0 && it.tireTempRR == 28.0 })
+    }
+
+    @Test fun `a point recorded before this rule reads as recorded`() {
+        val old = DrivePointEntity(driveId = 1, timestamp = 0, lat = 50.0, lng = 19.0, rpm = 4_200, gear = "3", lateralG = 0.5, throttlePct = 70.0)
+        assertNull(old.noReading)
+        val row = csvRows(listOf(old)).single()
+        assertEquals("4200", row.getValue("rpm")); assertEquals("3", row.getValue("gear")); assertEquals("0.5000", row.getValue("lateral_g"))
+        assertEquals("0.00", row.getValue("wheel_fl_kph"))
+    }
+}

@@ -116,7 +116,7 @@ class DriveLinkEndFlushTest {
         oilTempC = 90.0 + i, coolantTempC = 85.0 + i, driveMode = if (i < 8) DriveMode.NORMAL else DriveMode.SPORT,
         // A current 0x130 speed (#515: a point stores the speed only while its stamp is fresh)
         fieldLastUpdateMs = mapOf(com.openrs.dash.can.CanDecoder.SPEED_TAG to System.currentTimeMillis())
-    )
+    ).carValuesCurrent()
 
     private fun fix(i: Int) = Location("test").apply {
         latitude = 51.5 + i * 1e-4; longitude = -0.1; bearing = 0f; speed = 17f; time = System.currentTimeMillis()

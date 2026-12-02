@@ -5,6 +5,14 @@ import com.openrs.dash.data.DriveBookmarkEntity
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.speedReadingKph
+import com.openrs.dash.data.rpmReading
+import com.openrs.dash.data.gearReading
+import com.openrs.dash.data.throttleReading
+import com.openrs.dash.data.lateralGReading
+import com.openrs.dash.data.longitudinalGReading
+import com.openrs.dash.data.brakeReading
+import com.openrs.dash.data.steeringReading
+import com.openrs.dash.data.hasWheelSpeeds
 import com.openrs.dash.data.DriveThermalReview
 import com.openrs.dash.data.DriveThermalSensor
 import com.openrs.dash.data.THERMAL_FLAG_FRACTION
@@ -104,8 +112,9 @@ internal object DriveExportBuilder {
                 appendLine("        <time>${isoFmt.format(Date(pt.timestamp))}</time>")
                 appendLine("        <extensions>")
                 gpxReading("speed", pt.speedReadingKph())          // none when no current speed (#515)
-                appendLine("          <openrs:rpm>${pt.rpm}</openrs:rpm>")
-                appendLine("          <openrs:gear>${pt.gear}</openrs:gear>")
+                // A car value with no current reading at the point has no element (#722); the gear element stays, empty
+                pt.rpmReading()?.let { appendLine("          <openrs:rpm>$it</openrs:rpm>") }
+                appendLine("          <openrs:gear>${pt.gearReading() ?: ""}</openrs:gear>")
                 pt.boostReadingPsi()?.let { appendLine("          <openrs:boostPsi>${"%.2f".format(Locale.ROOT, it)}</openrs:boostPsi>") }
                 pt.boostSource?.takeIf { it != "NONE" }?.let { appendLine("          <openrs:boostSource>$it</openrs:boostSource>") }
                 // A reading not yet received has no element (#523)
@@ -115,10 +124,10 @@ internal object DriveExportBuilder {
                 gpxReading("rduC", receivedTempC(pt.rduTempC))
                 gpxReading("ptuC", receivedTempC(pt.ptuTempC))
                 gpxReading("fuelPct", receivedFuelPct(pt.fuelLevelPct))
-                appendLine("          <openrs:lateralG>${"%.3f".format(Locale.ROOT, pt.lateralG)}</openrs:lateralG>")
-                appendLine("          <openrs:longitudinalG>${"%.3f".format(Locale.ROOT, pt.longitudinalG)}</openrs:longitudinalG>")
-                appendLine("          <openrs:brakePressure>${"%.1f".format(Locale.ROOT, pt.brakePressure)}</openrs:brakePressure>")
-                appendLine("          <openrs:steeringAngle>${"%.1f".format(Locale.ROOT, pt.steeringAngle)}</openrs:steeringAngle>")
+                pt.lateralGReading()?.let { appendLine("          <openrs:lateralG>${"%.3f".format(Locale.ROOT, it)}</openrs:lateralG>") }
+                pt.longitudinalGReading()?.let { appendLine("          <openrs:longitudinalG>${"%.3f".format(Locale.ROOT, it)}</openrs:longitudinalG>") }
+                gpxReading("brakePressure", pt.brakeReading())
+                gpxReading("steeringAngle", pt.steeringReading())
                 appendLine("          <openrs:driveMode>${pt.driveMode}</openrs:driveMode>")
                 appendLine("        </extensions>")
                 appendLine("      </trkpt>")
@@ -182,8 +191,8 @@ internal object DriveExportBuilder {
                 "${pt.timestamp}," +
                 (if (hasGps) "${"%.6f".format(Locale.ROOT, pt.lat)},${"%.6f".format(Locale.ROOT, pt.lng)}," else ",,") +
                 "${field(pt.speedReadingKph(), "%.2f")}," +    // empty when no current speed (#515)
-                "${pt.rpm}," +
-                "${csvEscape(pt.gear)}," +
+                "${pt.rpmReading() ?: ""}," +                  // empty when no current reading (#722), like every car value below
+                "${csvEscape(pt.gearReading() ?: "")}," +
                 "${pt.boostReadingPsi()?.let { "%.3f".format(Locale.ROOT, it) } ?: ""}," +
                 "${field(receivedTempC(pt.coolantTempC), "%.1f")}," +
                 "${field(receivedTempC(pt.oilTempC), "%.1f")}," +
@@ -199,15 +208,15 @@ internal object DriveExportBuilder {
                 "${field(receivedTempC(pt.tireTempRF), "%.1f")}," +
                 "${field(receivedTempC(pt.tireTempLR), "%.1f")}," +
                 "${field(receivedTempC(pt.tireTempRR), "%.1f")}," +
-                "${"%.2f".format(Locale.ROOT, pt.wheelSpeedFL)}," +
-                "${"%.2f".format(Locale.ROOT, pt.wheelSpeedFR)}," +
-                "${"%.2f".format(Locale.ROOT, pt.wheelSpeedRL)}," +
-                "${"%.2f".format(Locale.ROOT, pt.wheelSpeedRR)}," +
-                "${"%.4f".format(Locale.ROOT, pt.lateralG)}," +
-                "${"%.4f".format(Locale.ROOT, pt.longitudinalG)}," +
-                "${"%.1f".format(Locale.ROOT, pt.brakePressure)}," +
-                "${"%.1f".format(Locale.ROOT, pt.steeringAngle)}," +
-                "${"%.1f".format(Locale.ROOT, pt.throttlePct)}," +
+                "${field(pt.wheelSpeedFL.takeIf { pt.hasWheelSpeeds() }, "%.2f")}," +
+                "${field(pt.wheelSpeedFR.takeIf { pt.hasWheelSpeeds() }, "%.2f")}," +
+                "${field(pt.wheelSpeedRL.takeIf { pt.hasWheelSpeeds() }, "%.2f")}," +
+                "${field(pt.wheelSpeedRR.takeIf { pt.hasWheelSpeeds() }, "%.2f")}," +
+                "${field(pt.lateralGReading(), "%.4f")}," +
+                "${field(pt.longitudinalGReading(), "%.4f")}," +
+                "${field(pt.brakeReading(), "%.1f")}," +
+                "${field(pt.steeringReading(), "%.1f")}," +
+                "${field(pt.throttleReading(), "%.1f")}," +
                 "${csvEscape(pt.driveMode)}," +
                 "${pt.isRaceReady}," +
                 "${field(receivedAbsKpa(pt.tipActualKpa), "%.2f")}," +
@@ -450,9 +459,9 @@ internal object DriveExportBuilder {
 
         for (pt in points) {
             val candidates = listOfNotNull(
-                PeakCandidate(PeakType.RPM, pt.rpm.toDouble(), pt.lat, pt.lng, pt.timestamp),
-                PeakCandidate(PeakType.LATERAL_G, Math.abs(pt.lateralG), pt.lat, pt.lng, pt.timestamp),
-                // A point with no current speed is no candidate (#515)
+                // A point with no current reading of a value is no candidate for its peak (#515, #722)
+                pt.rpmReading()?.let { PeakCandidate(PeakType.RPM, it.toDouble(), pt.lat, pt.lng, pt.timestamp) },
+                pt.lateralGReading()?.let { PeakCandidate(PeakType.LATERAL_G, Math.abs(it), pt.lat, pt.lng, pt.timestamp) },
                 pt.speedReadingKph()?.let { PeakCandidate(PeakType.SPEED, it, pt.lat, pt.lng, pt.timestamp) }
             )
             for (c in candidates) {
@@ -732,14 +741,14 @@ internal object DriveExportBuilder {
                 "${"%.6f".format(Locale.ROOT, pt.lng)}," +
                 "${field(speedKph?.let { it / 3.6 }, "%.2f")}," +
                 "${field(speedKph, "%.2f")}," +
-                "${"%.4f".format(Locale.ROOT, pt.lateralG)}," +
-                "${"%.4f".format(Locale.ROOT, pt.longitudinalG)}," +
-                "${pt.rpm}," +
-                "${"%.1f".format(Locale.ROOT, pt.throttlePct)}," +
-                "${csvEscape(pt.gear)}," +
+                "${field(pt.lateralGReading(), "%.4f")}," +      // empty when no current reading (#722)
+                "${field(pt.longitudinalGReading(), "%.4f")}," +
+                "${pt.rpmReading() ?: ""}," +
+                "${field(pt.throttleReading(), "%.1f")}," +
+                "${csvEscape(pt.gearReading() ?: "")}," +
                 "${field(receivedTempC(pt.coolantTempC), "%.1f")}," +    // empty until received (#523)
                 "${field(receivedTempC(pt.oilTempC), "%.1f")}," +
-                "${"%.1f".format(Locale.ROOT, pt.brakePressure)}"
+                "${field(pt.brakeReading(), "%.1f")}"
             )
         }
     }
@@ -769,14 +778,14 @@ internal object DriveExportBuilder {
                 "${"%.6f".format(Locale.ROOT, pt.lat)}," +
                 "${"%.6f".format(Locale.ROOT, pt.lng)}," +
                 "${field(speedMph, "%.1f")}," +
-                "${"%.4f".format(Locale.ROOT, pt.lateralG)}," +
-                "${"%.4f".format(Locale.ROOT, pt.longitudinalG)}," +
-                "${pt.rpm}," +
-                "${"%.1f".format(Locale.ROOT, pt.throttlePct)}," +
-                "${csvEscape(pt.gear)}," +
+                "${field(pt.lateralGReading(), "%.4f")}," +      // empty when no current reading (#722)
+                "${field(pt.longitudinalGReading(), "%.4f")}," +
+                "${pt.rpmReading() ?: ""}," +
+                "${field(pt.throttleReading(), "%.1f")}," +
+                "${csvEscape(pt.gearReading() ?: "")}," +
                 "${field(coolantF, "%.1f")}," +
                 "${field(oilF, "%.1f")}," +
-                "${"%.1f".format(Locale.ROOT, pt.brakePressure)}"
+                "${field(pt.brakeReading(), "%.1f")}"
             )
         }
     }

@@ -1185,10 +1185,10 @@ class CanDecoderTest {
     }
 
     @Test
-    fun `IDs without THERMAL tags are never stamped`() {
-        assertNull(CanDecoder.freshTagsFor(0x090))
-        val decoded = blank.copy(rpm = 3000.0)
-        assertSame(decoded, CanDecoder.stampFresh(0x090, blank, decoded, now = 99_000L))
+    fun `IDs without a receipt tag are never stamped`() {
+        assertNull(CanDecoder.freshTagsFor(0x380))
+        val decoded = blank.copy(fuelLevelPct = 40.0)
+        assertSame(decoded, CanDecoder.stampFresh(0x380, blank, decoded, now = 99_000L))
     }
 
     // ── rc.6: frame inventory labels ─────────────────────────────────────────

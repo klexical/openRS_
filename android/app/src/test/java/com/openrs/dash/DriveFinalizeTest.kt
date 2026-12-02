@@ -142,7 +142,7 @@ class DriveFinalizeTest {
         return VehicleState(
             isConnected = true, oilTempC = oil, coolantTempC = coolant, rpm = rpm, accelPedalPct = pedal,
             lateralG = latG, speedKph = 80.0, fieldLastUpdateMs = mapOf("oilTempC" to now, "coolantTempC" to now)
-        )
+        ).carValuesCurrent(now)
     }
 
     private fun waitUntil(timeoutMs: Long = 5_000, cond: () -> Boolean): Boolean {

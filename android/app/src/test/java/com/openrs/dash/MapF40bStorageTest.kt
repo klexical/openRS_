@@ -174,7 +174,7 @@ class MapF40bStorageTest {
             old.version = 13
         }
         val upgraded = Room.databaseBuilder(app, DriveDatabase::class.java, file.absolutePath)
-            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15).allowMainThreadQueries().build()
+            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16).allowMainThreadQueries().build()
         try {
             val row = upgraded.driveDao().getRecentDrives().single()                 // Room validates the v15 schema on open
             val id = row.id
@@ -183,7 +183,8 @@ class MapF40bStorageTest {
             assertEquals(187.5, p.tipActualKpa, 1e-9)
             assertEquals(96.5, p.baroKpa!!, 1e-9)
             assertEquals("TIP_033E", p.boostSource)
-            assertEquals(15, upgraded.openHelper.readableDatabase.version)
+            assertNull("v16 (#722): an older point has no record of which values were current", p.noReading)
+            assertEquals(16, upgraded.openHelper.readableDatabase.version)
         } finally { upgraded.close() }
     }
 
