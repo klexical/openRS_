@@ -705,10 +705,7 @@ private fun TripPageContent(
                             val boost = com.openrs.dash.data.BoostSession.gauge(vehicleState, boostClockMs)
                             MonoText("${com.openrs.dash.ui.liveGaugeLabel(boost)} ${boost.gaugeKpa?.let { g -> prefs.displayGauge(g).let { (v, u) -> "$v $u" } } ?: "—"}", 10.sp, Dim)
                             val dte = driveState.distanceToEmptyKm
-                            if (dte > 0) {
-                                val dteStr = prefs.range(dte).text
-                                MonoText("DTE $dteStr", 10.sp, if (dte < 30) Warn else Dim)
-                            }
+                            MonoText(dteText(dte, prefs), 10.sp, if (dte > 0 && dte < 30) Warn else Dim)
                         }
 
                         // 1.4 — Altitude + heading (live only)
@@ -2010,3 +2007,7 @@ internal fun wheelSpeedCells(
         Triple("RL", prefs.displaySpeed(vs.wheelSpeedRL), 0.0), Triple("RR", prefs.displaySpeed(vs.wheelSpeedRR), 0.0),
     )
 }
+
+/** TRIP's live DTE line: the range from the drive's own average, or "—" and "learning" until there is one. */
+internal fun dteText(dteKm: Double, prefs: com.openrs.dash.ui.UserPrefs): String =
+    if (dteKm > 0) "DTE ${prefs.range(dteKm).text}" else "DTE — ${com.openrs.dash.ui.RANGE_LEARNING}"

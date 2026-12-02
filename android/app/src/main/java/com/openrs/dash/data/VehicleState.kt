@@ -147,7 +147,7 @@ data class VehicleState(
     val launchControlEngaged: Boolean = false, // 0x225 byte5 bit3 (MS-CAN per DigiCluster): diagnostics only (#289)
     val suspensionButtonPressed: Boolean = false, // 0x070 byte7 bit7: RS suspension button
     val driveModeButtonPressed: Boolean = false, // 0x305 byte4 bit2: drive mode toggle (held)
-    val autoStartStopButtonPressed: Boolean = false, // 0x260 byte0 bit0: ASS button (held)
+    val startStop: StartStop = StartStop(), // 0x260 button (held) + 0x2D8 latch, one nested value (#199 slot ceiling)
     // unknown: neither 0x260 byte 5 candidate (0x10, 0x08) is it on the one car checked; bit not identified (#304)
     val escOffButtonPressed: Boolean? = null,
     val engineState360: Int = -1,          // 0x360 byte 7, raw: 0x02 = engine off, top bit set = running (#328); -1 = not received
@@ -191,14 +191,23 @@ data class VehicleState(
     // Read by UI to classify FieldState (Warming/Available/Stale/Unavailable).
     // Written by ObdResponseParser + PidRegistry on every successful decode.
     val fieldLastUpdateMs: Map<String, Long> = emptyMap(),
+    /**
+     * Key = field tag, value = the number of the decode that last wrote it, from one counter for the whole process
+     * ([nextDecode]). [ObdMerge] reads it to tell whether a reply decoded a field: the wall-clock stamp above cannot say
+     * that when the clock is corrected backwards (#716). Not a time, and read by nothing else.
+     */
+    val decodeSeq: Map<String, Long> = emptyMap(),
 ) {
     /** Stamp one or more field tags as fresh (used by Mode 22 + catalog decoders). */
     fun markFresh(vararg tags: String, now: Long = System.currentTimeMillis()): VehicleState {
         if (tags.isEmpty()) return this
         val updated = HashMap<String, Long>(fieldLastUpdateMs.size + tags.size)
         updated.putAll(fieldLastUpdateMs)
-        for (tag in tags) updated[tag] = now
-        return copy(fieldLastUpdateMs = updated)
+        val seq = HashMap<String, Long>(decodeSeq.size + tags.size)
+        seq.putAll(decodeSeq)
+        val n = nextDecode()
+        for (tag in tags) { updated[tag] = now; seq[tag] = n }
+        return copy(fieldLastUpdateMs = updated, decodeSeq = seq)
     }
 
     /**
@@ -213,10 +222,14 @@ data class VehicleState(
         val newFreshness = HashMap<String, Long>(fieldLastUpdateMs.size + 1).apply {
             putAll(fieldLastUpdateMs); put(field, now)
         }
-        return copy(genericValues = newGenerics, fieldLastUpdateMs = newFreshness)
+        return copy(genericValues = newGenerics, fieldLastUpdateMs = newFreshness, decodeSeq = decodeSeq + (field to nextDecode()))
     }
 
     companion object {
+        private val decodeCounter = java.util.concurrent.atomic.AtomicLong()
+        /** The next decode's number: larger than every number given before in this process, whatever the clock reads. */
+        private fun nextDecode(): Long = decodeCounter.incrementAndGet()
+
         /**
          * Merge two freshness maps keeping the newer stamp per tag. OBD updates are
          * built from a snapshot of the live state, so a plain `+` could roll back a
@@ -380,6 +393,19 @@ data class VehicleState(
 }
 
 /**
+ * The auto start-stop button (#642). [buttonPressed]: 0x260 byte0 bit0, set while the button is held. [latched]: 0x2D8
+ * byte0 bit7 (mask 0x80), which flipped once after every press in the owner's stationary check (10 of 10 presses, no
+ * other flips); `null` until this connection's first 0x2D8 frame. Set = start-stop switched off: the button lit in the
+ * owner's car check, and Ford's general Focus manual says a lit switch means off (not the RS supplement). Not checked on a
+ * car where start-stop runs.
+ */
+@Immutable
+data class StartStop(
+    val buttonPressed: Boolean = false,
+    val latched: Boolean? = null,
+)
+
+/**
  * Cluster warning lamps (#199). `null` = unknown. The six IPC lamps (Mode 22 via the IPC ECU, DIDs not yet known) have no
  * decoder yet; [srs] is stored from HS-CAN 0x040 (byte 2 bits 7:6 == 0xC0 → on, DigiCluster v1.0.73). The 0x300
  * charging fault stays undecoded (bit mapping pending). No lamp is shown on screen yet.
@@ -435,6 +461,8 @@ data class SessionMarks(
     val tireStartRF: Double = -1.0,
     val tireStartLR: Double = -1.0,
     val tireStartRR: Double = -1.0,
+    /** How far the G-force chart has been pushed in each direction (PERF). */
+    val gReach: GReach = GReach(),
 ) {
     /** These marks after [vs]'s readings; this same instance when none moves. */
     fun updatedFrom(vs: VehicleState): SessionMarks {
@@ -454,6 +482,7 @@ data class SessionMarks(
             tireStartRF = start(tireStartRF, vs.tirePressRF),
             tireStartLR = start(tireStartLR, vs.tirePressLR),
             tireStartRR = start(tireStartRR, vs.tirePressRR),
+            gReach = gReach.updatedFrom(vs.lateralG, vs.longitudinalG, vs.yawRate, vs.steeringAngle),
         )
         return if (next == this) this else next
     }

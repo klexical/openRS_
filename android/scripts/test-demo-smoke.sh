@@ -10,7 +10,8 @@
 # `uiautomator dump` gives every window) and records the order of calls; each of the four log checks fails alone, a
 # failed log or UI read prints none of what it read, and the end's resumed-activity check and a What's New that stays
 # are caught. The frame timing (#520) resets and reads gfxinfo on DRIVE and on TRIP's 3,600-point recording and never
-# fails the run; SMOKE_SHOTS_DIR takes one PNG per tab, scenario and preview and refuses a non-PNG. Also checks
+# fails the run; the opening per app task (#213) shows none on a resume from Home and one for a new task in the same
+# process, read from the startup trace, and each of its three failures is caught; SMOKE_SHOTS_DIR takes one PNG per tab, scenario and preview and refuses a non-PNG. Also checks
 # demo-smoke-ui.py on its own, and the workflow's shape (label-only start, read-only token, no secret, only the
 # screenshots uploaded for 7 days, no credentials kept, its steps in order).
 # Run from anywhere: bash android/scripts/test-demo-smoke.sh
@@ -36,7 +37,10 @@ printf 'a\n' > "$WORK/two/a.apk"; printf 'b\n' > "$WORK/two/b.apk"
 #    dump); FAKE_BAD_LINE=<line> is the line FAKE_FATAL_AT adds instead of the fatal exception; FAKE_FOREIGN_AT=<n> puts
 #    another app on top from the n-th resumed-activity read; FAKE_WHATSNEW_STICKY=1 keeps the dialog after GOT IT;
 #    FAKE_SELECT_BY=clickable marks no tab selected, only the selected one not clickable; FAKE_OVERLAP=1 puts two of
-#    the app's texts over each other, and a hero caption run into its unit, in every dump. ──
+#    the app's texts over each other, and a hero caption run into its unit, in every dump; FAKE_OPENING_ON_RESUME=1
+#    adds an opening to the startup trace when the same task is launched again; FAKE_NO_NEW_TASK_OPENING=1 adds none
+#    for a new task; FAKE_NEW_TASK_RESTARTS=1 answers another process once a new task was started; FAKE_TRACE_EMPTY=1
+#    drops the cold start's opening from the trace (a log that rolled over). ──
 cat > "$WORK/bin/adb" <<'STUB'
 #!/usr/bin/env bash
 S="$FAKE_DIR/state"
@@ -95,6 +99,12 @@ case "$*" in
                                 if [ -n "${FAKE_BAD_LINE-}" ]; then echo "$FAKE_BAD_LINE"
                                 else echo "E AndroidRuntime: FATAL EXCEPTION: main"; echo "E AndroidRuntime: Process: com.openrs.dash.debug, PID: 4242"; fi
                               fi ;;
+  "logcat -d -s openRS_Startup:I")
+                              echo "--------- beginning of main"
+                              echo "I openRS_Startup: +812 ms  setContent"
+                              [ -n "${FAKE_TRACE_EMPTY-}" ] || echo "I openRS_Startup: +1420 ms  opening: visible (hold starts)"
+                              if [ -f "$S/sametask" ] && [ -n "${FAKE_OPENING_ON_RESUME-}" ]; then echo "I openRS_Startup: +90211 ms  opening: visible (hold starts)"; fi
+                              if [ -f "$S/newtask" ] && [ -z "${FAKE_NO_NEW_TASK_OPENING-}" ]; then echo "I openRS_Startup: +95400 ms  opening: visible (hold starts)"; fi ;;
   "logcat -d -b main,system,crash")
                               echo "I ActivityManager: Start proc 4242:com.openrs.dash.debug/u0a190 for top-activity"
                               echo "E AndroidRuntime: FATAL EXCEPTION: main"
@@ -110,11 +120,18 @@ case "$*" in
   "shell am start -S -W "*)   hang start; [ -f "$S/cleared" ] || : > "$S/started-before-clear"
                               [ -z "${FAKE_WHATSNEW-}" ] || : > "$S/whatsnew"
                               printf 'Status: ok\r\nActivity: com.openrs.dash.debug/com.openrs.dash.ui.MainActivity\r\nComplete\r\n' ;;
+  "shell am start -W -n com.openrs.dash.debug/com.openrs.dash.ui.MainActivity")
+                              : > "$S/sametask"
+                              printf 'Warning: Activity not started, its current task has been brought to the front\r\nStatus: ok\r\nComplete\r\n' ;;
+  "shell am start -W -f 0x18000000 -n com.openrs.dash.debug/com.openrs.dash.ui.MainActivity --es demo driving")
+                              : > "$S/newtask"
+                              printf 'Status: ok\r\nActivity: com.openrs.dash.debug/com.openrs.dash.ui.MainActivity\r\nComplete\r\n' ;;
   "shell am start --activity-single-top "*) echo "${@: -1}" >> "$S/extras"
                               echo "Warning: Activity not started, intent has been delivered to currently running top-most instance." ;;
   "shell pidof com.openrs.dash.debug || true")
                               n=$(count pidof)
                               if [ -n "${FAKE_GONE_AT-}" ] && [ "$n" -ge "$FAKE_GONE_AT" ]; then :
+                              elif [ -n "${FAKE_NEW_TASK_RESTARTS-}" ] && [ -f "$S/newtask" ]; then printf '5151\r\n'
                               elif [ -n "${FAKE_RESTART_AT-}" ] && [ "$n" -ge "$FAKE_RESTART_AT" ]; then printf '5151\r\n'
                               else printf '4242\r\n'; fi ;;
   "shell dumpsys activity activities | grep -E 'ResumedActivity' || true")
@@ -214,8 +231,28 @@ if run_case "a clean run passes: every tab, scenario and trip preview, one proce
   [ ! -f "$WORK/state/shot" ] || why+="screenshots taken without SMOKE_SHOTS_DIR; "
   ! has "Screenshots:" || why+="a screenshot line without SMOKE_SHOTS_DIR; "
   ! has "<node" || why+="the output carries dump text; "
+  # the opening per app task (#213): after the end's UI read; Home, the same task again, then a new task
+  has "Opening: none on a resume from Home (process 4242)" || why+="no resume line; "
+  has "Opening: shown once for a new app task in the same process (process 4242)" || why+="no new-task line; "
+  grep -q -F "Opening per app task (#213): none on a resume from Home, one for a new task in the same process" "$WORK/summary" || why+="no opening summary line; "
+  d=$(grep -n -F "uiautomator dump" "$WORK/calls" | tail -n 1 | cut -d: -f1); h=$(line_of "shell input keyevent KEYCODE_HOME")
+  r=$(line_of "shell am start -W -n com.openrs.dash.debug/com.openrs.dash.ui.MainActivity"); t=$(first_of "shell am start -W -f 0x18000000")
+  [ -n "$h" ] && [ -n "$r" ] && [ -n "$t" ] && [ "$d" -lt "$h" ] && [ "$h" -lt "$r" ] && [ "$r" -lt "$t" ] \
+    || why+="last UI read ($d), Home ($h), the same task ($r), a new task ($t) out of order; "
+  [ "$(grep -c -F -x "logcat -d -s openRS_Startup:I" "$WORK/calls")" = 3 ] || why+="the startup trace is not read three times; "
+  ! has "opening: visible" || why+="the output carries the trace's lines; "
   [ -z "$why" ] && pass || bad "$why"
 fi
+
+# ── The opening per app task (#213) ──
+run_case "an opening replayed on a resume from Home fails" 1 "$APK" FAKE_OPENING_ON_RESUME=1 \
+  && expect "::error::the opening screen replayed on a resume from Home: 1 in the startup trace before, 2 after (#213)"
+run_case "a new task in the same process with no opening fails (the per-process gate)" 1 "$APK" FAKE_NO_NEW_TASK_OPENING=1 \
+  && expect "::error::a new app task in the same process showed 0 opening screens, expected 1 (#213"
+run_case "a new task that restarted the process fails: the check is of one process" 1 "$APK" FAKE_NEW_TASK_RESTARTS=1 \
+  && expect "restarted after the launch into a new task: process 4242 at the start, 5151 now"
+run_case "a startup trace with no cold-start opening (a rolled log) warns and still counts the steps" 0 "$APK" FAKE_TRACE_EMPTY=1 \
+  && expect "::warning::the startup trace holds no opening from the cold start" "Opening: shown once for a new app task in the same process"
 
 # ── Screenshots (owner decision 2026-11-30: demo only, a 7-day run artifact) ──
 mkdir -p "$WORK/shots"

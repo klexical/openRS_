@@ -104,3 +104,13 @@ class RecorderHarness {
     /** The recorder settles: nothing more happens on its own within a short time. */
     fun settle() = Thread.sleep(150)
 }
+
+/**
+ * This state with every car value a drive point stores received at [at] (#722): the receipt tags CanDecoder stamps for
+ * RPM, throttle and pedal, the two G frames, wheel speeds, brake, steering and speed. A recorder test whose points should
+ * hold these values as readings builds its state through this; without it they are held values and the point stores none.
+ */
+fun VehicleState.carValuesCurrent(at: Long = System.currentTimeMillis()): VehicleState = with(com.openrs.dash.can.CanDecoder) {
+    copy(fieldLastUpdateMs = fieldLastUpdateMs + listOf(RPM_TAG, THROTTLE_TAG, PEDAL_TAG, LAT_G_TAG, LONG_G_TAG, WHEELS_TAG,
+        BRAKE_TAG, STEERING_TAG, SPEED_TAG).associateWith { at })
+}

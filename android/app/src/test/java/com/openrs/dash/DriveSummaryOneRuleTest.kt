@@ -83,17 +83,17 @@ class DriveSummaryOneRuleTest {
 
     /** Full throttle, 1 g lateral, 6,800 rpm (each term of the score at its full scale); no boost reading. */
     private fun aggressive() = VehicleState(isConnected = true, speedKph = 50.0, rpm = 6_800.0, throttlePct = 100.0,
-        throttleHasSource = true, lateralG = 1.0)
+        throttleHasSource = true, lateralG = 1.0).carValuesCurrent()
     /** Every term of the score at 0. */
     private fun calm() = VehicleState(isConnected = true, speedKph = 50.0, rpm = 0.0, throttlePct = 0.0,
-        throttleHasSource = true, lateralG = 0.0)
+        throttleHasSource = true, lateralG = 0.0).carValuesCurrent()
     /** Warm engine readings with fresh stamps, so the thermal record and the start / peak temperatures are filled. */
     private fun warm(oil: Double): VehicleState {
         val now = System.currentTimeMillis()
         return VehicleState(isConnected = true, speedKph = 60.0, rpm = 3_000.0, throttlePct = 40.0, throttleHasSource = true,
             lateralG = 0.3, oilTempC = oil, coolantTempC = 88.0,
             driveMode = com.openrs.dash.data.DriveMode.NORMAL,    // the car reports Normal (a new state's mode is unknown, #516)
-            fieldLastUpdateMs = mapOf("oilTempC" to now, "coolantTempC" to now))
+            fieldLastUpdateMs = mapOf("oilTempC" to now, "coolantTempC" to now)).carValuesCurrent(now)
     }
 
     private fun start(rec: DriveRecorder): Long {

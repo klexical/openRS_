@@ -81,6 +81,9 @@ const val EXPORT_LOGS_FOOT = "One file. You choose where it goes."
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             UIText(EXPORT_LOGS_TITLE, 17.sp, Frost, FontWeight.SemiBold, modifier = Modifier.weight(1f).semantics { heading() })
+            // The title's box takes the row's spare width, so without this it touches the count's box: a screen reader's
+            // tree (and the emulator's large-font check) reads the two as run together
+            Spacer(Modifier.width(8.dp))
             MonoLabel(contents.headline, 10.sp, if (contents.ready == contents.wanted) Ok else Warn, FontWeight.Bold, 0.6.sp)
         }
         Spacer(Modifier.height(6.dp))

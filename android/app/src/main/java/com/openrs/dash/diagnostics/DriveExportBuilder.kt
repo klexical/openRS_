@@ -5,6 +5,14 @@ import com.openrs.dash.data.DriveBookmarkEntity
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.speedReadingKph
+import com.openrs.dash.data.rpmReading
+import com.openrs.dash.data.gearReading
+import com.openrs.dash.data.throttleReading
+import com.openrs.dash.data.lateralGReading
+import com.openrs.dash.data.longitudinalGReading
+import com.openrs.dash.data.brakeReading
+import com.openrs.dash.data.steeringReading
+import com.openrs.dash.data.hasWheelSpeeds
 import com.openrs.dash.data.DriveThermalReview
 import com.openrs.dash.data.DriveThermalSensor
 import com.openrs.dash.data.THERMAL_FLAG_FRACTION
@@ -34,6 +42,9 @@ internal object DriveExportBuilder {
     /** The export's value for a drive's oil / PTU mapping (#229): as saved, or `not_recorded` — never inferred. */
     private fun oilPtuMappingValue(mapping: String?): String = mapping ?: "not_recorded"
     private fun oilPtuMappingValue(drive: DriveEntity): String = oilPtuMappingValue(drive.oilPtuMapping)
+
+    /** The unit of the profile's `avgFuelMpg`: imperial gallons, as the figure has always been computed. */
+    const val AVG_FUEL_MPG_UNIT = "mpg (UK)"
 
     /**
      * The namespace of the GPX's `openrs:` extension elements: this repository's URL (#390; builds before it declared a URL
@@ -104,8 +115,9 @@ internal object DriveExportBuilder {
                 appendLine("        <time>${isoFmt.format(Date(pt.timestamp))}</time>")
                 appendLine("        <extensions>")
                 gpxReading("speed", pt.speedReadingKph())          // none when no current speed (#515)
-                appendLine("          <openrs:rpm>${pt.rpm}</openrs:rpm>")
-                appendLine("          <openrs:gear>${pt.gear}</openrs:gear>")
+                // A car value with no current reading at the point has no element (#722); the gear element stays, empty
+                pt.rpmReading()?.let { appendLine("          <openrs:rpm>$it</openrs:rpm>") }
+                appendLine("          <openrs:gear>${pt.gearReading() ?: ""}</openrs:gear>")
                 pt.boostReadingPsi()?.let { appendLine("          <openrs:boostPsi>${"%.2f".format(Locale.ROOT, it)}</openrs:boostPsi>") }
                 pt.boostSource?.takeIf { it != "NONE" }?.let { appendLine("          <openrs:boostSource>$it</openrs:boostSource>") }
                 // A reading not yet received has no element (#523)
@@ -115,10 +127,10 @@ internal object DriveExportBuilder {
                 gpxReading("rduC", receivedTempC(pt.rduTempC))
                 gpxReading("ptuC", receivedTempC(pt.ptuTempC))
                 gpxReading("fuelPct", receivedFuelPct(pt.fuelLevelPct))
-                appendLine("          <openrs:lateralG>${"%.3f".format(Locale.ROOT, pt.lateralG)}</openrs:lateralG>")
-                appendLine("          <openrs:longitudinalG>${"%.3f".format(Locale.ROOT, pt.longitudinalG)}</openrs:longitudinalG>")
-                appendLine("          <openrs:brakePressure>${"%.1f".format(Locale.ROOT, pt.brakePressure)}</openrs:brakePressure>")
-                appendLine("          <openrs:steeringAngle>${"%.1f".format(Locale.ROOT, pt.steeringAngle)}</openrs:steeringAngle>")
+                pt.lateralGReading()?.let { appendLine("          <openrs:lateralG>${"%.3f".format(Locale.ROOT, it)}</openrs:lateralG>") }
+                pt.longitudinalGReading()?.let { appendLine("          <openrs:longitudinalG>${"%.3f".format(Locale.ROOT, it)}</openrs:longitudinalG>") }
+                gpxReading("brakePressure", pt.brakeReading())
+                gpxReading("steeringAngle", pt.steeringReading())
                 appendLine("          <openrs:driveMode>${pt.driveMode}</openrs:driveMode>")
                 appendLine("        </extensions>")
                 appendLine("      </trkpt>")
@@ -182,8 +194,8 @@ internal object DriveExportBuilder {
                 "${pt.timestamp}," +
                 (if (hasGps) "${"%.6f".format(Locale.ROOT, pt.lat)},${"%.6f".format(Locale.ROOT, pt.lng)}," else ",,") +
                 "${field(pt.speedReadingKph(), "%.2f")}," +    // empty when no current speed (#515)
-                "${pt.rpm}," +
-                "${csvEscape(pt.gear)}," +
+                "${pt.rpmReading() ?: ""}," +                  // empty when no current reading (#722), like every car value below
+                "${csvEscape(pt.gearReading() ?: "")}," +
                 "${pt.boostReadingPsi()?.let { "%.3f".format(Locale.ROOT, it) } ?: ""}," +
                 "${field(receivedTempC(pt.coolantTempC), "%.1f")}," +
                 "${field(receivedTempC(pt.oilTempC), "%.1f")}," +
@@ -199,15 +211,15 @@ internal object DriveExportBuilder {
                 "${field(receivedTempC(pt.tireTempRF), "%.1f")}," +
                 "${field(receivedTempC(pt.tireTempLR), "%.1f")}," +
                 "${field(receivedTempC(pt.tireTempRR), "%.1f")}," +
-                "${"%.2f".format(Locale.ROOT, pt.wheelSpeedFL)}," +
-                "${"%.2f".format(Locale.ROOT, pt.wheelSpeedFR)}," +
-                "${"%.2f".format(Locale.ROOT, pt.wheelSpeedRL)}," +
-                "${"%.2f".format(Locale.ROOT, pt.wheelSpeedRR)}," +
-                "${"%.4f".format(Locale.ROOT, pt.lateralG)}," +
-                "${"%.4f".format(Locale.ROOT, pt.longitudinalG)}," +
-                "${"%.1f".format(Locale.ROOT, pt.brakePressure)}," +
-                "${"%.1f".format(Locale.ROOT, pt.steeringAngle)}," +
-                "${"%.1f".format(Locale.ROOT, pt.throttlePct)}," +
+                "${field(pt.wheelSpeedFL.takeIf { pt.hasWheelSpeeds() }, "%.2f")}," +
+                "${field(pt.wheelSpeedFR.takeIf { pt.hasWheelSpeeds() }, "%.2f")}," +
+                "${field(pt.wheelSpeedRL.takeIf { pt.hasWheelSpeeds() }, "%.2f")}," +
+                "${field(pt.wheelSpeedRR.takeIf { pt.hasWheelSpeeds() }, "%.2f")}," +
+                "${field(pt.lateralGReading(), "%.4f")}," +
+                "${field(pt.longitudinalGReading(), "%.4f")}," +
+                "${field(pt.brakeReading(), "%.1f")}," +
+                "${field(pt.steeringReading(), "%.1f")}," +
+                "${field(pt.throttleReading(), "%.1f")}," +
                 "${csvEscape(pt.driveMode)}," +
                 "${pt.isRaceReady}," +
                 "${field(receivedAbsKpa(pt.tipActualKpa), "%.2f")}," +
@@ -259,20 +271,20 @@ internal object DriveExportBuilder {
         if (inProgress) appendLine("  Status      : IN PROGRESS — end time, name and laps are written at drive end")
         appendLine("═══════════════════════════════════════════════════════════")
         appendLine()
-        appendLine("  Distance    : ${"%.2f".format(drive.distanceKm)} km  (${"%.2f".format(drive.distanceKm * 0.621371)} mi)")
+        appendLine("  Distance    : ${"%.2f".format(java.util.Locale.ROOT, drive.distanceKm)} km  (${"%.2f".format(java.util.Locale.ROOT, drive.distanceKm * 0.621371)} mi)")
         appendLine("  Duration    : ${elapsedSec / 3600}h ${(elapsedSec % 3600) / 60}m ${elapsedSec % 60}s")
-        appendLine("  Avg Speed   : ${"%.1f".format(drive.avgSpeedKph)} km/h")
-        appendLine("  Max Speed   : ${"%.1f".format(drive.maxSpeedKph)} km/h")
+        appendLine("  Avg Speed   : ${"%.1f".format(java.util.Locale.ROOT, drive.avgSpeedKph)} km/h")
+        appendLine("  Max Speed   : ${"%.1f".format(java.util.Locale.ROOT, drive.maxSpeedKph)} km/h")
         appendLine()
         // #336: 0.0 stored = no figure (the level never dropped by enough gauge steps to be fuel), never "0.00 L"
-        appendLine("  Fuel Used   : " + if (drive.fuelUsedL > 0) "${"%.2f".format(drive.fuelUsedL)} L" else "—")
+        appendLine("  Fuel Used   : " + if (drive.fuelUsedL > 0) "${"%.2f".format(java.util.Locale.ROOT, drive.fuelUsedL)} L" else "—")
         appendLine("  Peak RPM    : ${drive.peakRpm}")
         // #207: only a drive recorded under a rule says which source — an older drive's peak is as recorded, source
         // unknown; a drive with no reading says so (never "0.0")
         appendLine("  Peak Boost  : " + when (val peak = com.openrs.dash.data.StoredBoost.drivePeak(drive)) {
-            is com.openrs.dash.data.StoredBoost.Reading -> "${"%.1f".format(peak.psi)} PSI (" +
+            is com.openrs.dash.data.StoredBoost.Reading -> "${"%.1f".format(java.util.Locale.ROOT, peak.psi)} PSI (" +
                 (if (peak.source == com.openrs.dash.data.BoostSource.TIP_033E) "TIP 0x033E − baro" else "CAN 0x0F8") + ")"
-            else -> if (drive.boostPolicy == null) "${"%.1f".format(drive.peakBoostPsi)} PSI (source not recorded)"
+            else -> if (drive.boostPolicy == null) "${"%.1f".format(java.util.Locale.ROOT, drive.peakBoostPsi)} PSI (source not recorded)"
                     else "— (no boost reading recorded)"
         })
         appendLine("  Track files : RaceChrono / TrackAddict CSVs carry no pressure column — their only one is named \"Boost\", " +
@@ -285,22 +297,22 @@ internal object DriveExportBuilder {
                 "fresh; none → no reading"
         })
         appendLine("  Oil / PTU   : " + com.openrs.dash.data.OilPtuMapping.describe(drive.oilPtuMapping))
-        appendLine("  Peak Lat G  : ${"%.2f".format(drive.peakLateralG)} g")
+        appendLine("  Peak Lat G  : ${"%.2f".format(java.util.Locale.ROOT, drive.peakLateralG)} g")
         if (drive.avgStftPct != null || drive.avgLtftPct != null) {
-            fun pct(v: Double?) = v?.let { "%+.1f%%".format(it) } ?: "—"
+            fun pct(v: Double?) = v?.let { "%+.1f%%".format(java.util.Locale.ROOT, it) } ?: "—"
             appendLine("  Fuel Trims  : STFT ${pct(drive.avgStftPct)}  LTFT ${pct(drive.avgLtftPct)}  (${drive.trimSamples} warm samples)")
         }
         drive.pullCount?.let { total ->
             val knocked = drive.knockPullCount ?: 0
-            val pct = if (total > 0) " (${"%.0f".format(knocked * 100.0 / total)}%)" else ""
+            val pct = if (total > 0) " (${"%.0f".format(java.util.Locale.ROOT, knocked * 100.0 / total)}%)" else ""
             appendLine("  Knock Pulls : $knocked of $total WOT pulls with KR > 0$pct")
         }
         com.openrs.dash.data.BoostSweepStats.from(points)?.let { bs ->
-            appendLine("  Boost Sweep : avg Δ ${"%+.1f".format(bs.avgDeltaPsi)} PSI, worst ${"%.1f".format(bs.worstDeltaPsi)} PSI @ ${bs.worstRpm} rpm, " +
-                "WGDC max ${"%.0f".format(bs.maxWgdc)}%" +
-                (bs.avgWgdcAtPeak?.let { ", ${"%.0f".format(it)}% at peak" } ?: ""))
+            appendLine("  Boost Sweep : avg Δ ${"%+.1f".format(java.util.Locale.ROOT, bs.avgDeltaPsi)} PSI, worst ${"%.1f".format(java.util.Locale.ROOT, bs.worstDeltaPsi)} PSI${bs.worstRpm?.let { " @ $it rpm" } ?: ""}, " +
+                "WGDC max ${"%.0f".format(java.util.Locale.ROOT, bs.maxWgdc)}%" +
+                (bs.avgWgdcAtPeak?.let { ", ${"%.0f".format(java.util.Locale.ROOT, it)}% at peak" } ?: ""))
             for (g in bs.byGear) {
-                appendLine("    Gear ${g.gear}    : peak TIP ≈${"%.1f".format(g.peakBoostPsi)} PSI ${if (g.baroMeasured) "vs measured baro" else "vs std atmosphere"}, avg Δ ${"%+.1f".format(g.avgDeltaPsi)} PSI (${g.samples} samples)")
+                appendLine("    Gear ${g.gear}    : peak TIP ≈${"%.1f".format(java.util.Locale.ROOT, g.peakBoostPsi)} PSI ${if (g.baroMeasured) "vs measured baro" else "vs std atmosphere"}, avg Δ ${"%+.1f".format(java.util.Locale.ROOT, g.avgDeltaPsi)} PSI (${g.samples} samples)")
             }
         }
         appendLine()
@@ -310,7 +322,7 @@ internal object DriveExportBuilder {
                 val json = org.json.JSONObject(drive.driveModeBreakdown)
                 json.keys().forEach { key ->
                     val pct = json.getDouble(key) * 100
-                    appendLine("    ${key.padEnd(10)} : ${"%.0f".format(pct)}%")
+                    appendLine("    ${key.padEnd(10)} : ${"%.0f".format(java.util.Locale.ROOT, pct)}%")
                 }
             } catch (_: Exception) {}
         }
@@ -429,7 +441,9 @@ internal object DriveExportBuilder {
             put("tags", drive.tags)
             // T5A: fuel economy averages
             if (drive.avgFuelL100km > 0) put("avgFuelL100km", drive.avgFuelL100km)
-            if (drive.avgFuelMpg > 0) put("avgFuelMpg", drive.avgFuelMpg)
+            // The stored figure is imperial mpg (282.48 / L/100 km) and its name says no unit: the unit goes beside it.
+            // Additive: a reader that ignores it reads what it read before
+            if (drive.avgFuelMpg > 0) { put("avgFuelMpg", drive.avgFuelMpg); put("avgFuelMpgUnit", AVG_FUEL_MPG_UNIT) }
         }
         root.put("drive", driveObj)
 
@@ -450,9 +464,9 @@ internal object DriveExportBuilder {
 
         for (pt in points) {
             val candidates = listOfNotNull(
-                PeakCandidate(PeakType.RPM, pt.rpm.toDouble(), pt.lat, pt.lng, pt.timestamp),
-                PeakCandidate(PeakType.LATERAL_G, Math.abs(pt.lateralG), pt.lat, pt.lng, pt.timestamp),
-                // A point with no current speed is no candidate (#515)
+                // A point with no current reading of a value is no candidate for its peak (#515, #722)
+                pt.rpmReading()?.let { PeakCandidate(PeakType.RPM, it.toDouble(), pt.lat, pt.lng, pt.timestamp) },
+                pt.lateralGReading()?.let { PeakCandidate(PeakType.LATERAL_G, Math.abs(it), pt.lat, pt.lng, pt.timestamp) },
                 pt.speedReadingKph()?.let { PeakCandidate(PeakType.SPEED, it, pt.lat, pt.lng, pt.timestamp) }
             )
             for (c in candidates) {
@@ -501,7 +515,7 @@ internal object DriveExportBuilder {
             root.put("boostSweep", JSONObject().apply {
                 put("avgDeltaPsi", bs.avgDeltaPsi)
                 put("worstDeltaPsi", bs.worstDeltaPsi)
-                put("worstRpm", bs.worstRpm)
+                bs.worstRpm?.let { put("worstRpm", it) }   // left out when that point had no current RPM (#722)
                 put("maxWgdcPct", bs.maxWgdc)
                 put("wgdcSaturated", bs.wgdcSaturated)
                 put("loadedSamples", bs.sampleCount)
@@ -732,14 +746,14 @@ internal object DriveExportBuilder {
                 "${"%.6f".format(Locale.ROOT, pt.lng)}," +
                 "${field(speedKph?.let { it / 3.6 }, "%.2f")}," +
                 "${field(speedKph, "%.2f")}," +
-                "${"%.4f".format(Locale.ROOT, pt.lateralG)}," +
-                "${"%.4f".format(Locale.ROOT, pt.longitudinalG)}," +
-                "${pt.rpm}," +
-                "${"%.1f".format(Locale.ROOT, pt.throttlePct)}," +
-                "${csvEscape(pt.gear)}," +
+                "${field(pt.lateralGReading(), "%.4f")}," +      // empty when no current reading (#722)
+                "${field(pt.longitudinalGReading(), "%.4f")}," +
+                "${pt.rpmReading() ?: ""}," +
+                "${field(pt.throttleReading(), "%.1f")}," +
+                "${csvEscape(pt.gearReading() ?: "")}," +
                 "${field(receivedTempC(pt.coolantTempC), "%.1f")}," +    // empty until received (#523)
                 "${field(receivedTempC(pt.oilTempC), "%.1f")}," +
-                "${"%.1f".format(Locale.ROOT, pt.brakePressure)}"
+                "${field(pt.brakeReading(), "%.1f")}"
             )
         }
     }
@@ -769,14 +783,14 @@ internal object DriveExportBuilder {
                 "${"%.6f".format(Locale.ROOT, pt.lat)}," +
                 "${"%.6f".format(Locale.ROOT, pt.lng)}," +
                 "${field(speedMph, "%.1f")}," +
-                "${"%.4f".format(Locale.ROOT, pt.lateralG)}," +
-                "${"%.4f".format(Locale.ROOT, pt.longitudinalG)}," +
-                "${pt.rpm}," +
-                "${"%.1f".format(Locale.ROOT, pt.throttlePct)}," +
-                "${csvEscape(pt.gear)}," +
+                "${field(pt.lateralGReading(), "%.4f")}," +      // empty when no current reading (#722)
+                "${field(pt.longitudinalGReading(), "%.4f")}," +
+                "${pt.rpmReading() ?: ""}," +
+                "${field(pt.throttleReading(), "%.1f")}," +
+                "${csvEscape(pt.gearReading() ?: "")}," +
                 "${field(coolantF, "%.1f")}," +
                 "${field(oilF, "%.1f")}," +
-                "${"%.1f".format(Locale.ROOT, pt.brakePressure)}"
+                "${field(pt.brakeReading(), "%.1f")}"
             )
         }
     }

@@ -24,6 +24,11 @@ import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.PeakEvent
 import com.openrs.dash.data.PeakType
 import com.openrs.dash.data.speedReadingKph
+import com.openrs.dash.data.throttleReading
+import com.openrs.dash.data.lateralGReading
+import com.openrs.dash.data.longitudinalGReading
+import com.openrs.dash.data.brakeReading
+import com.openrs.dash.data.hasWheelSpeeds
 import com.openrs.dash.ui.Accent
 import com.openrs.dash.ui.Frost
 import com.openrs.dash.ui.Ok
@@ -386,13 +391,16 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
         is com.openrs.dash.data.StoredBoost.Reading -> if (b.source != boostSource) c.dim else boostBand(b.psi, c)
         is com.openrs.dash.data.StoredBoost.Legacy -> boostBand(b.psi, c)
     }
+    // #722: a point with no current reading of the coloured value is Dim, as for speed and boost
     ColorMode.THROTTLE -> when {
+        point.throttleReading() == null -> c.dim
         point.throttlePct < 25  -> c.accent   // cyan — coasting
         point.throttlePct < 50  -> c.ok       // green — light
         point.throttlePct < 75  -> c.warn     // yellow — moderate
         else                    -> c.orange   // orange — full send
     }
     ColorMode.LATERAL_G -> when {
+        point.lateralGReading() == null -> c.dim
         kotlin.math.abs(point.lateralG) < 0.3 -> c.accent  // cyan — straight
         kotlin.math.abs(point.lateralG) < 0.6 -> c.ok      // green — gentle
         kotlin.math.abs(point.lateralG) < 0.9 -> c.warn    // yellow — spirited
@@ -404,7 +412,7 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
         point.oilTempC < 110 -> c.warn     // yellow — operating
         else                 -> c.orange   // orange — hot
     }
-    ColorMode.AWD -> {
+    ColorMode.AWD -> if (!point.hasWheelSpeeds()) c.dim else {
         // Rear-vs-front wheel speed delta: proxy for GKN Twinster engagement
         val frontAvg = (point.wheelSpeedFL + point.wheelSpeedFR) / 2.0
         val rearAvg = (point.wheelSpeedRL + point.wheelSpeedRR) / 2.0
@@ -416,9 +424,9 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
             else        -> c.orange   // orange — heavy torque transfer
         }
     }
-    ColorMode.DYNAMICS -> {
+    ColorMode.DYNAMICS -> if (point.lateralGReading() == null || (point.brakeReading() == null && point.longitudinalGReading() == null)) c.dim else {
         // Composite: brake zones (red/orange) vs cornering (yellow) vs cruise (green)
-        val braking = point.brakePressure > 50 || point.longitudinalG < -0.2
+        val braking = (point.brakeReading() ?: 0.0) > 50 || (point.longitudinalGReading() ?: 0.0) < -0.2
         val cornering = kotlin.math.abs(point.lateralG) > 0.3
         when {
             braking && cornering -> c.orange   // trail braking

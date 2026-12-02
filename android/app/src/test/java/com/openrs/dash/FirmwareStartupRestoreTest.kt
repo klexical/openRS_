@@ -28,6 +28,14 @@ class FirmwareStartupRestoreTest {
         assertFalse(may("openRS_ USB v2.0.0"))
     }
 
+    @Test fun `a build stamp does not change the verdict`() {
+        // firmware/patches/fw_version.py appends +<commits>.g<commit>[.dirty] to the release name
+        assertFalse(may("openRS_ USB v1.63-rc.1+42.g1a2b3c4"))
+        assertFalse(may("openRS_ PRO v1.4-rc.1+0.g1a2b3c4.dirty"))
+        assertTrue(may("openRS_ USB v1.61+42.g1a2b3c4"))
+        assertTrue(may("openRS_ PRO v1.2-rc.1+7.g1a2b3c4"))
+    }
+
     @Test fun `a version that cannot be read is never treated as fixed`() {
         assertTrue(may("openRS_ "))
         assertTrue(may("openRS_ v1.62"))

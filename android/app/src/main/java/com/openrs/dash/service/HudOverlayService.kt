@@ -21,6 +21,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.openrs.dash.OpenRSDashApp
 import com.openrs.dash.R
 import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.tempAvail
 import com.openrs.dash.ui.UserPrefsStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
@@ -47,6 +48,25 @@ class HudOverlayService : Service() {
 
     companion object {
         /**
+         * True when the overlay window was added. False with no permission ([addWindow] is not called then) or when
+         * the window manager refuses the window (permission revoked between the check and the call).
+         */
+        internal fun mayStart(permitted: Boolean, addWindow: () -> Unit): Boolean {
+            if (!permitted) return false
+            return try { addWindow(); true }
+            catch (_: WindowManager.BadTokenException) { false }
+            catch (_: SecurityException) { false }
+        }
+
+        /**
+         * The oil temperature text: the reading only while it is current by the app's one rule for a temperature
+         * (`tempAvail`: received, at most 60 s old, link up), else "---" (#723).
+         */
+        internal fun oilText(vs: com.openrs.dash.data.VehicleState, p: UserPrefs, nowMs: Long): String =
+            if (vs.tempAvail(vs.oilTempC, "oilTempC", nowMs) == com.openrs.dash.ui.TempAvail.AVAILABLE) p.displayTemp(vs.oilTempC)
+            else "---"
+
+        /**
          * The HUD's first frame (boost, RPM, oil), before any state arrives: placeholders with the chosen boost and
          * temperature units (#464 row 13), never a bare "°".
          */
@@ -60,7 +80,9 @@ class HudOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        createOverlay()
+        // The system restarts this service after it killed the process; the permission may have been taken away since
+        // (#723). Without it, or when the window is refused, there is no HUD: stop, never crash the process at start.
+        if (!mayStart(android.provider.Settings.canDrawOverlays(this)) { createOverlay() }) { stopSelf(); return }
         startUpdating()
     }
 
@@ -211,9 +233,7 @@ class HudOverlayService : Service() {
                                  else getString(R.string.hud_rpm_none)
 
                     // Oil temp — respect user's preferred unit
-                    val oilText = if (vs.oilTempC <= -99.0 || !vs.isConnected) "---"
-                                  else prefs.displayTemp(vs.oilTempC)
-                    oilTv.text = getString(R.string.hud_oil, oilText, prefs.tempLabel)
+                    oilTv.text = getString(R.string.hud_oil, oilText(vs, prefs, System.currentTimeMillis()), prefs.tempLabel)
 
                     delay(250) // throttle to ~4 Hz
                 }

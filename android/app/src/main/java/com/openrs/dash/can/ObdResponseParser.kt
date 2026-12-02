@@ -50,6 +50,12 @@ object ObdResponseParser {
         return n - 3
     }
 
+    /** The stoichiometric ratio both AFR readings are scaled on (0xF434 measured, 0xF444 commanded). */
+    const val STOICH_AFR = 14.7
+
+    /** A tyre pressure the app takes as a reading, on every TPMS reply path: 5 to 70 psi. */
+    internal fun plausibleTyrePsi(psi: Double): Boolean = psi in 5.0..70.0
+
     /** A decoder read a data byte its reply doesn't carry — nothing is updated (no value, no freshness stamp). */
     private class ShortReply : RuntimeException("reply shorter than its value", null, false, false)
 
@@ -88,7 +94,7 @@ object ObdResponseParser {
                 if (avail < 2) return
                 val b5 = data[5].toInt() and 0xFF
                 val psi = ((b4 * 256.0 + b5) / 3.0 + 22.0 / 3.0) * 0.145
-                if (psi < 5.0 || psi > 70.0) return
+                if (!plausibleTyrePsi(psi)) return
                 val now = System.currentTimeMillis()
                 onObdUpdate(when (did) {
                     0x2813 -> currentState.copy(tirePressLF = psi, tpmsLastUpdate = now).markFresh("tirePressLF")
@@ -154,6 +160,7 @@ object ObdResponseParser {
                 val pressA = payload[7].toInt() and 0xFF
                 val pressB = payload[8].toInt() and 0xFF
                 val psi = (pressA * 256 + pressB) / 20.0
+                if (!plausibleTyrePsi(psi)) return        // the single-frame pressures' bounds (#721)
                 val tempRaw = payload[9].toInt() and 0xFF
                 if (tempRaw == 0) return   // sensor initializing — no valid temp yet (#130)
                 val tempC = (tempRaw - 40).toDouble()
@@ -290,15 +297,17 @@ object ObdResponseParser {
                     catalyticTempC = ((b4 shl 8) or b5) / 10.0 - 40.0
                 ).markFresh("catalyticTempC"))
                 0xF434 -> {
-                    val afr = ((b4 shl 8) or b5) * 0.0004486
-                    onObdUpdate(currentState.copy(afrActual = afr, lambdaActual = afr / 14.7, afrSensor1 = afr)
+                    val afr = ((b4 shl 8) or b5) * 0.0004486      // λ = raw / 32768, × STOICH_AFR
+                    onObdUpdate(currentState.copy(afrActual = afr, lambdaActual = afr / STOICH_AFR, afrSensor1 = afr)
                         .markFresh("afrActual", "lambdaActual", "afrSensor1"))
                 }
                 // Commanded equivalence ratio (Mode 01 PID 0x44): 2 bytes, λ = raw / 32768
-                0xF444 -> onObdUpdate(currentState.copy(
-                    afrDesired   = b4 * 0.1144,
-                    commandedAfr = ((b4 shl 8) or b5) / 32768.0
-                ).markFresh("afrDesired", "commandedAfr"))
+                // The commanded AFR is that λ on the stoichiometric ratio the measured AFR (0xF434) uses, from both
+                // bytes (#721): the high byte alone moved in steps of 0.11 and read 14.64 at λ 1 beside a measured 14.70
+                0xF444 -> (((b4 shl 8) or b5) / 32768.0).let { lambda ->
+                    onObdUpdate(currentState.copy(afrDesired = lambda * STOICH_AFR, commandedAfr = lambda)
+                        .markFresh("afrDesired", "commandedAfr"))
+                }
                 // Calculated load (PID 0x04): A × 100/255 %
                 0xF404 -> onObdUpdate(currentState.copy(calcLoad = b4 * 100.0 / 255.0).markFresh("calcLoad"))
                 // Timing advance (PID 0x0E): A/2 − 64 °BTDC

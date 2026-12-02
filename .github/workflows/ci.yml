@@ -316,6 +316,10 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          # A pull request is built as GitHub's merge of it into its base, a commit that is never pushed. The build stamp
+          # names the pull request's head instead, .dirty when the merge brought firmware changes the head lacks
+          # (firmware/patches/fw_version.py). Empty on a push: the pushed commit.
+          OPENRS_FW_STAMP_REV: ${{ github.event.pull_request.head.sha }}
         run: |
           command -v shasum >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq --no-install-recommends perl; }
           bash firmware/build.sh --target "$TARGET"

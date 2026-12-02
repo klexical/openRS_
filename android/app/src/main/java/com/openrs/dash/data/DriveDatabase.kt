@@ -118,7 +118,10 @@ data class DrivePointEntity(
     val baroKpa: Double? = null,             // measured baro (0x090) at the sample, when available
     // ── MAP (v15, #271) — PCM 0xF40B, kPa absolute, only from a fresh decode; null = none at this point or recorded before v15
     //    (never backfilled). 255 is the byte's ceiling: a saturated value, not a measurement (MapF40b.isSaturated) ──
-    val mapKpa: Double? = null
+    val mapKpa: Double? = null,
+    // ── Car values with no current reading at this point (v16, #722): [PointGap] bits; null = recorded before v16, when a
+    //    held value was stored as if current (never backfilled). A value whose bit is set is not a reading ──
+    val noReading: Int? = null
 ) {
     companion object {
         /**
@@ -128,6 +131,71 @@ data class DrivePointEntity(
         const val NO_SPEED = -1.0
     }
 }
+
+/**
+ * Which of a drive point's car values had no current reading when it was recorded (#722, the owner's decision: a stored
+ * value is a current reading or empty). VehicleState holds each value's last decode for as long as no new frame
+ * arrives; a point records a value only while its frame's receipt stamp is at most [BoostRule.LINK_FRESH_MS] old, and
+ * otherwise sets the value's bit here and stores the column's neutral value. Tyre pressures and temperatures have their
+ * own "not received" values (−1, −99) and use those instead of a bit ([TYRE_FRESH_MS], the TYRES panel's limit).
+ * Every reader of these columns goes through the `…Reading()` functions below.
+ */
+object PointGap {
+    const val RPM = 1
+    const val THROTTLE = 1 shl 1
+    const val LAT_G = 1 shl 2
+    const val LONG_G = 1 shl 3
+    const val WHEELS = 1 shl 4
+    const val BRAKE = 1 shl 5
+    const val STEERING = 1 shl 6
+    const val GEAR = 1 shl 7
+
+    /** A polled tyre reading is current for this long (the rule of `tyreView`, TPMS poll about every 30 s). */
+    const val TYRE_FRESH_MS = 60_000L
+
+    private fun current(vs: VehicleState, tag: String, nowMs: Long): Boolean {
+        val at = vs.fieldLastUpdateMs[tag] ?: return false
+        return nowMs - at in 0L..BoostRule.LINK_FRESH_MS
+    }
+
+    /** The bits of the values [vs] holds no current reading of at [nowMs]. */
+    fun of(vs: VehicleState, nowMs: Long): Int {
+        var bits = 0
+        val rpm = current(vs, com.openrs.dash.can.CanDecoder.RPM_TAG, nowMs)
+        if (!rpm) bits = bits or RPM
+        // throttleOrPedalPct: 0x076 where the car sends it, else the pedal (0x080)
+        val throttleTag = if (vs.throttleHasSource) com.openrs.dash.can.CanDecoder.THROTTLE_TAG else com.openrs.dash.can.CanDecoder.PEDAL_TAG
+        if (!current(vs, throttleTag, nowMs)) bits = bits or THROTTLE
+        if (!current(vs, com.openrs.dash.can.CanDecoder.LAT_G_TAG, nowMs)) bits = bits or LAT_G
+        if (!current(vs, com.openrs.dash.can.CanDecoder.LONG_G_TAG, nowMs)) bits = bits or LONG_G
+        if (!current(vs, com.openrs.dash.can.CanDecoder.WHEELS_TAG, nowMs)) bits = bits or WHEELS
+        if (!current(vs, com.openrs.dash.can.CanDecoder.BRAKE_TAG, nowMs)) bits = bits or BRAKE
+        if (!current(vs, com.openrs.dash.can.CanDecoder.STEERING_TAG, nowMs)) bits = bits or STEERING
+        // The gear shown is worked out from RPM and speed (0x230 does not broadcast): no gear without both
+        if (!rpm || DriveState.freshSpeedKph(vs, nowMs) == null) bits = bits or GEAR
+        return bits
+    }
+
+    /** True when the tyre reading stamped [tag] is current at [nowMs]. */
+    fun tyreCurrent(vs: VehicleState, tag: String, nowMs: Long): Boolean {
+        val at = vs.fieldLastUpdateMs[tag] ?: return false
+        return nowMs - at in 0L..TYRE_FRESH_MS
+    }
+}
+
+private fun DrivePointEntity.has(bit: Int): Boolean = noReading?.let { it and bit == 0 } ?: true
+
+/** The point's car values as readings (#722): null when the point was recorded with no current reading of the value. */
+fun DrivePointEntity.rpmReading(): Int? = rpm.takeIf { has(PointGap.RPM) }
+fun DrivePointEntity.throttleReading(): Double? = throttlePct.takeIf { has(PointGap.THROTTLE) }
+fun DrivePointEntity.lateralGReading(): Double? = lateralG.takeIf { has(PointGap.LAT_G) }
+fun DrivePointEntity.longitudinalGReading(): Double? = longitudinalG.takeIf { has(PointGap.LONG_G) }
+fun DrivePointEntity.brakeReading(): Double? = brakePressure.takeIf { has(PointGap.BRAKE) }
+fun DrivePointEntity.steeringReading(): Double? = steeringAngle.takeIf { has(PointGap.STEERING) }
+/** The gear text; null when it was not known at the point (older points hold "" for that). */
+fun DrivePointEntity.gearReading(): String? = gear.takeIf { has(PointGap.GEAR) && it.isNotEmpty() }
+/** True when the point holds its four wheel speeds as readings. */
+fun DrivePointEntity.hasWheelSpeeds(): Boolean = has(PointGap.WHEELS)
 
 /** The point's speed as a reading (#515): null when it was recorded with no current 0x130 speed ([DrivePointEntity.NO_SPEED]). */
 fun DrivePointEntity.speedReadingKph(): Double? = speedKph.takeIf { it >= 0.0 }
@@ -529,7 +597,7 @@ interface DriveDao {
         DriveBookmarkEntity::class,
         KnockEventEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 abstract class DriveDatabase : RoomDatabase() {
@@ -826,6 +894,13 @@ abstract class DriveDatabase : RoomDatabase() {
             }
         }
 
+        /** v16 (#722): which car values had no current reading at a point, nullable — older rows read null (as recorded). */
+        internal val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE drive_points ADD COLUMN noReading INTEGER")
+            }
+        }
+
         /** Old TIP scale (raw / 903.81) → correct (raw / 128). */
         internal const val TIP_RESCALE = 903.81 / 128.0
 
@@ -836,7 +911,7 @@ abstract class DriveDatabase : RoomDatabase() {
                     DriveDatabase::class.java,
                     "openrs_sessions.db"      // same DB file — migration adds new tables
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
                     .build()
                     .also { INSTANCE = it }
             }

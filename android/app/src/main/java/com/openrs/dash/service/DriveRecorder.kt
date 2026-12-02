@@ -23,6 +23,10 @@ import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.DriveState
 import com.openrs.dash.data.speedReadingKph
+import com.openrs.dash.data.PointGap
+import com.openrs.dash.data.rpmReading
+import com.openrs.dash.data.throttleReading
+import com.openrs.dash.data.lateralGReading
 import com.openrs.dash.data.DriveThermalSensor
 import com.openrs.dash.data.DriveThermalTracker
 import com.openrs.dash.data.FreshnessGate
@@ -770,14 +774,23 @@ class DriveRecorder(
                 val raceReady = ThermalReadinessSession.verdict.value.isReady
                 // #515: the speed only while 0x130 is current; VehicleState holds the last decode when frames stop
                 val speed = DriveState.freshSpeedKph(vs, now)
+                // #722: every other car value the same way. [missing] names the values with no current reading; the point
+                // stores their column's neutral value and the bit, and the drive's own figures below leave them out
+                val missing = PointGap.of(vs, now)
+                fun has(bit: Int) = missing and bit == 0
+                val rpmNow = vs.rpm.takeIf { has(PointGap.RPM) }
+                val throttleNow = vs.throttleOrPedalPct.takeIf { has(PointGap.THROTTLE) }   // pedal when 0x076 is absent
+                val latGNow = vs.lateralG.takeIf { has(PointGap.LAT_G) }
+                val wheels = has(PointGap.WHEELS)
+                fun tyre(v: Double, tag: String, none: Double) = if (PointGap.tyreCurrent(vs, tag, now)) v else none
                 val point = DrivePointEntity(
                     driveId        = driveId,
                     timestamp      = now,
                     lat            = location.latitude,
                     lng            = location.longitude,
                     speedKph       = speed ?: DrivePointEntity.NO_SPEED,
-                    rpm            = vs.rpm.toInt(),
-                    gear           = vs.gearDisplay,
+                    rpm            = rpmNow?.toInt() ?: 0,
+                    gear           = if (has(PointGap.GEAR)) vs.gearDisplay else "",
                     boostPsi       = boost.psi ?: 0.0,
                     boostSource    = boost.source.name,
                     baroKpa        = com.openrs.dash.data.BoostRule.baroKpa(vs),
@@ -787,35 +800,36 @@ class DriveRecorder(
                     rduTempC       = vs.rduTempC,
                     ptuTempC       = vs.ptuTempC,
                     fuelLevelPct   = vs.fuelLevelPct,
-                    lateralG       = vs.lateralG,
-                    throttlePct    = vs.throttleOrPedalPct,   // pedal when 0x076 is absent
+                    lateralG       = latGNow ?: 0.0,
+                    throttlePct    = throttleNow ?: 0.0,
                     driveMode      = vs.driveMode.label,
-                    wheelSpeedFL   = vs.wheelSpeedFL,
-                    wheelSpeedFR   = vs.wheelSpeedFR,
-                    wheelSpeedRL   = vs.wheelSpeedRL,
-                    wheelSpeedRR   = vs.wheelSpeedRR,
-                    tirePressLF    = vs.tirePressLF,
-                    tirePressRF    = vs.tirePressRF,
-                    tirePressLR    = vs.tirePressLR,
-                    tirePressRR    = vs.tirePressRR,
-                    tireTempLF     = vs.tireTempLF,
-                    tireTempRF     = vs.tireTempRF,
-                    tireTempLR     = vs.tireTempLR,
-                    tireTempRR     = vs.tireTempRR,
-                    longitudinalG  = vs.longitudinalG,
-                    brakePressure  = vs.brakePressure,
-                    steeringAngle  = vs.steeringAngle,
+                    wheelSpeedFL   = if (wheels) vs.wheelSpeedFL else 0.0,
+                    wheelSpeedFR   = if (wheels) vs.wheelSpeedFR else 0.0,
+                    wheelSpeedRL   = if (wheels) vs.wheelSpeedRL else 0.0,
+                    wheelSpeedRR   = if (wheels) vs.wheelSpeedRR else 0.0,
+                    tirePressLF    = tyre(vs.tirePressLF, "tirePressLF", -1.0),
+                    tirePressRF    = tyre(vs.tirePressRF, "tirePressRF", -1.0),
+                    tirePressLR    = tyre(vs.tirePressLR, "tirePressLR", -1.0),
+                    tirePressRR    = tyre(vs.tirePressRR, "tirePressRR", -1.0),
+                    tireTempLF     = tyre(vs.tireTempLF, "tireTempLF", -99.0),
+                    tireTempRF     = tyre(vs.tireTempRF, "tireTempRF", -99.0),
+                    tireTempLR     = tyre(vs.tireTempLR, "tireTempLR", -99.0),
+                    tireTempRR     = tyre(vs.tireTempRR, "tireTempRR", -99.0),
+                    longitudinalG  = if (has(PointGap.LONG_G)) vs.longitudinalG else 0.0,
+                    brakePressure  = if (has(PointGap.BRAKE)) vs.brakePressure else 0.0,
+                    steeringAngle  = if (has(PointGap.STEERING)) vs.steeringAngle else 0.0,
                     tipActualKpa   = if (tipFresh) vs.tipActualKpa else 0.0,
                     boostTargetKpa = if (targetFresh) vs.tipDesiredKpa else 0.0,
                     wgdcPct        = if (wgdcFresh) vs.wgdcDesired else -1.0,
                     mapKpa         = if (mapFresh) com.openrs.dash.data.MapF40b.kpa(vs) else null,
-                    isRaceReady    = raceReady
+                    isRaceReady    = raceReady,
+                    noReading      = missing
                 )
 
                 // Knock event capture (#174/#186) — one event per cylinder per fresh KR decode
                 // showing retard (positive). Written inline under NonCancellable so a stopDrive()
                 // cancel can't drop it (#193); events are rare, so the brief suspend is fine.
-                run.pulls.update(now, vs.rpm, vs.throttleOrPedalPct)
+                if (rpmNow != null && throttleNow != null) run.pulls.update(now, rpmNow, throttleNow)   // held values feed no pull
                 val knocks = KnockCapture.eventsFrom(vs, gate, driveId, now, location.latitude, location.longitude)
                 if (knocks.isNotEmpty()) {
                     run.pulls.markKnock(now)
@@ -854,7 +868,9 @@ class DriveRecorder(
                         lat = location.latitude, lng = location.longitude,
                         bearing = bearing,
                         timeMs = location.time, ageMs = ageMs, receivedAtMs = now,
-                        speedKph = vs.speedKph, rpm = vs.rpm.toInt(), boostPsi = boost.psi ?: 0.0, lateralG = vs.lateralG
+                        // The speed gates a crossing as before (TOO_SLOW); the lap's peaks take current readings only
+                        speedKph = vs.speedKph, rpm = rpmNow?.toInt() ?: 0, boostPsi = boost.psi ?: 0.0, lateralG = latGNow ?: 0.0,
+                        speedIsCurrent = speed != null
                     ))
                     if (report.verdict != FixVerdict.NO_LINE) {
                         run.lapVerdicts.merge(report.verdict, 1) { a, b -> a + b }
@@ -883,7 +899,7 @@ class DriveRecorder(
                     DriveState.drivenStepKm(prev.lat, prev.lng, point.lat, point.lng, DriveState.carParked(vs, now))   // #335
                 else 0.0
 
-                val peaks = buildPeakEvents(state, vs, boost, speed, point, now)
+                val peaks = buildPeakEvents(state, rpmNow, latGNow, boost, speed, point, now)
                 val newBoostPeak = com.openrs.dash.data.BoostRule.nextDrivePeak(state.peakBoostPsi, state.peakBoostSource, boost)
                 val isRaceReady = raceReady
                 val rtrPt = state.rtrAchievedPoint ?: if (isRaceReady) point else null
@@ -895,8 +911,8 @@ class DriveRecorder(
                         recentPoints         = run.recentPoints.toList(),
                         totalPointCount      = s.totalPointCount + 1,
                         cumulativeDistanceKm = s.cumulativeDistanceKm + segDist,
-                        rpmSum               = if (vs.rpm > 400) s.rpmSum + vs.rpm else s.rpmSum,
-                        rpmSamples           = if (vs.rpm > 400) s.rpmSamples + 1 else s.rpmSamples,
+                        rpmSum               = if (rpmNow != null && rpmNow > 400) s.rpmSum + rpmNow else s.rpmSum,
+                        rpmSamples           = if (rpmNow != null && rpmNow > 400) s.rpmSamples + 1 else s.rpmSamples,
                         speedSum             = s.speedSum + (speed ?: 0.0),        // #515: current speeds only
                         fuel                 = s.fuelAfter(vs.fuelLevelPct, s.cumulativeDistanceKm + segDist, now, DriveState.carParked(vs, now)),
                         speedSamples         = if (speed != null) s.speedSamples + 1 else s.speedSamples,
@@ -904,10 +920,10 @@ class DriveRecorder(
                             it[vs.driveMode] = (it[vs.driveMode] ?: 0) + 1
                         },
                         maxSpeedKph          = maxOf(s.maxSpeedKph, speed ?: 0.0),
-                        peakRpm              = maxOf(s.peakRpm, vs.rpm),
+                        peakRpm              = maxOf(s.peakRpm, rpmNow ?: 0.0),
                         peakBoostPsi         = newBoostPeak?.first ?: s.peakBoostPsi,
                         peakBoostSource      = newBoostPeak?.second ?: s.peakBoostSource,
-                        peakLateralG         = maxOf(s.peakLateralG, abs(vs.lateralG)),
+                        peakLateralG         = maxOf(s.peakLateralG, abs(latGNow ?: 0.0)),
                         peakOilTempC         = if (vs.oilTempC > -90) maxOf(s.peakOilTempC, vs.oilTempC) else s.peakOilTempC,
                         peakCoolantTempC     = if (vs.coolantTempC > -90) maxOf(s.peakCoolantTempC, vs.coolantTempC) else s.peakCoolantTempC,
                         peakEvents           = peaks,
@@ -1005,24 +1021,25 @@ class DriveRecorder(
 
     private fun buildPeakEvents(
         state: DriveState,
-        vs: VehicleState,
+        rpm: Double?,
+        lateralG: Double?,
         boost: com.openrs.dash.data.BoostReading,
         speedKph: Double?,
         point: DrivePointEntity,
         now: Long
     ): List<PeakEvent> {
         val peaks = state.peakEvents.toMutableList()
-        if (vs.rpm > state.peakRpm) {
+        if (rpm != null && rpm > state.peakRpm) {
             peaks.removeAll { it.type == PeakType.RPM }
-            peaks += PeakEvent(PeakType.RPM, vs.rpm, point.lat, point.lng, now)
+            peaks += PeakEvent(PeakType.RPM, rpm, point.lat, point.lng, now)
         }
         com.openrs.dash.data.BoostRule.nextDrivePeak(state.peakBoostPsi, state.peakBoostSource, boost)?.let { (psi, src) ->
             peaks.removeAll { it.type == PeakType.BOOST }
             peaks += PeakEvent(PeakType.BOOST, psi, point.lat, point.lng, now, boostSource = src)
         }
-        if (abs(vs.lateralG) > state.peakLateralG) {
+        if (lateralG != null && abs(lateralG) > state.peakLateralG) {
             peaks.removeAll { it.type == PeakType.LATERAL_G }
-            peaks += PeakEvent(PeakType.LATERAL_G, abs(vs.lateralG), point.lat, point.lng, now)
+            peaks += PeakEvent(PeakType.LATERAL_G, abs(lateralG), point.lat, point.lng, now)
         }
         if (speedKph != null && speedKph > state.maxSpeedKph) {
             peaks.removeAll { it.type == PeakType.SPEED }
@@ -1156,9 +1173,11 @@ class DriveRecorder(
         if (totalPointCount < 10) return 0
         if (points.isEmpty()) return 0
 
-        val avgThrottle = points.sumOf { it.throttlePct } / points.size / 100.0
-        val avgLatG = points.sumOf { abs(it.lateralG) } / points.size / 1.0
-        val avgRpmFrac = points.sumOf { it.rpm.toDouble() } / points.size / 6800.0
+        // #722: each term over the points that hold a reading of it; none at all counts as 0, as a drive of zeros did
+        fun avg(v: List<Double>) = if (v.isEmpty()) 0.0 else v.average()
+        val avgThrottle = avg(points.mapNotNull { it.throttleReading() }) / 100.0
+        val avgLatG = avg(points.mapNotNull { it.lateralGReading()?.let(::abs) }) / 1.0
+        val avgRpmFrac = avg(points.mapNotNull { it.rpmReading()?.toDouble() }) / 6800.0
         // Boost term from readings of one source only (the drive peak's, #207); points without a reading are left out,
         // never averaged in as 0. No reading at all: the other three terms carry the score.
         val src = com.openrs.dash.data.StoredBoost.primarySource(points)
@@ -1256,8 +1275,8 @@ class DriveRecorder(
             distanceKm = distanceKm,
             avgSpeedKph = if (speeds.isEmpty()) 0.0 else speeds.average(),
             maxSpeedKph = speeds.maxOrNull() ?: 0.0,
-            peakRpm = points.maxOf { it.rpm },
-            peakLateralG = points.maxOf { abs(it.lateralG) },
+            peakRpm = points.maxOfOrNull { it.rpmReading() ?: 0 } ?: 0,
+            peakLateralG = points.maxOfOrNull { abs(it.lateralGReading() ?: 0.0) } ?: 0.0,
             peakOilTempC = oil.maxOfOrNull { it.oilTempC } ?: orphan.peakOilTempC,
             startOilTempC = oil.firstOrNull()?.oilTempC ?: orphan.startOilTempC,
             endOilTempC = oil.lastOrNull()?.oilTempC ?: orphan.endOilTempC,

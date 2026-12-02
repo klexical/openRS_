@@ -269,7 +269,7 @@ fun DriveSummarySheet(
                         rows = listOf(listOf(
                             Readout("AVG Δ", "$avgSign${gaugeIn(boostStats.avgDeltaPsi)} $pUnit"),
                             Readout("WORST Δ", "${gaugeIn(boostStats.worstDeltaPsi)} $pUnit"),
-                            Readout("@ RPM", "${boostStats.worstRpm}"),
+                            Readout("@ RPM", boostStats.worstRpm?.toString() ?: "—"),   // none when that point had no current RPM (#722)
                             // WGDC ≥ 95 % = saturation (existing rule) — the only amber here
                             Readout("WGDC MAX", "%.0f%%".format(boostStats.maxWgdc),
                                 color = if (boostStats.wgdcSaturated) Warn else androidx.compose.ui.graphics.Color.Unspecified),
