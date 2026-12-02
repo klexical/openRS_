@@ -412,7 +412,9 @@ class BleCommandSendFailureTest {
 
         link.first.replyAfterMs = 50L
         afterWrite(link, 2, 1_500L) { car = car.copy(startStop = car.startStop.copy(latched = true)) }   // the car flips 1.5 s after the write
-        val outcome = com.openrs.dash.can.StartStopCommand.execute(api, on = false, state = { car }, connectionId = { 1 },
+        // The car is heard throughout: a 0x2D8 state counts only while its frame is fresh (#748), so each read carries the stamp
+        val heard = { car.copy(fieldLastUpdateMs = mapOf(com.openrs.dash.data.StartStop.TAG to testScheduler.currentTime)) }
+        val outcome = com.openrs.dash.can.StartStopCommand.execute(api, on = false, state = heard, connectionId = { 1 },
             clock = { testScheduler.currentTime }, supported = { true })
         assertTrue("$outcome", outcome is com.openrs.dash.can.StartStopCommand.Outcome.Confirmed)
         assertTrue("timed from its own write: $outcome", (outcome as com.openrs.dash.can.StartStopCommand.Outcome.Confirmed).afterMs < 2_500L)
