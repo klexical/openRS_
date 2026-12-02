@@ -549,14 +549,17 @@ object DiagnosticExporter {
 
     /**
      * This session's raw log as `slcan_log_<ts>.log`: the text the recorder compressed, written back as whole lines
-     * ([RawLogStore.copy]: a line cut by a dead process is left out, never joined to the next). None when the session
-     * has received no frame. Returns the manifest's entry.
+     * ([RawLogStore.copy]: a line cut by a dead process is left out, never joined to the next, and the log's last line
+     * says so). Before any frame has been received the log is the header and the app's request lines held in memory,
+     * so a session in which the car stayed silent still exports what the app asked. None when there is neither.
+     * Returns the manifest's entry.
      */
     private fun addRawLog(zip: ZipOutputStream, ts: String): Pair<String, String>? {
-        val session = DiagnosticLogger.rawLogSession?.takeIf { it.segments.isNotEmpty() } ?: return null
+        val session = DiagnosticLogger.rawLogSession?.takeIf { it.segments.isNotEmpty() }
+        val held = if (session == null) DiagnosticLogger.rawLogHeldText ?: return null else null
         val name = "slcan_log_$ts.log"
         zip.putNextEntry(ZipEntry(name))
-        RawLogStore.copy(session, zip)
+        if (session != null) RawLogStore.copy(session, zip) else zip.write(held!!.toByteArray(Charsets.UTF_8))
         zip.closeEntry()
         return name to inferType(name)
     }

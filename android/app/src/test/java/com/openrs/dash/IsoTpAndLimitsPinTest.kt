@@ -135,11 +135,12 @@ class IsoTpAndLimitsPinTest {
         overflowEverything()
         val before = JSONObject(DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("logLimits")
         for (k in listOf("decodeTraceDropped", "fpsPointsDropped", "probeSessionsDropped", "inventoryFramesNotListed")) assertTrue(k, before.getLong(k) > 0)
-        assertTrue(before.getBoolean("slcanCapReached"))
+        assertTrue(before.getLong("slcanOldestLinesDropped") > 0)
         DiagnosticLogger.sessionStart("next", 0, prefs = null)
         val after = JSONObject(DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("logLimits")
         for (k in listOf("decodeTraceDropped", "fpsPointsDropped", "probeSessionsDropped", "inventoryFramesNotListed")) assertEquals(k, 0L, after.getLong(k))
-        assertFalse(after.getBoolean("slcanCapReached"))
+        assertEquals(0L, after.getLong("slcanOldestLinesDropped"))
+        assertFalse(after.has("slcanStartsAtMs"))
     }
 
     // R1, R3..R7, R20: each LOG LIMITS line, and never "no limit reached" beside one
@@ -152,7 +153,7 @@ class IsoTpAndLimitsPinTest {
         val block = DiagnosticReportBuilder.buildSummaryText("t").lines().dropWhile { !it.startsWith("─── LOG LIMITS") }.drop(1).takeWhile { it.isNotBlank() }
         val text = block.joinToString("\n")
         for (s in listOf("decode trace entries rolled off", "FPS sample(s) rolled off", "DID probe session(s) rolled off",
-            "frame(s) of IDs past the inventory limit", "SLCAN log cap reached", "session knock event(s) rolled off")) assertTrue("$s\n$text", text.contains(s))
+            "frame(s) of IDs past the inventory limit", "SLCAN log size cap reached", "session knock event(s) rolled off")) assertTrue("$s\n$text", text.contains(s))
         assertFalse(text, text.contains("no limit reached"))
     }
 
@@ -171,7 +172,7 @@ class IsoTpAndLimitsPinTest {
         DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(1))
         val limits = JSONObject(DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("logLimits")
         assertTrue(limits.toString(), limits.getBoolean("slcanWriteFailed"))
-        assertFalse(limits.getBoolean("slcanCapReached"))
+        assertEquals(0L, limits.getLong("slcanOldestLinesDropped"))
         val summary = DiagnosticReportBuilder.buildSummaryText("t")
         assertTrue(summary, summary.contains("SLCAN log write failed"))
         assertFalse(summary, summary.contains("no counted limit reached"))
@@ -186,7 +187,7 @@ class IsoTpAndLimitsPinTest {
         assertEquals(1, DiagnosticLogger.sessionEvents.count { it.type == "SLCAN" && it.message.contains("write failed") })
         val limits = JSONObject(DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("logLimits")
         assertTrue(limits.getBoolean("slcanWriteFailed"))
-        assertFalse("no cap is claimed for lines never written", limits.getBoolean("slcanCapReached"))
+        assertEquals("no cap is claimed for lines never written", 0L, limits.getLong("slcanOldestLinesDropped"))
     }
 
     @Test fun `a session under every counted limit says so in those words`() {

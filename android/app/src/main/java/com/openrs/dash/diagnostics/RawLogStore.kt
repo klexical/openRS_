@@ -26,7 +26,8 @@ import java.util.zip.GZIPOutputStream
  * Rules:
  *  - a session's folder is made by its first received frame, so a connection that never heard the car keeps nothing
  *    and pushes no earlier session out (the app starts a connection by itself whenever it is opened); the app's own
- *    request lines from before that frame are held, at most [HELD_LINES], and written with it;
+ *    request lines from before that frame are held in memory, the newest [HELD_LINES] of them, and written with it
+ *    (an export made before any frame holds them too: [pendingText]);
  *  - the open segment is flushed about every [Limits.flushMs] (a sync flush: everything written so far can be read
  *    back even if the process dies), and closed after [Limits.segmentBytes] or [Limits.segmentMs];
  *  - a session holds at most [Limits.sessionBytes] compressed; past that its oldest segments are deleted, so the end of
@@ -73,6 +74,10 @@ internal class RawLogStore(
         /** Lines not written while the phone was under the free-space floor. */
         val lowSpaceLines: Long = 0,
         val writeFailed: Boolean = false,
+        /** Request lines from before the first received frame that are held in memory now (0 once a frame has come). */
+        val linesHeld: Int = 0,
+        /** Older request lines from before the first received frame that were not kept: only the newest [HELD_LINES] are. */
+        val heldDropped: Long = 0,
     )
 
     private class Segment(val file: File, val startMs: Long) { var lines = 0L; var bytes = 0L }
@@ -98,7 +103,8 @@ internal class RawLogStore(
     private var pausedAtMs = 0L
     private var pausedLines = 0L
     private var closed = false
-    private val held = ArrayList<String>()                // request lines from before the first received frame
+    private val held = ArrayDeque<String>()               // request lines from before the first received frame, newest last
+    private var heldDropped = 0L
 
     private var linesWritten = 0L
     private var textBytes = 0L
@@ -107,13 +113,17 @@ internal class RawLogStore(
     private var lowSpaceLines = 0L
     private var writeFailed = false
 
-    val counts: Counts get() = Counts(linesWritten, textBytes, capDroppedLines, startsAtMs, lowSpaceLines, writeFailed)
+    val counts: Counts get() = Counts(linesWritten, textBytes, capDroppedLines, startsAtMs, lowSpaceLines, writeFailed, held.size, heldDropped)
 
     /** This session's folder once a frame has been received; null before, and for a session that recorded nothing. */
     val session: Session? get() = sessionDir?.let { read(it, current = true) }
 
     /** Before the first received frame: the header and the request lines held so far, as the log would begin. */
-    val pendingText: String get() = if (sessionDir != null) "" else (headerLines.joinToString("") { "$it\n" } + held.joinToString(""))
+    val pendingText: String get() = if (sessionDir != null) "" else (headerLines.joinToString("") { "$it\n" } + heldNote() + held.joinToString(""))
+
+    /** The line that says older request lines were not kept, or nothing. */
+    private fun heldNote(): String =
+        if (heldDropped == 0L) "" else "# RAW LOG: $heldDropped earlier request line(s) from before the first received frame were not kept\n"
 
     /**
      * Appends one line (it ends with its own line end). [relMs] is the session clock's time of the line; [received]
@@ -123,24 +133,28 @@ internal class RawLogStore(
         if (closed || writeFailed) return
         try {
             if (sessionDir == null && !received) {
-                if (held.size < HELD_LINES) held += line
+                if (held.size >= HELD_LINES) { held.removeFirst(); heldDropped++ }
+                held.addLast(line)
                 return
             }
-            // "relMs < last": the session clock follows the phone's, which can be set back; the check must not wait for it
-            if (lastFloorCheckMs == Long.MIN_VALUE || relMs - lastFloorCheckMs >= limits.floorCheckMs || relMs < lastFloorCheckMs) checkFloor(relMs)
+            // The session clock follows the phone's, which can be set back: a time well before the last check or flush
+            // must not put the next one off. "Well before": a request line carries a time taken before its write, so it
+            // is often a little earlier than the frames around it, and that is no clock change
+            if (lastFloorCheckMs == Long.MIN_VALUE || relMs - lastFloorCheckMs >= limits.floorCheckMs || relMs < lastFloorCheckMs - CLOCK_BACK_MS) checkFloor(relMs)
             if (paused) { pausedLines++; lowSpaceLines++; return }
             val out = gzip ?: openSegment(relMs)
             if (held.isNotEmpty()) {
+                if (heldDropped > 0) out.write(heldNote().toByteArray(Charsets.UTF_8))   // a marker: in no line count
                 for (h in held) put(out, h)
                 held.clear()
             }
             put(out, line)
-            if (relMs - lastFlushMs >= limits.flushMs || relMs < lastFlushMs) {
+            if (relMs - lastFlushMs >= limits.flushMs || relMs < lastFlushMs - CLOCK_BACK_MS) {
                 out.flush()
                 lastFlushMs = relMs
                 val seg = segments.last()
                 seg.bytes = counting?.count ?: 0L
-                if (seg.bytes >= limits.segmentBytes || relMs - seg.startMs >= limits.segmentMs) { closeSegment(); enforceCap() }
+                if (seg.bytes >= limits.segmentBytes || relMs - seg.startMs >= limits.segmentMs) { closeSegment(); enforceCap(relMs) }
             }
         } catch (e: Exception) {
             failed(relMs, e)
@@ -188,7 +202,10 @@ internal class RawLogStore(
 
     private fun openSegment(relMs: Long): GZIPOutputStream {
         val dir = sessionDir ?: newSession().also { sessionDir = it }
-        val seg = Segment(File(dir, "%06d_%d$SEGMENT_SUFFIX".format(java.util.Locale.ROOT, nextSeq++, relMs.coerceAtLeast(0L))), relMs)
+        // Never negative: the session clock follows the phone's, and a clock set back past the session's start gives a
+        // negative time; the name and the "starts at" time of a kept log are read as a time from the session's start
+        val start = relMs.coerceAtLeast(0L)
+        val seg = Segment(File(dir, "%06d_%d$SEGMENT_SUFFIX".format(java.util.Locale.ROOT, nextSeq++, start)), start)
         val count = Counting(openFile(seg.file))
         val out = GZIPOutputStream(count, GZIP_BUFFER, true)
         segments.addLast(seg); counting = count; gzip = out
@@ -206,7 +223,7 @@ internal class RawLogStore(
     }
 
     /** Past the session's allowance the oldest segments go, never the newest: the end of a drive is what is kept. */
-    private fun enforceCap() {
+    private fun enforceCap(relMs: Long) {
         var dropped = false
         while (sessionBytes > limits.sessionBytes && segments.size > 1) {
             val old = segments.removeFirst()
@@ -216,7 +233,7 @@ internal class RawLogStore(
             startsAtMs = segments.first().startMs
             dropped = true
         }
-        if (dropped) onEvent(startsAtMs, "SLCAN log size cap reached (${limits.sessionBytes / MIB} MB): the oldest lines were dropped")
+        if (dropped) onEvent(relMs, "SLCAN log size cap reached (${limits.sessionBytes / MIB} MB): the oldest lines were dropped, the log now starts at ${seconds(startsAtMs)} s")
     }
 
     private fun newSession(): File {
@@ -266,8 +283,10 @@ internal class RawLogStore(
         private const val COPY_BUFFER = 64 * 1024
         private const val MIB = 1024L * 1024
         private const val NEWLINE = '\n'.code.toByte()
-        /** Request lines kept in memory before the first received frame (the handshake and the first polls). */
+        /** Request lines kept in memory before the first received frame: the newest ones (a silent car is polled for as long as the link is up). */
         const val HELD_LINES = 512
+        /** A line this much earlier than the last flush or free-space check means the phone's clock was set back. */
+        private const val CLOCK_BACK_MS = 5_000L
 
         private fun seconds(ms: Long): String = "%.3f".format(java.util.Locale.ROOT, ms / 1000.0)
 
@@ -334,7 +353,8 @@ internal class RawLogStore(
          * cap dropped its beginning or [fromMs] cuts it, then the lines of every segment from [fromMs] on (whole
          * segments: the first one may start earlier). Whole lines only: a segment that ends inside a line, or whose
          * gzip stream stops early (the process died), gives every line before that point. A segment deleted since the
-         * listing is skipped.
+         * listing is skipped. When lines were left out that way (other than the line a running session is writing at
+         * this moment), the log ends with a `# RAW LOG:` line that says how many.
          */
         fun copy(session: Session, out: OutputStream, fromMs: Long = Long.MIN_VALUE): Copied {
             try { File(session.dir, HEAD_FILE).inputStream().use { it.copyTo(out) } } catch (_: IOException) { }
@@ -346,10 +366,13 @@ internal class RawLogStore(
                 out.write("# RAW LOG STARTS AT ${seconds(first.startMs)} s: $why\n".toByteArray(Charsets.UTF_8))
             }
             var lines = 0L; var cut = 0; var unreadable = 0
+            var cutNoted = 0                               // cut lines other than the one a running session is writing now
             val buf = ByteArray(COPY_BUFFER)
-            for (seg in chosen) {
+            for ((index, seg) in chosen.withIndex()) {
                 val input: InputStream = try { seg.file.inputStream() } catch (_: IOException) { unreadable++; continue }
                 var tail = 0                               // bytes of an unfinished line at the start of buf
+                var skipping = false                       // inside a run longer than the buffer: dropped up to its line end
+                val cutBefore = cut
                 input.use { raw ->
                     try {
                         val gz = GZIPInputStream(raw, COPY_BUFFER)
@@ -357,15 +380,25 @@ internal class RawLogStore(
                             val n = gz.read(buf, tail, buf.size - tail)
                             if (n < 0) break
                             val end = tail + n
+                            var from = 0                   // where the bytes to write begin
+                            if (skipping) {
+                                val nl = (0 until end).firstOrNull { buf[it] == NEWLINE }
+                                if (nl == null) { tail = 0; continue }
+                                skipping = false; from = nl + 1
+                            }
                             var lastNl = -1
-                            for (i in tail until end) if (buf[i] == NEWLINE) { lastNl = i; lines++ }
+                            for (i in maxOf(tail, from) until end) if (buf[i] == NEWLINE) { lastNl = i; lines++ }
                             if (lastNl >= 0) {
-                                out.write(buf, 0, lastNl + 1)
+                                out.write(buf, from, lastNl + 1 - from)
                                 System.arraycopy(buf, lastNl + 1, buf, 0, end - lastNl - 1)
                                 tail = end - lastNl - 1
+                            } else if (from > 0) {
+                                System.arraycopy(buf, from, buf, 0, end - from)
+                                tail = end - from
                             } else {
                                 tail = end
-                                if (tail == buf.size) { tail = 0; cut++ }   // no line is this long: not the log's own text
+                                // No line of the log is this long: not its own text. The whole run is left out, to its line end
+                                if (tail == buf.size) { tail = 0; cut++; skipping = true }
                             }
                         }
                     } catch (_: IOException) {
@@ -374,7 +407,12 @@ internal class RawLogStore(
                     }
                 }
                 if (tail > 0) cut++
+                val beingWritten = session.current && index == chosen.lastIndex
+                if (!beingWritten) cutNoted += cut - cutBefore
             }
+            // In the log itself, where its reader is: lines that are missing from the middle or the end of what was kept
+            if (cutNoted > 0 || unreadable > 0)
+                out.write("# RAW LOG: $cutNoted line(s) cut short were left out, $unreadable segment(s) could not be read\n".toByteArray(Charsets.UTF_8))
             return Copied(lines, cut, unreadable)
         }
     }

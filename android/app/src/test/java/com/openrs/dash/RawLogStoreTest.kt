@@ -168,6 +168,75 @@ class RawLogStoreTest {
         assertTrue(most >= 300)
     }
 
+    @Test fun `a log cut by a dead process says in its last line that a line was left out, and a running one does not`() {
+        val s = store()
+        s.frames(0, 300)
+        s.flush(300)
+        val running = text(s.session!!)
+        assertFalse("the line a running session is writing now is no loss: $running", running.contains("# RAW LOG:"))
+        val seg = s.session!!.segments.single()
+        seg.file.writeBytes(seg.file.readBytes().let { it.copyOf(it.size - 40) })      // the process died inside a write
+        val dead = text(RawLogStore.sessions(root).single()).lines().filter { it.isNotEmpty() }
+        assertEquals("# RAW LOG: 1 line(s) cut short were left out, 0 segment(s) could not be read", dead.last())
+        assertTrue(dead.dropLast(1).last().startsWith("("))
+    }
+
+    @Test fun `a run with no line end longer than the reader's buffer is left out whole, with no piece of it as a line`() {
+        val s = store()
+        s.frames(0, 10)
+        s.write(10, "X".repeat(150_000) + "\n", received = true)            // not the log's own text: no line is this long
+        s.frames(11, 10)
+        s.close(30)
+        val got = text(RawLogStore.sessions(root).single()).lines().filter { it.isNotEmpty() }.drop(2)
+        assertEquals((0 until 10).map { frame(it).trim() } + (11 until 21).map { frame(it).trim() } +
+            "# RAW LOG: 1 line(s) cut short were left out, 0 segment(s) could not be read", got)
+    }
+
+    @Test fun `before the first frame only the newest request lines are held, and the log and the counts say how many went`() {
+        val s = store()
+        val total = RawLogStore.HELD_LINES + 88
+        for (i in 0 until total) s.write(i.toLong(), "# TX (%.3f) can0 7E0#0322F40D sent\n".format(java.util.Locale.ROOT, i / 1000.0), received = false)
+        assertFalse("no frame, no folder", root.exists())
+        assertEquals(RawLogStore.HELD_LINES, s.counts.linesHeld)
+        assertEquals(88L, s.counts.heldDropped)
+        val pending = s.pendingText.lines().filter { it.isNotEmpty() }
+        assertEquals("# RAW LOG: 88 earlier request line(s) from before the first received frame were not kept", pending[2])
+        assertEquals("the newest are the ones held", "# TX (0.088) can0 7E0#0322F40D sent", pending[3])
+        assertEquals(2 + 1 + RawLogStore.HELD_LINES, pending.size)
+        s.write(total.toLong(), frame(total), received = true)
+        s.close(total + 1L)
+        val lines = text(s.session!!).lines().filter { it.isNotEmpty() }
+        assertEquals(pending + frame(total).trim(), lines)
+        assertEquals(0, s.counts.linesHeld)
+        assertEquals("the count stays for the export", 88L, s.counts.heldDropped)
+        assertEquals(RawLogStore.HELD_LINES + 1L, s.counts.linesWritten)
+    }
+
+    @Test fun `a request line stamped a little before the frames around it is no clock change - it costs no extra flush`() {
+        var flushes = 0
+        val s = RawLogStore(root, header, RawLogStore.Limits(), freeBytes = { free }, wallClock = { wall },
+            openFile = { f -> object : java.io.FilterOutputStream(java.io.FileOutputStream(f)) {
+                override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len) }
+                override fun flush() { flushes++; super.flush() }
+            } })
+        for (i in 0 until 3_000) {
+            s.write(i.toLong(), frame(i), received = true)
+            if (i % 10 == 5) s.write(i - 40L, "# TX (%.3f) can0 7E0#0322F40D sent\n".format(java.util.Locale.ROOT, (i - 40) / 1000.0), received = false)
+        }
+        assertTrue("$flushes flushes in three seconds of lines", flushes in 2..4)
+    }
+
+    @Test fun `a phone clock set back past the session's start gives no negative time in the kept log`() {
+        val s = store(RawLogStore.Limits(sessionBytes = 40_000, segmentBytes = 1_000))
+        s.frames(0, 3_000)
+        for (i in 0 until 60_000) s.write(-600_000L + i, frame(i), received = true)     // ten minutes before the session began
+        s.close(-540_000)
+        val c = s.counts
+        assertTrue("the cap dropped lines: $c", c.capDroppedLines > 0)
+        assertTrue("the kept log's start is a time from the session's start: ${c.startsAtMs}", c.startsAtMs >= 0)
+        assertTrue(s.session!!.segments.all { it.startMs >= 0 })
+    }
+
     @Test fun `an export made while the log is being written holds every line flushed so far`() {
         val s = store()
         s.frames(0, 2_500)                                             // flushes at 1 s and 2 s
@@ -213,7 +282,9 @@ class RawLogStoreTest {
         val out = ByteArrayOutputStream()
         val copied = RawLogStore.copy(session, out)
         assertEquals(1, copied.segmentsUnreadable)
-        assertEquals(frame(19_999).trim(), out.toString(Charsets.UTF_8.name()).trim().lines().last())
+        val lines = out.toString(Charsets.UTF_8.name()).trim().lines()
+        assertEquals("the log says a part of it is missing", "# RAW LOG: 0 line(s) cut short were left out, 1 segment(s) could not be read", lines.last())
+        assertEquals(frame(19_999).trim(), lines[lines.size - 2])
     }
 
     @Test fun `a failed write stops the log for the session and is reported once`() {

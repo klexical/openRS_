@@ -768,14 +768,16 @@ class BufferBoundsTest {
         assertTrue(starts, starts.endsWith("earlier lines were dropped at the size cap"))
         assertEquals("every line written is counted, dropped or not", 42L, DiagnosticLogger.slcanLineCount)
         val kept = text.count { it.startsWith("(") || it.startsWith("# TX ") }
-        assertEquals(true, detail().optJSONObject("logLimits")?.optBoolean("slcanCapReached", false))
         // #209: the lines no longer in the log are counted, frames and request lines alike
-        assertEquals(42L - kept, detail().optJSONObject("logLimits")?.optLong("slcanLinesDropped", -1))
+        assertEquals(42L - kept, detail().optJSONObject("logLimits")?.optLong("slcanOldestLinesDropped", -1))
+        // #767: the old line cap's keys meant "later lines are missing"; that cap is gone, so they read false and 0
+        assertEquals(false, detail().optJSONObject("logLimits")?.optBoolean("slcanCapReached", true))
+        assertEquals(0L, detail().optJSONObject("logLimits")?.optLong("slcanLinesDropped", -1))
         assertEquals(Math.round(Regex("AT ([0-9.]+) s").find(starts)!!.groupValues[1].toDouble() * 1000), detail().getJSONObject("logLimits").getLong("slcanStartsAtMs"))
         assertTrue(DiagnosticLogger.sessionEvents.count { it.type == "SLCAN" } >= 1)
         assertEquals("the inventory keeps counting", 1L, DiagnosticLogger.frameInventorySnapshot.getValue(0x123).totalReceived)
         val limitsBlock = summary().lines().dropWhile { !it.startsWith("─── LOG LIMITS") }.drop(1).takeWhile { !it.startsWith("───") }
-        assertTrue(limitsBlock.toString(), limitsBlock.any { it.contains("SLCAN log cap reached: the oldest ${42 - kept} line(s) are not in the raw log, which starts at ") })
+        assertTrue(limitsBlock.toString(), limitsBlock.any { it.contains("SLCAN log size cap reached: the oldest ${42 - kept} line(s) are not in the raw log, which starts at ") })
     }
 
     @Test fun `logger - the SLCAN cap's own events can't push the event list past its limit`() {

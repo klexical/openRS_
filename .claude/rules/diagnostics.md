@@ -161,14 +161,19 @@ paths:
   gzip segments, and an export inflates them back into the same `slcan_log_<ts>.log` text (no schema bump; readers
   unchanged).
   - **What is kept.** A session's folder is made by its first received frame, so a connection that never heard the car
-    keeps nothing and pushes no earlier session out. A session holds 300 MiB compressed at most and drops its oldest
+    keeps nothing and pushes no earlier session out; until then the newest 512 request lines are held in memory, and an
+    export made before any frame holds them (a silent car's requests are what there is to read). A session holds 300 MiB compressed at most and drops its oldest
     segments past that (the end of a drive is what is kept; LOG LIMITS gives the time the kept log starts at). Nothing is
     written under 1 GiB of free storage, and the gap is a `# RAW LOG PAUSED` line. The newest 3 sessions stay; one older
     than 30 days goes, never the newest. These numbers are the owner's decision: change one only on the owner's word.
+  - **Export keys.** `logLimits.slcanCapReached` / `slcanLinesDropped` belonged to the old line cap and meant "later
+    lines are missing": they are written as false and 0 and never reused. What this log does not hold has its own keys
+    (`slcanOldestLinesDropped`, `slcanStartsAtMs`, `slcanLowStorageLines`, `slcanRequestLinesNotKept`), and a new way of
+    losing lines gets a new key and a LOG LIMITS line the same way.
   - **A dead process.** The open segment is sync-flushed about once a second and is a gzip stream with no trailer until
     it closes; `RawLogStore.copy` gives every whole line before the cut and never joins a cut line to the next
-    (`RawLogStoreTest`, "a log cut at any byte"). A new reader of the segments must tolerate the missing trailer the same
-    way.
+    (`RawLogStoreTest`, "a log cut at any byte"), and the exported log's last line says when lines were left out. A new
+    reader of the segments must tolerate the missing trailer the same way.
   - **Limits.** Earlier sessions' raw logs are kept but are in no export yet, and nothing on screen clears them (#767).
     Not run on a phone: the compression ratio comes from a desktop run over one export's frame mix, and the flush each
     second has not been timed on a phone (#767).

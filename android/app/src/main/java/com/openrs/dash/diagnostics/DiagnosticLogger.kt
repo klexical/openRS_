@@ -347,19 +347,26 @@ object DiagnosticLogger {
     /**
      * What this session's logs no longer hold (#253), so a rolling or capped list is never read as the whole session.
      * Oldest entries roll off the trace, events, FPS timeline and probe sessions; the SLCAN log drops its oldest lines
-     * at its size cap ([slcanStartsAtMs]) and writes none while the phone's storage is low ([slcanLowSpaceLines]).
+     * at its size cap ([slcanOldestLinesDropped], [slcanStartsAtMs]), writes none while the phone's storage is low
+     * ([slcanLowSpaceLines]) and holds only the newest request lines until the first frame ([slcanHeldLinesDropped]).
+     * Builds that capped the raw log at a line count had `slcanCapReached` / `slcanLinesDropped` here (later lines
+     * missing); that cap is gone and the export writes those two keys as false and 0, so a reader of them is not misled.
      */
     data class LogLimits(
         val decodeTraceDropped: Long = 0, val eventsDropped: Long = 0, val fpsPointsDropped: Long = 0,
-        val probeSessionsDropped: Long = 0, val inventoryFramesNotListed: Long = 0, val slcanCapReached: Boolean = false, val slcanWriteFailed: Boolean = false,
-        val vinFramesMaskedPage: Long = 0, val vinFramesMaskedContent: Long = 0, val slcanLinesDropped: Long = 0,
+        val probeSessionsDropped: Long = 0, val inventoryFramesNotListed: Long = 0, val slcanWriteFailed: Boolean = false,
+        val vinFramesMaskedPage: Long = 0, val vinFramesMaskedContent: Long = 0,
         val tpmsFramesMaskedPage: Long = 0, val tpmsFramesMaskedContent: Long = 0, val frames398Masked: Long = 0,
         /** The event log's own counts (#252): lines its queue refused, lines past the session's size limit, a failed write. */
         val eventLog: EventLog.Counts = EventLog.Counts(),
+        /** Lines dropped from the beginning of the raw log at the session's size cap: the oldest ones (#767). */
+        val slcanOldestLinesDropped: Long = 0,
         /** The session-clock time the kept raw log starts at once the size cap dropped its beginning; -1 = it is whole. */
         val slcanStartsAtMs: Long = -1,
-        /** Lines not written while the phone was under the free-space floor; counted in [slcanLinesDropped] too. */
+        /** Lines not written while the phone was under the free-space floor. */
         val slcanLowSpaceLines: Long = 0,
+        /** Request lines from before the first received frame that were not kept (only the newest are held). */
+        val slcanHeldLinesDropped: Long = 0,
     )
     /** Second ID holding the VIN (#260). No decoder. */
     private const val ID_VIN_MUX_2 = 0x405
@@ -400,9 +407,10 @@ object DiagnosticLogger {
     /** A consistent copy of this session's counts. */
     val logLimits: LogLimits get() = synchronized(lock) {
         val raw = rawLog?.counts ?: RawLogStore.Counts()
-        LogLimits(traceDropped, eventsDropped, fpsDropped, probeSessionsDropped, inventoryNotListed, raw.startsAtMs >= 0, raw.writeFailed,
-            vinFramesMaskedPage, vinFramesMaskedContent, raw.capDroppedLines + raw.lowSpaceLines,
-            tpmsFramesMaskedPage, tpmsFramesMaskedContent, frames398Masked, EventLog.counts, raw.startsAtMs, raw.lowSpaceLines)
+        LogLimits(traceDropped, eventsDropped, fpsDropped, probeSessionsDropped, inventoryNotListed, raw.writeFailed,
+            vinFramesMaskedPage, vinFramesMaskedContent,
+            tpmsFramesMaskedPage, tpmsFramesMaskedContent, frames398Masked, EventLog.counts,
+            raw.capDroppedLines, raw.startsAtMs, raw.lowSpaceLines, raw.heldDropped)
     }
 
     /** Identity of the current session — [sessionStart] returns it; adapter-status writes carry it (#233). */
@@ -472,6 +480,15 @@ object DiagnosticLogger {
         return java.io.ByteArrayOutputStream().also { RawLogStore.copy(session, it) }.toString(Charsets.UTF_8.name())
     }
 
+    /**
+     * Before any frame has been received: the header and the app's request lines held so far, for an export of a
+     * session in which the car stayed silent (its requests and their write results are what there is to read).
+     * null once the session has a log on the phone, or when it holds no line.
+     */
+    internal val rawLogHeldText: String? get() = synchronized(lock) {
+        rawLog?.takeIf { it.session == null && it.counts.linesHeld > 0 }?.pendingText
+    }
+
     /** [rawLogText] by line. */
     internal fun rawLogLines(): List<String> = rawLogText().split('\n').dropLastWhile { it.isEmpty() }
 
@@ -483,8 +500,11 @@ object DiagnosticLogger {
     /** Bytes of raw-log text written so far this session, before compression. */
     val slcanTextBytes: Long   get() = synchronized(lock) { rawLog?.counts?.textBytes ?: 0L }
 
-    /** Number of SLCAN lines written so far this session (lines since dropped at the size cap included). */
-    val slcanLineCount: Long   get() = synchronized(lock) { rawLog?.counts?.linesWritten ?: 0L }
+    /**
+     * Number of SLCAN lines recorded so far this session: lines since dropped at the size cap included, and the request
+     * lines held in memory until the first frame.
+     */
+    val slcanLineCount: Long   get() = synchronized(lock) { rawLog?.counts?.let { it.linesWritten + it.linesHeld } ?: 0L }
 
     val sessionDurationMs: Long
         get() = if (sessionStartMs > 0) System.currentTimeMillis() - sessionStartMs else 0L

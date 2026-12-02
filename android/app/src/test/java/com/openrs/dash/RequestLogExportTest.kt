@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -75,5 +76,22 @@ class RequestLogExportTest {
         assertTrue("the header names the TX form: ${raw.take(6)}",
             raw.take(6).any { it.startsWith("# Format:") && it.contains("# TX (relative_seconds) can0 ID#DATA <result>") })
         assertTrue("no header line reads as a request: ${raw.take(6)}", raw.filter { it.startsWith("# TX ") }.all { it.contains(" can0 ") && !it.contains("ID#DATA") })
+    }
+
+    /** #767: a car that stays silent still has a raw log in the export: the app's requests and what became of each write. */
+    @Test fun `with no frame received the export's raw log is the header and the held request lines`() {
+        DiagnosticLogger.logTxLine("t7E080322F40D00000000\r", DiagnosticLogger.txStamp(), DiagnosticLogger.WRITE_SENT)
+        DiagnosticLogger.logTxLine("t7E080322F40500000000\r", DiagnosticLogger.txStamp(), DiagnosticLogger.WRITE_SENT)
+        assertTrue("nothing is on the phone before a frame arrives", File(root, "diagnostics/rawlog").listFiles().isNullOrEmpty())
+        DiagnosticExporter.export(ctx)
+        val zip = File(root, "diagnostics").listFiles { f -> f.name.startsWith("openrs_diag_") }.orEmpty().single()
+        val (raw, summary) = ZipFile(zip).use { z ->
+            val entries = z.entries().toList()
+            z.getInputStream(entries.single { it.name.startsWith("slcan_log_") }).bufferedReader().readLines() to
+                z.getInputStream(entries.single { it.name.startsWith("diagnostic_summary_") }).bufferedReader().readText()
+        }
+        assertTrue(raw.first(), raw.first().startsWith("# openRS_ SLCAN log"))
+        assertEquals(2, raw.count { it.startsWith("# TX ") && it.endsWith(" sent") })
+        assertTrue(summary, summary.contains("Lines recorded: 2") && summary.contains("nothing yet (no frame received"))
     }
 }
