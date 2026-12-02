@@ -44,12 +44,24 @@ class DtcScanPollQuietTest {
         private val payload: List<Int> = listOf(0x59, 0x02, 0xFF) +
             (0 until records).flatMap { listOf(0x01, it and 0xFF, 0x00, 0x08) }   // P01xx-00, confirmed
 
+        /** Times of Mode 22 reads written to any other module, with the module's request ID and the DID. */
+        val moduleReads = mutableListOf<Triple<Long, Int, String>>()
+        /** When set, the first Mode 22 read to the BCM is held in the transport until this time and never answered. */
+        var holdFirstBcmReadUntil = -1L
+        var bcmSessionAt = -1L
+        private var bcmReadHeld = false
+
         override suspend fun open() = Unit
         override suspend fun readLine(): String? = lines.receive()
         override suspend fun writeLine(frame: String) {
             if (!frame.startsWith("t") || frame.length < 13) return      // SLCAN set-up lines, firmware probe
             val id = frame.substring(1, 4).toInt(16)
             val data = frame.substring(5).trimEnd('\r')
+            if (id != 0x7E0 && data.startsWith("0322")) {
+                if (id == 0x726 && holdFirstBcmReadUntil > 0 && !bcmReadHeld) { bcmReadHeld = true; delay(holdFirstBcmReadUntil - now()) }
+                moduleReads += Triple(now(), id, data.substring(4, 8))
+            }
+            if (id == 0x726 && data.startsWith("021003") && bcmSessionAt < 0) bcmSessionAt = now()
             if (id == 0x7E0) pcm(data) else if (data.startsWith("031902FF")) {
                 // Any other module: a valid reply with no codes
                 scope.launch { delay(20L); lines.send("t%03X8".format(id + 8) + "035902FF00000000") }
@@ -130,6 +142,29 @@ class DtcScanPollQuietTest {
         assertEquals(ModuleScanStatus.OK, r.moduleStatuses["PCM"])
         val fcDelay = adapter.fcAt - adapter.ffAt
         assertTrue("flow control ${fcDelay} ms after the first frame", fcDelay in 0..FC_MAX_DELAY_MS)
+    }
+
+    /**
+     * The BCM poller and the extended-session poller take turns on one module: a read waits, up to the reply window, for
+     * the other poller's unanswered read. A poll that passed the quiet check and then waited its turn must check again,
+     * or it writes into a scan that began meanwhile. Here the BCM poller's first read reaches the bus late and gets no
+     * answer, so the extended-session poller's odometer read (DID 0xDD01) is waiting its turn when the scan starts.
+     */
+    @Test fun `a poll waiting its module turn when the scan starts is not written during the scan`() = runTest {
+        val adapter = IsoTpPcmAdapter(backgroundScope, { currentTime }, records = 20)
+        adapter.holdFirstBcmReadUntil = 15_100L
+        val conn = connected(adapter, pollersRunning = false)
+        while (adapter.bcmSessionAt < 0) { advanceTimeBy(10L); assertTrue("the extended-session poller starts", currentTime < 20_000L) }
+        advanceTimeBy(200L)
+        assertTrue("the odometer read is still waiting its turn", adapter.moduleReads.none { it.third == "DD01" })
+        val scanStart = currentTime
+        val r = DtcScanner.runScan(conn, DtcScanner.MODULES)
+        val scanEnd = currentTime
+        assertEquals(ModuleScanStatus.OK, r.moduleStatuses["PCM"])
+        val during = adapter.moduleReads.filter { it.first in scanStart until scanEnd }
+        assertTrue("Mode 22 reads written during the scan: $during", during.isEmpty())
+        advanceTimeBy(2_000L)
+        assertTrue("the odometer read goes out after the scan", adapter.moduleReads.any { it.third == "DD01" && it.first >= scanEnd })
     }
 
     private companion object {
