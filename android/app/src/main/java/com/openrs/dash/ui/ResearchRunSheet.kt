@@ -145,13 +145,12 @@ internal object ResearchRunText {
                 .padding(horizontal = 12.dp, vertical = 4.dp)) {
                 state.targets.forEachIndexed { i, t ->
                     if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Brd.copy(alpha = borderAlpha(0.35f))))
-                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            UIText(t.target.module + if (t.target.confirmed) "" else " ?", 14.sp,
-                                if (t.status == Status.WAITING || t.status == Status.NO_ANSWER) Mid else Frost, FontWeight.SemiBold)
-                            UIText(if (t.target.confirmed) t.target.name else "${t.target.name} · ${ResearchPlan.UNCONFIRMED}", 12.sp, Dim)
-                        }
-                        Spacer(Modifier.width(8.dp))
+                    // Stacked, not side by side: beside the names the counts took the row's width at large fonts and
+                    // the module's name broke letter by letter (MainScreensScreenshotTest, researchRunning at font 2.0)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        UIText(t.target.module + if (t.target.confirmed) "" else " ?", 14.sp,
+                            if (t.status == Status.WAITING || t.status == Status.NO_ANSWER) Mid else Frost, FontWeight.SemiBold)
+                        UIText(if (t.target.confirmed) t.target.name else "${t.target.name} · ${ResearchPlan.UNCONFIRMED}", 12.sp, Dim)
                         UIText(ResearchRunText.target(t), 12.sp, if (t.status == Status.READING) actionInk(accent) else Dim)
                     }
                 }

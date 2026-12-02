@@ -9,6 +9,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.darkColorScheme
@@ -34,6 +38,7 @@ import com.github.takahirom.roborazzi.RoborazziTaskType
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.openrs.dash.data.DriveMode
+import com.openrs.dash.diagnostics.ResearchRun
 import com.openrs.dash.data.DriveState
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.VehicleState
@@ -387,6 +392,41 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
 
     @Test fun garage() = shoot("garage", driving) {
         Frame(4, driving) { GaragePage(debugLines = emptyList(), vs = driving, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) }
+    }
+
+    /** The research run's sheet content (#708) over GARAGE's frame: before a run, with every module and the press watch. */
+    @Test fun researchRun() = shoot("research_run", driving) {
+        ResearchFrame(ResearchRun.State(), researchPress(emptyList()))
+    }
+
+    /** The same content during a run: one module being read, one waiting, an unconfirmed address, and what a press changed. */
+    @Test fun researchRunning() = shoot("research_running", driving) {
+        fun target(module: String, confirmed: Boolean = true) = com.openrs.dash.diagnostics.ResearchTarget(
+            module, "$module module", 0x700, firstContact = !confirmed, confirmed = confirmed, dids = (1..40).toList())
+        ResearchFrame(
+            ResearchRun.State(phase = ResearchRun.Phase.MODULES, startedAtMs = 0L, targets = listOf(
+                ResearchRun.TargetState(target("PCM"), ResearchRun.Status.DONE, asked = 40, found = 31, refused = 8, silent = 1),
+                ResearchRun.TargetState(target("BCM"), ResearchRun.Status.READING, asked = 12, found = 9, refused = 3),
+                ResearchRun.TargetState(target("AWD")),
+                ResearchRun.TargetState(target("PAM", confirmed = false), ResearchRun.Status.NO_ANSWER, asked = 1, silent = 1),
+            )),
+            researchPress(listOf(com.openrs.dash.diagnostics.PressWatch.Change(0x2D8, 0, 0x80, 2, 50_000L),
+                com.openrs.dash.diagnostics.PressWatch.Change(0x080, 1, 0xFF, 14, 55_000L))),
+        )
+    }
+
+    private fun researchPress(changes: List<com.openrs.dash.diagnostics.PressWatch.Change>) = com.openrs.dash.diagnostics.PressWatch.Snapshot(
+        if (changes.isEmpty()) com.openrs.dash.diagnostics.PressWatch.Phase.OFF else com.openrs.dash.diagnostics.PressWatch.Phase.WATCHING,
+        changes = changes)
+
+    @Composable private fun ResearchFrame(state: ResearchRun.State,
+                                          press: com.openrs.dash.diagnostics.PressWatch.Snapshot) {
+        Frame(4, driving) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 96.dp)) {
+                com.openrs.dash.ui.ResearchRunContent(state, refusal = null, batteryText = "Battery state of charge (BCM): 80%",
+                    nowMs = 60_000L, onStart = { _, _ -> }, onStop = {}, press = press, onPressWatch = {}, decodedIds = setOf(0x080))
+            }
+        }
     }
 
     /**
