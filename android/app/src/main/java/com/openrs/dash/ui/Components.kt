@@ -85,6 +85,9 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
 }
 
 /** Section label: small text with extending neon horizontal rule. Optionally collapsible. */
+/** The tap target of a collapsible [SectionLabel] (#770). */
+val SECTION_TOGGLE_MIN_HEIGHT = 48.dp
+
 @Composable fun SectionLabel(
     text: String,
     modifier: Modifier = Modifier,
@@ -98,9 +101,8 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
         modifier
             .then(if (collapsible && onToggle != null)
                 Modifier.clickable { onToggle() } else Modifier)
-            // rc.2 tap-target: collapsible section rows get a 44dp height
-            // minimum so the chevron + label hit zone meets Material AA.
-            .then(if (collapsible) Modifier.heightIn(min = 44.dp) else Modifier)
+            // Collapsible section rows are a 48 dp tap target (#770; 44 dp before), the Android minimum
+            .then(if (collapsible) Modifier.heightIn(min = SECTION_TOGGLE_MIN_HEIGHT) else Modifier)
             .padding(bottom = 8.dp, top = if (collapsible) 4.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)

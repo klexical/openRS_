@@ -1,0 +1,3 @@
+- **GARAGE charging figure before a reading** — The CAR card's CHG cell and the Car sheet read "— —" until a charging-target reply has arrived, instead of "0.00 V" marked STALE on a phone that had never connected (`chargeTargetAvail`). ([#770](https://github.com/klexical/openRS_/issues/770))
+- **One alert count on DRIVE** — The status line and the VEHICLE panel count the same list (`vehicleStatus()`): "+N" is the alerts the headline does not name, so the two no longer show different numbers. ([#770](https://github.com/klexical/openRS_/issues/770))
+- **Larger tap targets** — THERMAL's forecast DISMISS and every collapsible section header take a 48 dp tap target (were about 24 dp and 44 dp). ([#770](https://github.com/klexical/openRS_/issues/770))

@@ -1,0 +1,2 @@
+- **One name for export** — TRIP's drive card and the drive summary call their export button EXPORT (was SHARE). ([#770](https://github.com/klexical/openRS_/issues/770))
+- **RESET ALL TO DEFAULTS in ABOUT** — Settings' RESET left the CANCEL / SAVE row on every page and is now RESET ALL TO DEFAULTS under ABOUT; it still only stages the defaults until SAVE. ([#770](https://github.com/klexical/openRS_/issues/770))

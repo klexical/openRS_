@@ -20,6 +20,7 @@ import com.openrs.dash.ui.Surf
 import com.openrs.dash.ui.UserPrefsStore
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -38,7 +39,8 @@ import java.time.Duration
  * spacing), each category opened as a user opens it, at font scale 1.0 and 1.3: each row's label is one line, each
  * option is one line (the adapter names may wrap: SegmentedPicker keeps their model code that way) and a 48 dp target.
  * Any wrap and any target under 48 dp fails (#507 fixed the five rows that wrapped before), and the dialog's CANCEL /
- * RESET / SAVE actions keep one line too (#508's CANCEL). [UnitsFitTest] holds Settings → UNITS.
+ * SAVE actions keep one line too (#508's CANCEL). [UnitsFitTest] holds Settings → UNITS. RESET left that row for ABOUT
+ * as RESET ALL TO DEFAULTS (#770), held here too.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -61,7 +63,7 @@ class SettingsPickersFitTest {
     private val mayWrap = setOf("MeatPi USB (C3)", "MeatPi Pro (S3)")
 
     /** The dialog's bottom actions, always shown under every category (#508: CANCEL broke onto two lines at font 1.3). */
-    private val actions = listOf("CANCEL", "RESET", "SAVE")
+    private val actions = listOf("CANCEL", "SAVE")
 
     @After fun tearDown() {
         RuntimeEnvironment.setFontScale(1f)
@@ -178,5 +180,36 @@ class SettingsPickersFitTest {
 
     @Test fun `Settings pickers outside UNITS - one-line labels and options, 48 dp targets at 360 dp, font 1-3`() {
         assertEquals(emptyList<String>(), problems(1.3f))
+    }
+
+    /**
+     * #770 (UI review item 21): RESET sat between CANCEL and SAVE on every page and named no object. The row holds only
+     * CANCEL and SAVE; ABOUT holds RESET ALL TO DEFAULTS, a 48 dp action that stages the defaults (the hint says so).
+     */
+    @Test fun `RESET is not between CANCEL and SAVE - ABOUT holds RESET ALL TO DEFAULTS`() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        controller.get().setContent {
+            MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Surf, primary = Accent)) {
+                SettingsDialog(onDismiss = {})
+            }
+        }
+        idle(20)
+        val density = controller.get().resources.displayMetrics.density
+        val first = shown(density)
+        assertEquals("no bare RESET on the first page: ${first.map { it.text }}", emptyList<String>(),
+            first.filter { it.text == "RESET" || it.text == "RESET ALL TO DEFAULTS" }.map { it.text })
+        click { textOf(it)?.startsWith("ABOUT") == true }
+        val about = shown(density)
+        val reset = about.filter { it.clickable && it.text == "RESET ALL TO DEFAULTS" }
+        assertEquals("one RESET ALL TO DEFAULTS action in ABOUT: ${about.map { it.text }}", 1, reset.size)
+        assertTrue("a 48 dp target: ${reset.single().hDp} dp", reset.single().hDp >= 47.5f)
+        assertTrue("no bare RESET in ABOUT: ${about.map { it.text }}", about.none { it.text == "RESET" })
+        click { it.config.getOrNull(SemanticsActions.OnClick) != null && textOf(it) == "RESET ALL TO DEFAULTS" }
+        assertTrue("the defaults are staged, not saved: ${shown(density).map { it.text }}",
+            shown(density).any { it.text.startsWith("Defaults staged") })
+        controller.pause().stop().destroy()
+        idle(8)
     }
 }

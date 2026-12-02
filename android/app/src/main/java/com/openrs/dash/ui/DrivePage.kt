@@ -207,7 +207,7 @@ import kotlin.math.roundToInt
             // Temperatures speak through the shared readiness verdict (same holds as THERMAL);
             // tyre / fuel / knock alerts keep their own 3 s hold.
             val readiness = thermalVerdict(vs)
-            StatusLine(status.alerts.filterNot { it.temp }, readiness, p, link, onOpenThermal, onConnect, onCancel, cancelable, setupProblem)
+            StatusLine(status.alerts, readiness, p, link, onOpenThermal, onConnect, onCancel, cancelable, setupProblem)
 
             // Design pass: readings in ink, BOOST (the car's personality) carries the paint accent,
             // RPM turns Orange only at the shift-light flash point. Equal-height cards with a fixed
@@ -456,7 +456,17 @@ private data class VehicleAlert(
     val chip: String? = null,    // chip text when the condition has no VEHICLE cell
     /** Temperature alert — on the status row the readiness verdict speaks for it. */
     val temp: Boolean = false,
+    /** What the alert is about: the sensor's tag for a temperature, else the title. A headline names it (#770). */
+    val subject: String = title,
 )
+
+/**
+ * The "+N" beside a headline on DRIVE (#770): the alerts of the one list, [vehicleStatus], that the headline does not
+ * name. The status line and the VEHICLE panel both count this way, so a driver never sees two numbers for "how many
+ * things are wrong". [named] is the subject the headline is about (an alert's, or the verdict's deciding sensor's tag).
+ */
+private fun alertsBeyond(alerts: List<VehicleAlert>, named: String?): Int =
+    alerts.size - (if (named != null && alerts.any { it.subject == named }) 1 else 0)
 
 
 private data class VehicleStatus(
@@ -511,15 +521,18 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
 
     fun hotTitle(name: String, l: Level) = if (l == Level.CRIT) "$name CRITICAL" else "$name HOT"
     val alerts = buildList {
-        if (oilLvl.isAlert) add(VehicleAlert(hotTitle("OIL", oilLvl), temp(vs.oilTempC), oilLvl, R.drawable.ic_tt_oil, temp = true))
-        if (coolLvl.isAlert) add(VehicleAlert(hotTitle("COOLANT", coolLvl), temp(vs.coolantTempC), coolLvl, R.drawable.ic_tt_coolant, temp = true))
+        if (oilLvl.isAlert) add(VehicleAlert(hotTitle("OIL", oilLvl), temp(vs.oilTempC), oilLvl, R.drawable.ic_tt_oil, temp = true,
+            subject = ThermalSensor.OIL.tag))
+        if (coolLvl.isAlert) add(VehicleAlert(hotTitle("COOLANT", coolLvl), temp(vs.coolantTempC), coolLvl, R.drawable.ic_tt_coolant, temp = true,
+            subject = ThermalSensor.COOLANT.tag))
         if (connected) {
             listOf(
                 Triple("PTU", vs.ptuTempC, Triple("ptuTempC", p.ptuWarnC, p.ptuCritC)),
                 Triple("RDU", vs.rduTempC, Triple("rduTempC", p.rduWarnC, p.rduCritC)),
             ).forEach { (name, c, lim) ->
                 val lvl = tempLevel(c, lim.second, lim.third, avail(c, lim.first))
-                if (lvl.isAlert) add(VehicleAlert(hotTitle(name, lvl), temp(c), lvl, R.drawable.ic_tt_coolant, chip = "$name ${temp(c)}", temp = true))
+                if (lvl.isAlert) add(VehicleAlert(hotTitle(name, lvl), temp(c), lvl, R.drawable.ic_tt_coolant, chip = "$name ${temp(c)}", temp = true,
+                    subject = lim.first))
             }
             if (vs.hasTpmsData) {
                 // Same classification as THERMAL's tyre cards (tireLevel) — including over-inflation past High,
@@ -568,7 +581,9 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
         held = alerts
     }
     // The 3 s alert hold is for flicker between live frames — a dropped link replaces it at once.
-    val others = if (link == LinkUi.LIVE) held else emptyList()
+    val listed = if (link == LinkUi.LIVE) held else emptyList()
+    // Temperature alerts are named by the readiness verdict, not led as alerts here; they still count in "+N"
+    val others = listed.filterNot { it.temp }
     // Bluetooth with no device saved (#234): nothing to connect to — the action opens Settings to choose one
     if (setupProblem != null && (link == LinkUi.OFFLINE || link == LinkUi.FAILED)) {
         LinkActionRow("SELECT A BLUETOOTH DEVICE", "Open Settings to choose a Bluetooth device", accentAction = true, onConnect); return
@@ -591,9 +606,9 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
         heat -> null
         else -> others.firstOrNull()
     }
-    // "+N": other active conditions — alerts not shown, plus the verdict's other deciding / missing readings.
-    val moreCount = if (top == null) others.size + (if (heat || rtr.state == ThermalState.CHECKING) rtr.extraCount else 0)
-                    else others.size - 1 + (if (heat) 1 else 0)
+    // "+N": the same count as the VEHICLE panel's (#770) — alerts of the one list the headline does not name. A verdict
+    // headline names its first deciding sensor.
+    val moreCount = alertsBeyond(listed, top?.subject ?: rtr.deciding.firstOrNull()?.sensor?.tag)
     val shape = RoundedCornerShape(12.dp)
     val accent = LocalThemeAccent.current
     // Colour = state: orange at crit, amber at warn / forecast; warming is a normal phase (accent).
@@ -711,7 +726,10 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
             InstrumentLabel("VEHICLE")
             Spacer(Modifier.weight(1f))
             val summary = when {
-                st.alerts.isNotEmpty() -> st.alerts.first().title + if (st.alerts.size > 1) "  +${st.alerts.size - 1}" else ""
+                st.alerts.isNotEmpty() -> st.alerts.first().let { first ->
+                    val more = alertsBeyond(st.alerts, first.subject)
+                    first.title + if (more > 0) "  +$more" else ""
+                }
                 st.oilLvl == Level.NONE && st.fuelLvl == Level.NONE -> ""
                 // Held / aged readings are not a current all-clear: ALL NORMAL only when no cell is STALE
                 // (whenDisconnected + tempAvailFor 60 s decide that, as for the cells themselves).

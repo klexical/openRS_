@@ -277,7 +277,7 @@ import kotlin.math.roundToInt
 
         // ── CAR: the fault-code result is the headline; the card opens the Car sheet ──
         run {
-            val chgAvail = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
+            val chgAvail = chargeTargetAvail(vs)
             val chgShown = chgAvail == TempAvail.AVAILABLE || chgAvail == TempAvail.STALE
             val socAvail = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
             val socShown = socAvail == TempAvail.AVAILABLE || socAvail == TempAvail.STALE
@@ -778,7 +778,7 @@ import kotlin.math.roundToInt
                     TempAvail.AVAILABLE   -> null
                 }
                 fun shown(a: TempAvail) = a == TempAvail.AVAILABLE || a == TempAvail.STALE
-                val battVAvail    = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
+                val battVAvail    = chargeTargetAvail(vs)
                 val battAAvail    = scalarAvailFor(vs.batteryCurrentA > -900, vs.fieldLastUpdateMs["batteryCurrentA"]).whenDisconnected(vs.isConnected)
                 val battSocAvail  = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
                 val prefs by UserPrefsStore.prefs.collectAsState()
@@ -1270,4 +1270,14 @@ internal fun startStopLatchText(latched: Boolean?): String = when (latched) {
     true -> "SET"
     false -> "CLEAR"
     null -> "UNKNOWN"
+}
+
+/**
+ * GARAGE's charging-target figure (PCM 0x0304), the CAR card and the Car sheet alike: a reading only once its reply has
+ * been stamped (#770). `batteryVoltage` starts at 0.0, which the old `>= 0` test took for a reading, so a phone that had
+ * never connected showed "0.00 V" marked STALE.
+ */
+internal fun chargeTargetAvail(vs: VehicleState, now: Long = System.currentTimeMillis()): TempAvail {
+    val stamp = vs.fieldLastUpdateMs["batteryVoltage"]
+    return scalarAvailFor(vs.batteryVoltage >= 0 && (stamp ?: 0L) > 0L, stamp, now = now).whenDisconnected(vs.isConnected)
 }

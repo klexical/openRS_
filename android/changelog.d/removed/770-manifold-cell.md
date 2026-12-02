@@ -1,0 +1,1 @@
+- **THERMAL MANIFOLD cell** — Removed from the DETAIL panel: nothing decodes a manifold charge temperature, so it could only read "— —". ([#770](https://github.com/klexical/openRS_/issues/770))
