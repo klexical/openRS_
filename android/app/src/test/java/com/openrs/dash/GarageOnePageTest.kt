@@ -65,6 +65,7 @@ class GarageOnePageTest {
             n.children.forEach { walk(it) }
         }
         walk((compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
+        com.openrs.dash.testing.awaitIoAnswers()
         controller.pause().stop().destroy()
         idleFrames(8)
         return out
@@ -172,6 +173,7 @@ class GarageOnePageTest {
         }
         walk((compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
         val density = activity.resources.displayMetrics.density
+        com.openrs.dash.testing.awaitIoAnswers()
         controller.pause().stop().destroy()
         idleFrames(8)
         val title = boxes.getValue("Export logs")
