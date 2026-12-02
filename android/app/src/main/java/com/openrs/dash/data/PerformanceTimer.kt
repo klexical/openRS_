@@ -162,8 +162,8 @@ object PerformanceTimer {
                     if (cur == null || elapsed < cur) _best60Ms.value = elapsed
                 }
 
-                // 0-100 finish
-                if (speedKph >= SPEED_100_MPH_KPH) {
+                // 0-100 finish; past the time limit a run is kept only for its 0-60 split, and 100 mph then is no 0-100 time
+                if (speedKph >= SPEED_100_MPH_KPH && elapsed <= MAX_RUN_MS) {
                     hundred = true
                     val cur = _best100Ms.value
                     if (cur == null || elapsed < cur) _best100Ms.value = elapsed

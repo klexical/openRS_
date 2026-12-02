@@ -81,4 +81,16 @@ class PerformanceTimerLaunchTest {
         PerformanceTimer.finishAt60()
         assertEquals(5_200L, PerformanceTimer.result.value?.zeroTo60Ms)
     }
+
+    @Test fun `100 mph reached after the time limit is no 0-100 time - the 0-60 split can still be taken`() {
+        PerformanceTimer.arm()
+        frame(0.0); frame(4.0)
+        nowMs += 5_200L; frame(97.0)
+        nowMs += PerformanceTimer.MAX_RUN_MS; frame(165.0)
+        assertNull(PerformanceTimer.best100Ms.value)
+        assertEquals(State.RUNNING, PerformanceTimer.state.value)
+        PerformanceTimer.finishAt60()
+        assertEquals(5_200L, PerformanceTimer.result.value?.zeroTo60Ms)
+        assertNull(PerformanceTimer.result.value?.zeroTo100Ms)
+    }
 }
