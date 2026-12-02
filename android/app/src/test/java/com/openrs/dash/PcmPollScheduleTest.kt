@@ -40,7 +40,7 @@ class PcmPollScheduleTest {
         assertEquals(24_000L, slow.size * cycleMs)                        // 20 slow DIDs, as before #271
         assertTrue(slow.size * cycleMs <= ObdConstants.PCM_SLOW_REFRESH_MS)
         val b = PcmPollSchedule.nextBatch(slowIndex = 0, engineRunning = true, mapPoll = false)
-        assertEquals(f.size + 1, b.queries.size)
+        assertEquals(f.size + 2, b.queries.size)                          // + TIP's second request (#736)
         assertTrue(ObdConstants.PCM_QUERY_MAP !in b.queries)
     }
 
@@ -79,7 +79,7 @@ class PcmPollScheduleTest {
     @Test
     fun `engine running sends fast group then one slow DID`() {
         val b = PcmPollSchedule.nextBatch(slowIndex = 0, engineRunning = true)
-        assertEquals(fast + slow[0], b.queries)
+        assertEquals(PcmPollSchedule.tipTwice(fast) + slow[0], b.queries)
         assertEquals(ObdConstants.PCM_FAST_GAP_MS, b.gapMs)
         assertEquals(0L, b.idleAfterMs)
         assertEquals(1, b.nextSlowIndex)
@@ -111,5 +111,26 @@ class PcmPollScheduleTest {
     fun `out-of-range slow index wraps safely`() {
         val b = PcmPollSchedule.nextBatch(slowIndex = slow.size + 2, engineRunning = true)
         assertTrue(b.queries.last() == slow[2])
+    }
+
+    @Test
+    fun `engine running asks TIP twice per batch, before KR2, and every other fast DID once (#736)`() {
+        val tip = ObdConstants.PCM_QUERY_TIP_ACTUAL
+        val kr2 = ObdConstants.PCM_QUERY_KR_CYL2
+        for (recording in listOf(false, true)) {
+            val f = ObdConstants.pcmFastQueries(recording)
+            val q = PcmPollSchedule.nextBatch(slowIndex = 0, engineRunning = true, mapPoll = recording).queries
+            assertEquals(2, q.count { it == tip })
+            assertEquals(0, q.indexOf(tip))
+            assertEquals(q.indexOf(kr2) - 1, q.lastIndexOf(tip))
+            assertEquals(f + slow[0], q.toMutableList().also { it.removeAt(it.lastIndexOf(tip)) })
+            // TIP's two intervals in a batch, in slots: 4 / 5 not recording (9 slots), 5 / 5 recording (10 slots)
+            val gaps = listOf(q.lastIndexOf(tip), q.size - q.lastIndexOf(tip))
+            assertEquals(if (recording) listOf(5, 5) else listOf(4, 5), gaps)
+        }
+        // The engine-off sweep keeps every DID once
+        val off = PcmPollSchedule.nextBatch(slowIndex = 0, engineRunning = false, mapPoll = true).queries
+        assertEquals(off.size, off.toSet().size)
+        assertEquals(1_500L, PcmPollSchedule.recordingBatchMs())
     }
 }

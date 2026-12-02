@@ -148,9 +148,11 @@ object ObdConstants {
     /**
      * The fast group for this batch (#271, owner's final decision F1 "Only while recording"): while a drive is recording (not
      * paused), MAP 0xF40B joins it, so a wide-open-throttle drive gives a TIP / MAP pair every cycle — at the cost of one more
-     * 150 ms slot (1.35 s instead of 1.2 s per cycle). Otherwise MAP isn't polled at all. MAP goes directly after TIP actual,
-     * so a pair is one request apart (it was the last fast DID, ≥ 7 slots after TIP); the poller re-checks the recording
-     * state just before the MAP request (SlcanConnection).
+     * 150 ms slot (1.5 s instead of 1.35 s per cycle). Otherwise MAP isn't polled at all. MAP goes directly after the
+     * cycle's first TIP actual, so that pair is one request apart (it was the last fast DID, ≥ 7 slots after TIP); the poller
+     * re-checks the recording state just before the MAP request (SlcanConnection). TIP's second request of the cycle
+     * (#736, 5 slots later) has no MAP beside it: a recorded point taken after it holds a TIP up to 0.75 s newer than its
+     * MAP, so a TIP / MAP comparison uses steady readings, not a single point in a transient.
      */
     fun pcmFastQueries(mapPoll: Boolean): List<String> =
         if (mapPoll) listOf(PCM_QUERY_TIP_ACTUAL, PCM_QUERY_MAP) + (PCM_FAST_QUERIES - PCM_QUERY_TIP_ACTUAL)
