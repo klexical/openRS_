@@ -369,9 +369,16 @@ static bool frs_send_dm_button(void) {
         xSemaphoreGive(s_state_mutex);
     }
     if (st == FRS_DM_PRESS_ARMED) {
-        frs_dm_press_set(FRS_DM_PRESS_IDLE);
-        ESP_LOGW(TAG, "No live 0x305 frame in %d ms — drive mode press not sent", FRS_DM_PRESS_SYNC_WAIT_MS);
-        return false;
+        // Give up in the same hold that reads the state: a real frame arriving between two holds has already been
+        // answered with a pressed frame, and that press must be held, not reported as "not sent" (#694).
+        xSemaphoreTake(s_state_mutex, portMAX_DELAY);
+        st = s_state.dm_press;
+        if (st == FRS_DM_PRESS_ARMED) s_state.dm_press = FRS_DM_PRESS_IDLE;
+        xSemaphoreGive(s_state_mutex);
+        if (st == FRS_DM_PRESS_ARMED) {
+            ESP_LOGW(TAG, "No live 0x305 frame in %d ms — drive mode press not sent", FRS_DM_PRESS_SYNC_WAIT_MS);
+            return false;
+        }
     }
 
     // Hold: a pressed frame every 10 ms until the tail after the last held real frame has passed.

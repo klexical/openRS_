@@ -225,7 +225,7 @@ ui/
   MainActivity.kt         — 5-tab Compose host (DRIVE/PERF/THERMAL/TRIP/GARAGE) — v2.2.7 "Daylight" overhaul
                             Binds CanDataService via LocalBinder; passes callbacks to child composables
                             Location + BLE permissions; REC indicator + BT indicator in AppHeader
-                            Mode stage: the header control drops ModeStage over the page; Back / tab change closes it
+                            Mode stage: header control drops ModeStage over the page; Back / tab change / swipe up closes it
                             WiFi coexistence banner: warns when BLE active but phone connected to adapter WiFi
                             Header pill is the single always-on disconnected indicator (ConnectionBanner removed);
                             tapping it while live opens a "Disconnect from vehicle?" confirmation (only DISCONNECT

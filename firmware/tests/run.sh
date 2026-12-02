@@ -21,7 +21,7 @@ cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -I"$here/stubs" -I"$src"
    "$here/test_dm_abort.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" -o "$out/test_dm_abort"
 "$out/test_dm_abort"
 # #694: the drive-mode press sequence against a model of the car's mode list (every from/to pair, Track included).
-cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -DHOST_TWAI_CONTROL -I"$here/stubs" -I"$src" \
+cc -std=c99 -Wall -Wextra -Werror -Wno-unused-parameter -DHOST_TWAI_CONTROL -DHOST_SEM_GIVE_HOOK -I"$here/stubs" -I"$src" \
    "$here/test_dm_press.c" "$src/focusrs.c" "$src/focusrs_esc_plan.c" -o "$out/test_dm_press"
 "$out/test_dm_press"
 # #642: turning the start-stop kill on saves the setting and presses nothing (a blind press toggles).

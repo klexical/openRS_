@@ -18,14 +18,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  *    frame doesn't arrive inside the window reads NOT CONFIRMED with the car on the target;
  *  - the connection identity ([connectionId], the link's connection epoch) must not change while waiting: a reconnect is
  *    ConnectionLost even if the new link then reports the requested mode;
- *  - one request at a time in the app: a second one while a request is waiting is Busy, nothing sent.
+ *  - one request at a time in the app: a second one while a request is waiting is Busy, nothing sent;
+ *  - a request that may still be carried out ([FirmwareFailure.mayBeCarriedOut], #694) is watched by the same rule,
+ *    for the same window counted from the failure (an answer is given up after 5 s, longer than a short
+ *    press's whole window). Confirmed is [Outcome.Confirmed] with its failure named; nothing seen is that failure.
+ *    Nothing is sent again.
  * The observed CAN state stays authoritative; nothing here is persisted. The injection protocol itself is unchanged
  * — no guessed sequences until parked captures of the factory button exist.
  */
 object EscCommand {
     sealed interface Outcome {
         /** The last two 0x1C0 frames, both after the request, report the requested mode. */
-        data class Confirmed(val afterMs: Long) : Outcome
+        data class Confirmed(val afterMs: Long, val unanswered: String? = null) : Outcome
         /** The adapter accepted the request but two post-request frames didn't report it within [waitedMs]; [observed] = last state. */
         data class NotConfirmed(val observed: EscStatus, val waitedMs: Long) : Outcome
         /** The adapter (or another request in this app) is busy with an ESC change. */
@@ -84,10 +88,15 @@ object EscCommand {
             val link = connectionId()
             val requestedAt = clock()
             val result = api.setEscMode(mode)
+            var unanswered: String? = null
             result.exceptionOrNull()?.let { e ->
-                return if (e is BusyException) Outcome.Busy else Outcome.Failed(FirmwareFailure.textOf(e))   // fixed text (#604)
+                if (e is BusyException) return Outcome.Busy
+                val text = FirmwareFailure.textOf(e)   // fixed text (#604)
+                if (!FirmwareFailure.mayBeCarriedOut(text)) return Outcome.Failed(text)
+                unanswered = text
             }
-            val window = windowMs(from, target)
+            // An unanswered request's window starts when its failure came back: the adapter may have started then at the latest
+            val window = windowMs(from, target) + if (unanswered != null) clock() - requestedAt else 0L
             while (true) {
                 val vs = state()
                 val elapsed = clock() - requestedAt
@@ -95,9 +104,9 @@ object EscCommand {
                 val last = vs.fieldLastUpdateMs[CanDecoder.ESC_FRAME_TAG]
                 val prev = vs.fieldLastUpdateMs[CanDecoder.ESC_FRAME_PREV_TAG]
                 if (vs.escStatus == target && last != null && prev != null && last > requestedAt && prev > requestedAt) {
-                    return Outcome.Confirmed(elapsed)
+                    return Outcome.Confirmed(elapsed, unanswered)
                 }
-                if (elapsed >= window) return Outcome.NotConfirmed(vs.escStatus, elapsed)
+                if (elapsed >= window) return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(vs.escStatus, elapsed)
                 delay(POLL_MS)
             }
         } finally {
@@ -107,7 +116,8 @@ object EscCommand {
 
     /** One line for the diagnostic log. */
     fun describe(target: EscStatus, o: Outcome): String = when (o) {
-        is Outcome.Confirmed -> "CONFIRMED ${target.label} by two CAN 0x1C0 frames after the request (${o.afterMs} ms)"
+        is Outcome.Confirmed -> "CONFIRMED ${target.label} by two CAN 0x1C0 frames after the request (${o.afterMs} ms)" +
+            (o.unanswered?.let { " — the adapter's answer was missing ($it); nothing sent again" } ?: "")
         is Outcome.NotConfirmed -> "NOT CONFIRMED — adapter accepted ${target.label}, two 0x1C0 frames after the request didn't report it " +
             "in ${o.waitedMs} ms (car reports ${o.observed.label})"
         Outcome.Busy -> "BUSY — an ESC change is already in progress"

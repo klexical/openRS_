@@ -37,6 +37,15 @@ object FirmwareFailure {
     const val LINK_DEFAULTS = "The adapter takes no drive-mode or ESC commands until its Wi-Fi password and " +
         "Bluetooth PIN are changed from the defaults (adapter settings page)."
 
+    /**
+     * True for the one failure after which the request may still be carried out and the car can still be watched
+     * (#694): no answer in time after the write went out ([NO_REPLY]). The drive-mode and ESC flows then watch the car
+     * and send nothing again. A Bluetooth write whose delivery is unknown ([MAYBE_NOT_DELIVERED]) is not one: that
+     * write closes the link, and a confirmation counts only on the link the request went out on, so it fails at
+     * once as before (`BleCommandSendFailureTest`). Every other failure is a refusal or never left the phone.
+     */
+    fun mayBeCarriedOut(text: String): Boolean = text == NO_REPLY
+
     /** A reply whose status was not 200: the code's three digits only, or [UNEXPECTED_REPLY] for a line with none. */
     fun http(code: Int?): String = code?.let { "The adapter refused the command (HTTP $it)" } ?: UNEXPECTED_REPLY
 
@@ -171,7 +180,7 @@ object FirmwareApi {
 
     /** A failed request's fixed text by the exception's kind; its message is never read (#604). */
     private fun failureText(e: Exception): String = when (e) {
-        is java.net.SocketTimeoutException -> FirmwareFailure.NO_REPLY
+        is java.net.SocketTimeoutException -> FirmwareFailure.NO_REPLY   // a read timeout only: post() turns a connect timeout into NOT_REACHED
         is WicanApi.ReplyHeadTooLongException -> FirmwareFailure.UNEXPECTED_REPLY
         is java.io.IOException -> FirmwareFailure.NOT_REACHED
         else -> FirmwareFailure.FAILED
@@ -203,7 +212,10 @@ object FirmwareApi {
             val socket = wifi?.socketFactory?.createSocket() ?: Socket()
 
             socket.use { s ->
-                s.connect(InetSocketAddress(hostname, port), 3_000)
+                // A connection never made is "not reached", not "no answer": NO_REPLY means the request was written,
+                // and the drive-mode flow watches the car on it (#694).
+                try { s.connect(InetSocketAddress(hostname, port), 3_000) }
+                catch (_: java.net.SocketTimeoutException) { throw java.net.ConnectException() }
                 s.soTimeout = 5_000
 
                 val request = "POST /api/frs HTTP/1.1\r\n" +
