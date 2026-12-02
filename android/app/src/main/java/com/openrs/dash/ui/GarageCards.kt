@@ -96,6 +96,8 @@ const val EXPORT_LOGS_FOOT = "One file. You choose where it goes."
                 val action = row.action
                 val label = row.actionLabel
                 if (action != null && label != null) {
+                    // Opening the research run's sheet asks the car nothing, so it is never off
+                    @Suppress("NAME_SHADOWING") val actionsEnabled = actionsEnabled || action == ExportLogContents.Action.RESEARCH
                     Spacer(Modifier.width(8.dp))
                     Box(
                         Modifier.heightIn(min = 48.dp).padding(vertical = 6.dp)

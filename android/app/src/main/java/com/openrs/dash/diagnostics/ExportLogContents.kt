@@ -15,7 +15,7 @@ object ExportLogContents {
     enum class State { READY, MISSING, NONE }
 
     /** What a row's button does: the card passes it back, and GARAGE starts the scan. */
-    enum class Action { SCAN }
+    enum class Action { SCAN, RESEARCH }
 
     data class Row(val state: State, val title: String, val detail: String, val action: Action? = null, val actionLabel: String? = null)
 
@@ -30,6 +30,7 @@ object ExportLogContents {
     const val SCAN_TITLE = "Fault-code scan"
     const val DRIVE_TITLE = "Drive being recorded"
     const val LATEST_DRIVE_TITLE = "Latest drive"
+    const val RESEARCH_TITLE = "Research run"
     const val CRASH_TITLE = "Crash records"
 
     fun of(
@@ -43,6 +44,9 @@ object ExportLogContents {
         latestDrive: String? = null,
         crashCount: Int,
         validationIssues: Int,
+        /** The process's research run and the current session's start: a run of an earlier session is not in this export. */
+        research: ResearchRun.State = ResearchRun.State(),
+        sessionStartMs: Long = 0L,
     ): Contents {
         val log = if (sessionMs > 0L || logLines > 0L)
             Row(State.READY, LOG_TITLE, "This session · ${DiagnosticLogger.formatDuration(sessionMs)}")
@@ -78,7 +82,25 @@ object ExportLogContents {
             1 -> Row(State.READY, CRASH_TITLE, "1 included")
             else -> Row(State.READY, CRASH_TITLE, "$crashCount included")
         }
-        return Contents(listOf(log, scanRow, drive, crash), validationIssues)
+        return Contents(listOf(log, scanRow, drive, researchRow(research, sessionStartMs), crash), validationIssues)
+    }
+
+    /**
+     * The research run's row: optional (never counted as missing), and READY only for a run of this session, whose
+     * probe records the export holds. The button opens the run's sheet in every state.
+     */
+    fun researchRow(research: ResearchRun.State, sessionStartMs: Long): Row {
+        val mine = research.sessionStartMs == sessionStartMs && sessionStartMs > 0L
+        return when {
+            research.running -> Row(State.NONE, RESEARCH_TITLE, "Running · ${research.asked} reads so far", Action.RESEARCH, "OPEN")
+            research.phase == ResearchRun.Phase.DONE && mine && research.asked > 0 -> {
+                val answered = research.targets.count { it.found + it.refused > 0 }
+                val how = if (research.end == ResearchRun.End.COMPLETE) "" else " · not finished"
+                Row(State.READY, RESEARCH_TITLE, "$answered of ${research.targets.size} module addresses answered · ${research.asked} reads$how",
+                    Action.RESEARCH, "OPEN")
+            }
+            else -> Row(State.NONE, RESEARCH_TITLE, "Not run · finds which modules and readings answer", Action.RESEARCH, "OPEN")
+        }
     }
 
     /** The word for a scan that ended before it had asked every module; null for one that ran to its end. */

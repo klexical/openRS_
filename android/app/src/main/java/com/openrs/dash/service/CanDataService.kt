@@ -241,6 +241,51 @@ class CanDataService : Service() {
         return conn.sendRawQuery(responseId, frame, timeoutMs)
     }
 
+    /**
+     * Starts the research run (#708) on the service's scope, so it outlives the screen: the quick pass over every module
+     * address, or the deep sweep of [module]. Returns why it did not start, or null when it did. The run stops itself
+     * when the car moves; [com.openrs.dash.diagnostics.ResearchRun.requestStop] stops it by hand.
+     */
+    fun startResearchRun(depth: com.openrs.dash.diagnostics.ResearchDepth, module: String? = null): com.openrs.dash.diagnostics.ResearchRun.Refusal? {
+        val run = com.openrs.dash.diagnostics.ResearchRun.shared
+        com.openrs.dash.data.ForscanCatalog.load(this)
+        val targets = when (depth) {
+            com.openrs.dash.diagnostics.ResearchDepth.QUICK -> com.openrs.dash.diagnostics.ResearchPlan.quick(com.openrs.dash.data.ForscanCatalog.catalog)
+            com.openrs.dash.diagnostics.ResearchDepth.DEEP -> listOfNotNull(module?.let { com.openrs.dash.diagnostics.ResearchPlan.deep(it) })
+        }
+        val stationary: () -> Boolean? = {
+            com.openrs.dash.data.DriveState.freshSpeedKph(OpenRSDashApp.instance.vehicleState.value, System.currentTimeMillis())?.let { it <= 0.0 }
+        }
+        val vs = OpenRSDashApp.instance.vehicleState.value
+        val scanning = DiagnosticLogger.lastDtcScan?.status == com.openrs.dash.data.DtcScanStatus.RUNNING
+        run.claim(depth, targets, connected = vs.isConnected && connection != null && targets.isNotEmpty(),
+            demo = DemoMode.isActive, scanning = scanning, stationary = stationary())?.let { return it }
+        scope.launch {
+            run.run(com.openrs.dash.diagnostics.ResearchRun.Io(
+                sendRawQuery = { responseId, frame, timeoutMs -> sendRawQuery(responseId, frame, timeoutMs) },
+                scanFaultCodes = { researchFaultCodeScan() },
+                stationary = stationary,
+            ))
+        }
+        return null
+    }
+
+    /** One fault-code scan for the research run, published as the session's record like a scan from GARAGE (#215). */
+    private suspend fun researchFaultCodeScan(): DtcScanResult? {
+        val ledger = DiagnosticLogger.dtcScans
+        val ticket = ledger.begin("research", com.openrs.dash.diagnostics.DtcScanner.MODULES.map { it.name }, System.currentTimeMillis())
+        return try {
+            scanDtcs { name, status -> ledger.progress(ticket, name, status) }
+                .also { ledger.complete(ticket, it, System.currentTimeMillis()) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            ledger.interrupt(ticket, System.currentTimeMillis(), "research run cancelled")
+            throw e
+        } catch (e: Exception) {
+            ledger.fail(ticket, System.currentTimeMillis(), com.openrs.dash.diagnostics.LogText.sanitizeReason(e))
+            null
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onCreate() {

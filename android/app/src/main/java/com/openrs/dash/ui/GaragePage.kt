@@ -29,6 +29,7 @@ fun GaragePage(
     requestCaptureOn: Boolean = false,
     onRequestCapture: ((Boolean) -> Boolean)? = null,
     onResetSession: () -> Unit = {},
+    onResearchStart: ((com.openrs.dash.diagnostics.ResearchDepth, String?) -> com.openrs.dash.diagnostics.ResearchRun.Refusal?)? = null,
 ) {
     DiagPage(
         lines = debugLines,
@@ -41,6 +42,7 @@ fun GaragePage(
         requestCaptureOn = requestCaptureOn,
         onRequestCapture = onRequestCapture,
         onResetSession = onResetSession,
+        onResearchStart = onResearchStart,
         snackbarHostState = snackbarHostState,
         afterDtcScanner = { extras -> GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState, adapterExtras = extras) },
     )

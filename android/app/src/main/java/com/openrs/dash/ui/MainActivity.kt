@@ -463,6 +463,7 @@ class MainActivity : ComponentActivity() {
                                                     requestCaptureOn = requestCaptureOn,
                                                     onRequestCapture = service?.let { svc -> { on: Boolean -> svc.setRequestCapture(on) } },
                                                     onResetSession = { service?.resetSession() },
+                                                    onResearchStart = service?.let { svc -> { depth, module -> svc.startResearchRun(depth, module) } },
                                                 )
                                             }
                                         }
