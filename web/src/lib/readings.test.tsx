@@ -34,7 +34,7 @@ describe('chart readings: missing → gap (null), genuine zero → 0', () => {
   it('zeros and real negative readings are kept', () => {
     expect(tempReading(0)).toBe(0)
     expect(tempReading(-20)).toBe(-20)          // a cold morning, not a sentinel
-    expect(pctReading(0)).toBe(0)               // empty tank / closed throttle / flat tyre
+    expect(pctReading(0)).toBe(0)               // closed throttle / flat tyre
     expect(numReading(0)).toBe(0)
     expect(numReading(-5.2)).toBe(-5.2)         // vacuum
   })
@@ -43,12 +43,13 @@ describe('chart readings: missing → gap (null), genuine zero → 0', () => {
     const rows = tripChartData([
       pt({ ts: 1000, rpm: 0, throttlePct: 0 }),
       pt({ ts: 2000, rpm: 3200, throttlePct: 45, coolantC: 0, oilTempC: 88, fuelPct: 0, tirePressLF: 32.5, tireTempLF: 0 }),
-      pt({ ts: 3000, rpm: 3300, oilTempC: NaN }),
+      pt({ ts: 3000, rpm: 3300, oilTempC: NaN, fuelPct: 0.4 }),
     ])
     expect(rows.map((r) => r.ts)).toEqual([0, 1, 2])
     expect(rows[0]).toMatchObject({ rpm: 0, throttlePct: 0, coolantC: null, oilTempC: null, fuelPct: null, tirePressLF: null, tireTempLF: null })
-    expect(rows[1]).toMatchObject({ coolantC: 0, oilTempC: 88, fuelPct: 0, tirePressLF: 32.5, tireTempLF: 0, throttlePct: 45 })
-    expect(rows[2]).toMatchObject({ oilTempC: null, throttlePct: null })
+    // #523: fuel 0.0 is the app's value before 0x380 arrives (older exports wrote it), so it is a gap, not an empty tank
+    expect(rows[1]).toMatchObject({ coolantC: 0, oilTempC: 88, fuelPct: null, tirePressLF: 32.5, tireTempLF: 0, throttlePct: 45 })
+    expect(rows[2]).toMatchObject({ oilTempC: null, throttlePct: null, fuelPct: 0.4 })
     expect(Object.values(rows[0]).every((v) => v === null || typeof v === 'number')).toBe(true)
   })
 
@@ -57,14 +58,15 @@ describe('chart readings: missing → gap (null), genuine zero → 0', () => {
     expect(row).toEqual({ ts: 0, coolantC: null, oilTempC: 95, rduTempC: null, ptuTempC: null })
   })
 
-  it('a real app export whose readings are all 0.0 keeps every one of them', async () => {
+  it('a real app export whose readings are all 0.0 keeps every one of them except fuel (#523)', async () => {
     const name = 'drive-nogps-telemetry.zip'
     const s = await importZip(new File([readFileSync(FIXTURES + name)], name))
     const rows = tripChartData(s.trip!.points)
     expect(rows).toHaveLength(3)
     for (const r of rows) {
       expect(r.rpm).toBe(5000)
-      for (const k of ['coolantC', 'oilTempC', 'fuelPct', 'throttlePct', 'tirePressLF', 'tireTempRR', 'speedKph']) expect(r[k]).toBe(0)
+      for (const k of ['coolantC', 'oilTempC', 'throttlePct', 'tirePressLF', 'tireTempRR', 'speedKph']) expect(r[k]).toBe(0)
+      expect(r.fuelPct).toBeNull()               // fuel 0.0 is not yet received (can-decoding.md)
     }
   })
 })

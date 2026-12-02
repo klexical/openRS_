@@ -210,6 +210,22 @@ describe('importZip', () => {
     expect(session.trip!.summary.fuelUsedL).toBeCloseTo(1.992, 3)
   })
 
+  // #523: an export made before the fix (stable 2.2.6, early nightlies) wrote 0.0 for a fuel level not yet received;
+  // the app reads a level at or below 0 as no reading (can-decoding.md, "Fuel level 0.0 or below is not yet received")
+  it('fuel used from the CSV alone: 0.0 fuel rows from an older export are no reading', async () => {
+    const csv = [
+      ANDROID_CSV_HEADER,
+      makeAndroidCsvRow(1000000, { fuel_pct: '0.0' }),
+      makeAndroidCsvRow(1001000, { fuel_pct: '0.0' }),
+      makeAndroidCsvRow(1002000, { fuel_pct: 80 }),
+      makeAndroidCsvRow(1003000, { fuel_pct: 78 }),
+      makeAndroidCsvRow(1004000, { fuel_pct: 76 }),
+    ].join('\n')
+
+    const session = await importZip(await buildZipFile({ 'drive_fuel_zero.csv': csv }))
+    expect(session.trip!.summary.fuelUsedL).toBeCloseTo(1.992, 3)
+  })
+
   it('handles sentinel values for temperatures', async () => {
     const csv = [
       CSV_HEADER,

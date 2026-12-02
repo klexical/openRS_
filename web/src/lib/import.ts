@@ -10,6 +10,7 @@ import { parseExportSchemaVersion } from './exportSchema'
 import { haversine, recordedDistanceKm } from './distance'
 import { parseDidInventory } from './didInventory'
 import { parseThermalRecord } from './thermalRecord'
+import { fuelReading } from './readings'
 
 /** Thrown when an imported ZIP cannot be parsed — named with its file by the import action (lib/importFiles.ts). */
 export class ImportError extends Error {
@@ -727,7 +728,7 @@ function avg(arr: number[]): number {
 const FOCUS_RS_TANK_LITRES = 49.8
 
 function computeFuelUsedL(points: TripPoint[]): number {
-  const validFuel = points.map((p) => p.fuelPct).filter((v) => v >= 0)
+  const validFuel = points.map((p) => p.fuelPct).filter((v) => fuelReading(v) != null)   // 0.0 is no reading (#523)
   if (validFuel.length < 2) return 0
   const delta = validFuel[0] - validFuel[validFuel.length - 1]
   return delta > 0 ? (delta / 100) * FOCUS_RS_TANK_LITRES : 0
