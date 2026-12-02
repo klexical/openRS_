@@ -225,8 +225,7 @@ ui/
   MainActivity.kt         — 5-tab Compose host (DRIVE/PERF/THERMAL/TRIP/GARAGE) — v2.2.7 "Daylight" overhaul
                             Binds CanDataService via LocalBinder; passes callbacks to child composables
                             Location + BLE permissions; REC indicator + BT indicator in AppHeader
-                            Mode stage: the header control drops ModeStage over the page; Back / tab change / a swipe up
-                            closes it
+                            Mode stage: header control drops ModeStage over the page; Back / tab change / swipe up closes it
                             WiFi coexistence banner: warns when BLE active but phone connected to adapter WiFi
                             Header pill is the single always-on disconnected indicator (ConnectionBanner removed);
                             tapping it while live opens a "Disconnect from vehicle?" confirmation (only DISCONNECT
@@ -295,7 +294,7 @@ ui/
   DemoControls.kt         — Debug demo UI: DemoControlStrip (under header), DemoBadge, demoInk() (DAY-legible amber),
                             telemetrySessionKey() — key for UI-held sparkline/G-trail buffers
   ModeStage.kt            — Mode stage (mode + ESC screen): N/S/T/D one tap, ESC Off 1 s hold, Ford's table, the #252 S5
-                            wrong-landing offer. ModeStageRules (pure rules, StageSwipeUp: the swipe-up close), ModeStageScene (the picture),
+                            wrong-landing offer. ModeStageRules (pure rules), ModeStageScene (the picture),
                             ModeStageHeader (HeaderModeControl + worst-case copies for HeaderRow, #283)
   AppSettings.kt          — SharedPreferences wrapper; prefs file: "openrs_settings"
                             adapterType ("MEATPI_USB"/"MEATPI_PRO") + connectionMethod ("WIFI"/"BLUETOOTH")
