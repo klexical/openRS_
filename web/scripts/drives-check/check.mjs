@@ -131,25 +131,27 @@ await page.waitForFunction(() => location.hash.startsWith('#/drive/'))
 await settle(page)
 const driveHash = await page.evaluate(() => location.hash)
 check(await h1(page) === firstName, `Enter on a row opens that drive (${driveHash.slice(0, 16)}…, "${await h1(page)}")`)
-// the views of the drive by keyboard: Tab to Trip, Space
-let onTrip = false
-for (let i = 0; i < 10 && !onTrip; i++) {
+// a drive opens on its first view, Overview (#416 ticket 6, #740); its views by keyboard: Tab to Engine, Space
+const pressed = (name) => page.getByRole('navigation', { name: 'Views of this drive' }).getByRole('button', { name, exact: true }).getAttribute('aria-pressed')
+check(await pressed('Overview') === 'true', 'a drive opens on Overview, its first view')
+let onEngine = false
+for (let i = 0; i < 10 && !onEngine; i++) {
   await page.keyboard.press('Tab')
-  onTrip = await page.evaluate(() => document.activeElement?.textContent === 'Trip')
+  onEngine = await page.evaluate(() => document.activeElement?.textContent === 'Engine')
 }
 await page.keyboard.press('Space')
 await settle(page)
-check(onTrip && await page.getByRole('button', { name: 'Trip' }).getAttribute('aria-pressed') === 'true', 'Tab and Space choose the Trip view of the drive')
-// the view is in the address (#416 ticket 2): choosing Trip added a Back step, and a reload keeps Trip
-check(await page.evaluate(() => location.hash) === `${driveHash}/trip`, 'the address names the Trip view')
+check(onEngine && await pressed('Engine') === 'true', 'Tab and Space choose the Engine view of the drive')
+// the view is in the address (#416 ticket 2): choosing Engine added a Back step, and a reload keeps Engine
+check(await page.evaluate(() => location.hash) === `${driveHash}/engine`, 'the address names the Engine view')
 await page.reload()
 await page.waitForFunction(() => document.querySelector('main h1')?.textContent !== 'Opening the drive…')
-check(await h1(page) === firstName && await page.evaluate(() => location.hash) === `${driveHash}/trip` &&
-  await page.getByRole('button', { name: 'Trip' }).getAttribute('aria-pressed') === 'true', 'a reload on the drive\'s address shows that drive, in the same view')
+check(await h1(page) === firstName && await page.evaluate(() => location.hash) === `${driveHash}/engine` &&
+  await pressed('Engine') === 'true', 'a reload on the drive\'s address shows that drive, in the same view')
 await page.goBack()
 await page.waitForFunction((h) => location.hash === h, driveHash)
 await settle(page)
-check(await page.getByRole('button', { name: 'Dashboard' }).getAttribute('aria-pressed') === 'true', 'Back returns to the drive\'s first view')
+check(await pressed('Overview') === 'true', 'Back returns to the drive\'s first view')
 await page.goBack()
 await page.waitForSelector('.a-row')
 check(await page.evaluate(() => location.hash) === '', 'Back again returns to the list')
@@ -252,8 +254,9 @@ await page.waitForSelector('#file-input', { state: 'attached', timeout: 15000 })
 await page.setInputFiles('#file-input', 'src/lib/__fixtures__/android-exports/diag-snapshot-release.zip')
 await page.waitForFunction(() => location.hash.startsWith('#/drive/'), null, { timeout: 20000 })   // a single import lands on it
 await page.waitForSelector('.a-notchecked', { timeout: 15000 })
-const snapLine = await page.locator('.a-notchecked').innerText()
-check(/^Warnings not checked: this import has no fault-code scan\.$/.test(snapLine), `a diagnostic snapshot's page names what it lacks ("${snapLine}")`)
+// the page may name more than one thing it did not check (#740): the fault-code line is one of them, word for word
+const snapLines = await page.locator('.a-notchecked').allInnerTexts()
+check(snapLines.includes('Warnings not checked: this import has no fault-code scan.'), `a diagnostic snapshot's page names what it lacks (${JSON.stringify(snapLines)})`)
 await page.goto(home)
 await page.waitForSelector('.a-row')
 const snapRow = page.locator('.a-row.is-session')
