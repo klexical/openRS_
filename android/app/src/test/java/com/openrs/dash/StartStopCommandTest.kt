@@ -33,9 +33,9 @@ class StartStopCommandTest {
 
     private var vs = VehicleState(isConnected = true)
     private var gen = 1
-    /** One 0x2D8 frame: byte 0 0x84 when [off] (bit 7 set), 0x04 when on (the owner's export's two values). */
+    /** One 0x2D8 frame: byte 0 bit 7 set when [off], clear when on; every other bit zero. */
     private fun frame(off: Boolean) {
-        vs = CanDecoder.decode(0x2D8, byteArrayOf(if (off) 0x84.toByte() else 0x04, 0x5C), vs)!!
+        vs = CanDecoder.decode(0x2D8, byteArrayOf(if (off) 0x80.toByte() else 0x00, 0), vs)!!
     }
     /** The car sending 0x2D8 every 150 ms (the owner's export) until [untilMs]. */
     private fun TestScope.broadcast(off: () -> Boolean, untilMs: Long = 20_000L) = launch {
@@ -51,8 +51,19 @@ class StartStopCommandTest {
         launch { delay(1_300L); off = true }                              // firmware read + press + the flip
         val api = Api()
         val o = run(api, on = false)
-        assertTrue("$o", o is StartStopCommand.Outcome.Confirmed && o.afterMs in 1_300L..1_500L)
+        assertTrue("$o", o is StartStopCommand.Outcome.Confirmed && o.afterMs in 1_700L..1_900L)
         assertEquals(listOf(false), api.sent)
+        bus.cancel()
+    }
+
+    @Test fun `a flip that does not hold — not confirmed`() = runTest {
+        // A press the car counts twice: 0x2D8 flips, then flips back 300 ms later
+        var off = false
+        frame(off)
+        val bus = broadcast({ off })
+        launch { delay(1_300L); off = true; delay(300L); off = false }
+        val o = run(Api(), on = false)
+        assertTrue("$o", o is StartStopCommand.Outcome.NotConfirmed)
         bus.cancel()
     }
 

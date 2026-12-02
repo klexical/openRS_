@@ -9,12 +9,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * ([com.openrs.dash.data.StartStop.latched]: set = switched off, the button lit). The app sends nothing while that state
  * is unknown or already the one asked for; the firmware also reads 0x2D8 itself and presses the 0x260 button at most
  * once. The adapter's OK is acceptance only: success is the car reading the asked state on the same connection within
- * [WINDOW_MS]. Since a request goes out only while the car reads the other state, reading the asked state later can only
- * follow a change after the request. One request at a time in the app.
+ * [WINDOW_MS], held for [HOLD_MS] (a press the car counts twice flips the bit and flips it back; the firmware needs two
+ * 0x2D8 frames in a row too). Since a request goes out only while the car reads the other state, reading the asked state
+ * later can only follow a change after the request. One request at a time in the app.
  */
 object StartStopCommand {
     sealed interface Outcome {
-        /** 0x2D8 reads the asked state. */
+        /** 0x2D8 reads the asked state and held it for [HOLD_MS]. */
         data class Confirmed(val afterMs: Long) : Outcome
         /** Accepted, but 0x2D8 still read the other state when [waitedMs] ran out. */
         data class NotConfirmed(val waitedMs: Long) : Outcome
@@ -37,6 +38,8 @@ object StartStopCommand {
      * 0x2D8 frame (about every 150 ms in the owner's export) to reach the app. Reaching the end is NOT CONFIRMED.
      */
     const val WINDOW_MS = 3_300L
+    /** How long 0x2D8 must keep reading the asked state: more than two frames at the export's 150 ms. */
+    const val HOLD_MS = 400L
     private const val POLL_MS = 100L
 
     private val inFlight = AtomicBoolean(false)
@@ -59,12 +62,18 @@ object StartStopCommand {
             api.setStartStop(on).exceptionOrNull()?.let { e ->
                 return if (e is BusyException) Outcome.Busy else Outcome.Failed(FirmwareFailure.textOf(e))   // fixed text (#604)
             }
+            var heldSince = -1L
             while (true) {
                 val vs = state()
                 val elapsed = clock() - requestedAt
                 if (!vs.isConnected || connectionId() != link) return Outcome.ConnectionLost
-                if (vs.startStop.latched == wantLatched) return Outcome.Confirmed(elapsed)
-                if (elapsed >= WINDOW_MS) return Outcome.NotConfirmed(elapsed)
+                if (vs.startStop.latched == wantLatched) {
+                    if (heldSince < 0) heldSince = elapsed
+                    if (elapsed - heldSince >= HOLD_MS) return Outcome.Confirmed(elapsed)
+                } else {
+                    heldSince = -1L
+                }
+                if (elapsed >= WINDOW_MS + HOLD_MS || (heldSince < 0 && elapsed >= WINDOW_MS)) return Outcome.NotConfirmed(elapsed)
                 delay(POLL_MS)
             }
         } finally {
