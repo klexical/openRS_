@@ -55,9 +55,12 @@ object StartStopCommand {
     ): Outcome {
         if (api == null || !supported()) return Outcome.Unsupported
         val wantLatched = !on   // latched = switched off
-        val now = state().startStop.latched ?: return Outcome.Refused
+        state().startStop.latched ?: return Outcome.Refused
         if (!inFlight.compareAndSet(false, true)) return Outcome.Busy
         try {
+            // #720: any wait inside the sender happens here, before the starting state and the request time are read
+            api.readyToSend()
+            val now = state().startStop.latched ?: return Outcome.Refused
             val link = connectionId()
             val requestedAt = clock()
             api.setStartStop(on).exceptionOrNull()?.let { e ->

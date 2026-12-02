@@ -402,4 +402,19 @@ class BleCommandSendFailureTest {
         assertTrue("the #628 request time ($stamped) is the held command's own write ($secondWriteAt), not the call",
             secondWriteAt - stamped in 0L..100L)
     }
+
+    @Test fun `start-stop asked right after an unanswered command - its window starts at its own write and 0x2D8 confirms`() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        car = car.copy(startStop = com.openrs.dash.data.StartStop(latched = false))    // synthetic: 0x2D8 reads start-stop on
+        link.first.replyAfterMs = null
+        assertEquals(com.openrs.dash.can.FirmwareFailure.NO_REPLY, api.setDriveMode(1).exceptionOrNull()?.message)
+
+        link.first.replyAfterMs = 50L
+        afterWrite(link, 2, 1_500L) { car = car.copy(startStop = car.startStop.copy(latched = true)) }   // the car flips 1.5 s after the write
+        val outcome = com.openrs.dash.can.StartStopCommand.execute(api, on = false, state = { car }, connectionId = { 1 },
+            clock = { testScheduler.currentTime }, supported = { true })
+        assertTrue("$outcome", outcome is com.openrs.dash.can.StartStopCommand.Outcome.Confirmed)
+        assertTrue("timed from its own write: $outcome", (outcome as com.openrs.dash.can.StartStopCommand.Outcome.Confirmed).afterMs < 2_500L)
+    }
 }
