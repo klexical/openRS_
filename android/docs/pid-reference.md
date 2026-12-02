@@ -45,7 +45,7 @@ The following PCM Mode 22 PIDs are polled by the app every 30 seconds via ISO-TP
 | PID | Name | Request | Bytes | Formula | Unit | Priority | Source |
 |-----|------|---------|-------|---------|------|----------|--------|
 | 0xF434 | AFR Actual | `22F434` | 2 | (A×256+B) × 0.0004486 | :1 | 1 | DigiCluster |
-| 0xF444 | AFR Desired | `22F444` | 1 | A × 0.1144 | :1 | 2 | DigiCluster |
+| 0xF444 | AFR Desired | `22F444` | 2 | (A×256+B) × 0.0004486 | :1 | 2 | DigiCluster (DID); both bytes, #721 |
 | 0x093C | ETC Angle Actual | `22093C` | 2 | (A×256+B) × (100/8192) | % | 1 | DigiCluster |
 | 0x091A | ETC Angle Desired | `22091A` | 2 | (A×256+B) × (100/8192) | % | 2 | DigiCluster |
 | 0x033E | TIP Actual | `22033E` | 2 | (A×256+B) / 128 | kPa absolute | 1 | DigiCluster; FORScan catalog `TCBP` — see *Boost / TIP pressure* below |
