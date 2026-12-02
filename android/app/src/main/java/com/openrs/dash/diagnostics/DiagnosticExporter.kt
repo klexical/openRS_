@@ -65,8 +65,8 @@ object DiagnosticExporter {
     private val _exportProgress = MutableStateFlow<ExportProgress>(ExportProgress.Idle)
     val exportProgress: StateFlow<ExportProgress> = _exportProgress.asStateFlow()
 
-    /** GARAGE's message bar text when a snapshot export fails (owner's wording). */
-    const val SNAPSHOT_EXPORT_FAILED = "Log export failed. Nothing was shared."
+    /** GARAGE's message bar text when its export (Export logs) fails (owner's wording). */
+    const val SNAPSHOT_EXPORT_FAILED = "Snapshot export failed. Nothing was shared."
 
     /** How long TRIP keeps EXPORT FAILED on screen before clearing it. */
     const val EXPORT_FAILED_SHOWN_MS = 3_000L

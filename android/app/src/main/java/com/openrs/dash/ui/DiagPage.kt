@@ -49,7 +49,9 @@ import androidx.compose.ui.unit.sp
 import com.openrs.dash.data.ChargeTarget
 import com.openrs.dash.data.DtcProgressCallback
 import com.openrs.dash.data.DtcResult
+import com.openrs.dash.data.DtcScanRecord
 import com.openrs.dash.data.DtcScanResult
+import com.openrs.dash.data.DtcScanStatus
 import com.openrs.dash.data.DtcStatus
 import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.data.VehicleState
@@ -245,10 +247,14 @@ import kotlin.math.roundToInt
 
         // ── Export logs: what the export will hold, then the one export button (GARAGE opens here) ──
         val driveState by com.openrs.dash.OpenRSDashApp.instance.driveState.collectAsState()
-        val crashCount = remember(carSheetOpen) { DiagnosticExporter.crashFiles(ctx).size }
+        var crashesCleared by remember { mutableStateOf(0) }
+        val crashCount = remember(crashesCleared) { DiagnosticExporter.crashFiles(ctx).size }
+        // One read of the session's scan record for both cards: the export row and the CAR headline say the same thing,
+        // also on a page composed after the scan (another tab visited, or the scan made on connect)
+        val scanRecord = DiagnosticLogger.lastDtcScan
         val contents = ExportLogContents.of(
             connected = vs.isConnected, sessionMs = sessionMs, logLines = DiagnosticLogger.slcanLineCount,
-            scan = DiagnosticLogger.lastDtcScan, scanning = dtcScanning, driveRecording = driveState.isRecording,
+            scan = scanRecord, scanning = dtcScanning, driveRecording = driveState.isRecording,
             crashCount = crashCount, validationIssues = issueCount,
         )
         ExportLogsCard(
@@ -276,7 +282,7 @@ import kotlin.math.roundToInt
             val socAvail = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
             val socShown = socAvail == TempAvail.AVAILABLE || socAvail == TempAvail.STALE
             GarageCarCard(
-                headline = carHeadline(dtcScanResult, dtcScanning, dtcScanElapsed, vs.isConnected),
+                headline = carHeadline(scanRecord, dtcScanning, dtcScanElapsed, vs.isConnected),
                 readouts = listOf(
                     // PCM 0x0304 as reported, the charging target (#365): the same label as the Car sheet's BATTERY panel
                     Readout(ChargeTarget.DIAG_LABEL, if (chgShown) "${"%.2f".format(vs.batteryVoltage)} V" else "— —",
@@ -897,7 +903,7 @@ import kotlin.math.roundToInt
                 Spacer(Modifier.height(Tokens.SectionGap))
                 InstrumentLabel("CRASH HISTORY")
                 Spacer(Modifier.height(6.dp))
-                CrashHistorySection()
+                CrashHistorySection(onCleared = { crashesCleared++ })
             }
         }
 
@@ -1093,14 +1099,16 @@ internal fun ignitionStatusLabel(v: Int): String = when (v) {
  * The CAR card's headline. "No fault codes" only when every module gave a valid reply: a module whose codes are unknown is
  * named, and a scan no module answered says nothing about codes (#215).
  */
-internal fun carHeadline(result: DtcScanResult?, scanning: Boolean, elapsedS: Int, connected: Boolean): CarHeadline {
+internal fun carHeadline(record: DtcScanRecord?, scanning: Boolean, elapsedS: Int, connected: Boolean): CarHeadline {
     if (scanning) return CarHeadline("Scanning for fault codes", "${elapsedS}s", Level.NORMAL)
-    if (result == null) return CarHeadline("Fault codes not checked",
+    // A scan this screen did not start (the scan on connect) is running: say so, with no time of our own
+    if (record?.status == DtcScanStatus.RUNNING) return CarHeadline("Scanning for fault codes", "", Level.NORMAL)
+    if (record == null) return CarHeadline("Fault codes not checked",
         if (connected) "Scan from Export logs, or open details" else "Connect to the car to scan", Level.NORMAL)
-    val total = result.moduleStatuses.size
-    val unknown = result.moduleStatuses.filterValues { it != ModuleScanStatus.OK }.keys
+    val total = record.modules.size
+    val unknown = ExportLogContents.unknownModules(record)
     val coverage = if (unknown.isEmpty()) "$total of $total modules scanned" else "Not scanned: ${unknown.joinToString(", ")}"
-    val n = result.codes.size
+    val n = record.codes.size
     return when {
         n > 0 -> CarHeadline(if (n == 1) "1 fault code" else "$n fault codes", coverage, Level.CRIT)
         unknown.size == total -> CarHeadline("Fault codes unknown", "No module answered the scan", Level.WARN)
@@ -1180,7 +1188,7 @@ private fun DtcRow(
 // ── Crash History Section ──────────────────────────────────────────────────
 
 @Composable
-private fun CrashHistorySection() {
+private fun CrashHistorySection(onCleared: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val dateFmt = remember { java.text.SimpleDateFormat("MMM dd, HH:mm:ss", java.util.Locale.getDefault()) }
@@ -1231,6 +1239,7 @@ private fun CrashHistorySection() {
                             DiagnosticExporter.clearCrashHistory(ctx)
                             withContext(Dispatchers.Main) {
                                 crashFiles = emptyList()
+                                onCleared()
                             }
                         }
                     }

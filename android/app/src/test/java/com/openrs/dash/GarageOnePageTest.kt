@@ -12,8 +12,13 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.openrs.dash.data.DtcResult
+import com.openrs.dash.data.DtcScanResult
+import com.openrs.dash.data.DtcStatus
 import com.openrs.dash.data.EscStatus
+import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.ui.GaragePage
 import com.openrs.dash.ui.UserPrefs
 import org.junit.Assert.assertEquals
@@ -94,6 +99,27 @@ class GarageOnePageTest {
         assertEquals("the charging figure, once: $said", 1, said.count { it == com.openrs.dash.data.ChargeTarget.DIAG_LABEL })
         assertTrue("the old section names are gone: $said",
             listOf("CAR HEALTH", "DTC SCANNER", "CAR MODULES", "DIAGNOSTICS", "CRASH HISTORY").none { it in said })
+    }
+
+    /**
+     * The CAR headline and the Export logs row read one record, the session's scan record (#708): GARAGE composed anew
+     * (after a visit to another tab, or with a scan made on connect) holds no scan state of its own, and must still
+     * say what the export carries.
+     */
+    @Test fun `a scan already in the session's record leads the CAR card on a freshly composed GARAGE`() {
+        val modules = listOf("PCM", "BCM")
+        val codes = List(2) { DtcResult(module = "PCM", code = "P010$it", description = "", status = DtcStatus.ACTIVE) }
+        DiagnosticLogger.dtcScans.newSession()
+        try {
+            val ticket = DiagnosticLogger.dtcScans.begin("auto", modules, 1L)
+            DiagnosticLogger.dtcScans.complete(ticket, DtcScanResult(codes, modules.associateWith { ModuleScanStatus.OK }), 2L)
+            val said = garageSays(live)
+            assertTrue("the export row carries the scan: $said", "2 codes · 2 of 2 modules" in said)
+            assertTrue("the CAR headline says the same: $said", "2 fault codes" in said)
+            assertTrue("never 'not checked' beside a scan: $said", "Fault codes not checked" !in said)
+        } finally {
+            DiagnosticLogger.dtcScans.newSession()
+        }
     }
 
     @Test fun `the export card names its button and what the file will hold`() {

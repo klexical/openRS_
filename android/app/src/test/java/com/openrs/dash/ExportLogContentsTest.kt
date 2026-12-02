@@ -70,21 +70,19 @@ class ExportLogContentsTest {
 
     // ── CAR headline ─────────────────────────────────────────────────────────
 
-    private fun result(ok: Set<String>, n: Int = 0) =
-        DtcScanResult(codes(n), modules.associateWith { if (it in ok) ModuleScanStatus.OK else ModuleScanStatus.TIMEOUT })
 
     @Test fun `No fault codes only when every module answered`() {
-        assertEquals("No fault codes", carHeadline(result(modules.toSet()), false, 0, true).text)
-        val partial = carHeadline(result(modules.toSet() - "PCM" - "BCM"), false, 0, true)
+        assertEquals("No fault codes", carHeadline(record(modules.toSet()), false, 0, true).text)
+        val partial = carHeadline(record(modules.toSet() - "PCM" - "BCM"), false, 0, true)
         assertEquals("No fault codes found", partial.text); assertEquals("Not scanned: PCM, BCM", partial.sub); assertEquals(Level.WARN, partial.level)
-        val none = carHeadline(result(emptySet()), false, 0, true)
+        val none = carHeadline(record(emptySet()), false, 0, true)
         assertEquals("Fault codes unknown", none.text); assertEquals(Level.WARN, none.level)
     }
 
     @Test fun `codes lead the headline, and no scan says so`() {
-        val two = carHeadline(result(modules.toSet(), 2), false, 0, true)
+        val two = carHeadline(record(modules.toSet(), 2), false, 0, true)
         assertEquals("2 fault codes", two.text); assertEquals(Level.CRIT, two.level)
-        assertEquals("1 fault code", carHeadline(result(modules.toSet(), 1), false, 0, true).text)
+        assertEquals("1 fault code", carHeadline(record(modules.toSet(), 1), false, 0, true).text)
         assertEquals("Fault codes not checked", carHeadline(null, false, 0, true).text)
         assertEquals("Connect to the car to scan", carHeadline(null, false, 0, false).sub)
         assertEquals("Scanning for fault codes", carHeadline(null, true, 3, true).text)

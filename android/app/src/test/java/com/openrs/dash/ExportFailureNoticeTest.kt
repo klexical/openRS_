@@ -61,5 +61,5 @@ class ExportFailureNoticeTest {
     }
 
     @Test fun `the GARAGE failure message is fixed wording`() =
-        assertEquals("Log export failed. Nothing was shared.", DiagnosticExporter.SNAPSHOT_EXPORT_FAILED)
+        assertEquals("Snapshot export failed. Nothing was shared.", DiagnosticExporter.SNAPSHOT_EXPORT_FAILED)
 }
