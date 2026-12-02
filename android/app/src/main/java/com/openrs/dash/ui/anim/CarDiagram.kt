@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.openrs.dash.R
 import com.openrs.dash.ui.Dim
-import com.openrs.dash.ui.LocalThemeAccent
+import com.openrs.dash.ui.DataMark
 import com.openrs.dash.ui.Mid
 import com.openrs.dash.ui.Ok
 import com.openrs.dash.ui.Orange
@@ -42,14 +42,13 @@ internal fun CarDiagram(
     prefs: UserPrefs,
     modifier: Modifier = Modifier
 ) {
-    val accent = LocalThemeAccent.current
     val low = prefs.tireLowPsi.toDouble()
     val warn = prefs.tireWarnPsi.toDouble()
     val high = prefs.tireHighPsi.toDouble()
-    // Normal tyres keep the sheet's blue (the paint accent); warning / critical / no data take over. A held reading is
+    // Normal tyres take the neutral data mark (never the paint, see DataMark); warning / critical / no data take over. A held reading is
     // never tinted by its pressure: the wheel is muted and banded (last-known), like its card.
     val colors = tyres.mapIndexed { i, t ->
-        animateColorAsState(tyreArtColor(t, low, warn, high, accent), tween(400), label = "tyre$i").value
+        animateColorAsState(tyreArtColor(t, low, warn, high), tween(400), label = "tyre$i").value
     }
     TopDownCar(bodyColor = Mid, tyreColors = colors, modifier = modifier, lastKnown = lastKnownWheels(tyres))
 }
@@ -61,12 +60,15 @@ internal fun lastKnownWheels(tyres: List<TyreView>): List<Boolean> = tyres.map {
 internal fun tyreStateColor(t: TyreView, low: Double, warn: Double, high: Double): Color =
     if (t.current) tireStatusColor(t.psi, low, warn, high) else Dim
 
-/** The wheel's tint in the artwork: [tyreStateColor], with in-range shown in the paint [accent] and a held reading faded. */
-internal fun tyreArtColor(t: TyreView, low: Double, warn: Double, high: Double, accent: Color): Color {
+/**
+ * The wheel's tint in the artwork: [tyreStateColor], with in-range shown in the neutral [DataMark] (never the paint: a
+ * Race Red paint drew four healthy tyres red) and a held reading faded.
+ */
+internal fun tyreArtColor(t: TyreView, low: Double, warn: Double, high: Double): Color {
     val c = tyreStateColor(t, low, warn, high)
     return when {
         t.stale -> Dim.copy(alpha = LAST_KNOWN_TYRE_ALPHA)
-        c == Ok -> accent
+        c == Ok -> DataMark
         else    -> c
     }
 }
