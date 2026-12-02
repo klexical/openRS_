@@ -57,7 +57,7 @@ class RequestCaptureRowTest {
             val compose = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
             (compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode
         }
-        return try { read(root) } finally { controller.pause().stop().destroy(); idleFrames(8) }
+        return try { read(root) } finally { com.openrs.dash.testing.awaitIoAnswers(); controller.pause().stop().destroy(); idleFrames(8) }
     }
 
     /** Taps the nearest clickable node at or above the one showing [text]. */

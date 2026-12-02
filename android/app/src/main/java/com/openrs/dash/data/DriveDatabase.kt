@@ -372,6 +372,13 @@ interface DriveDao {
     @Query("SELECT * FROM drives ORDER BY startTime DESC LIMIT :limit")
     fun observeRecentDrives(limit: Int = 50): kotlinx.coroutines.flow.Flow<List<DriveEntity>>
 
+    /** The newest drive that has ended: what GARAGE's Export logs adds when no drive is being recorded (#708). */
+    @Query("SELECT * FROM drives WHERE endTime > 0 ORDER BY startTime DESC LIMIT 1")
+    fun latestFinishedDrive(): DriveEntity?
+
+    @Query("SELECT * FROM drives WHERE endTime > 0 ORDER BY startTime DESC LIMIT 1")
+    fun observeLatestFinishedDrive(): kotlinx.coroutines.flow.Flow<DriveEntity?>
+
     @Query("SELECT COUNT(*) FROM drives")
     fun getDriveCount(): Int
 

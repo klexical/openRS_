@@ -1,6 +1,7 @@
 package com.openrs.dash.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import com.openrs.dash.ui.units.distance
 import com.openrs.dash.ui.units.temp
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -252,9 +253,15 @@ import kotlin.math.roundToInt
         // One read of the session's scan record for both cards: the export row and the CAR headline say the same thing,
         // also on a page composed after the scan (another tab visited, or the scan made on connect)
         val scanRecord by DiagnosticLogger.dtcScans.record.collectAsState()
+        val unitPrefs by UserPrefsStore.prefs.collectAsState()
+        val latestDrive by remember { com.openrs.dash.OpenRSDashApp.instance.driveDb.driveDao().observeLatestFinishedDrive() }
+            .collectAsState(initial = null)
+        val latestDriveLabel = latestDrive?.takeIf { !com.openrs.dash.demo.DemoMode.isActive }
+            ?.let { "${it.name ?: "Drive"} · ${unitPrefs.distance(it.distanceKm).text}" }
         val contents = ExportLogContents.of(
             connected = vs.isConnected, sessionMs = sessionMs, logLines = DiagnosticLogger.slcanLineCount,
             scan = scanRecord, scanning = dtcScanning, driveRecording = driveState.isRecording,
+            latestDrive = latestDriveLabel,
             crashCount = crashCount, validationIssues = issueCount,
         )
         ExportLogsCard(
