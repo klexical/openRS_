@@ -2029,8 +2029,9 @@ private fun AboutArtCard() {
 }
 
 /**
- * Settings, Connection method: the help under the picker. It does not say Wi-Fi keeps mobile data off: on Android 10
- * and later other traffic goes over mobile data while the phone is on the adapter's Wi-Fi (#752).
+ * Settings, Connection method: the help under the picker. It does not say Wi-Fi keeps mobile data off: that depends on
+ * the phone and its settings, and the app does not decide it (#752; `.claude/rules/connection-link.md`, "The adapter
+ * network (#324)": with mobile data on, Android keeps a validated mobile network as the default).
  */
 internal const val CONNECTION_METHOD_HELP = "Both adapters support both transports. Bluetooth lets the phone " +
     "stay on normal WiFi for internet."
