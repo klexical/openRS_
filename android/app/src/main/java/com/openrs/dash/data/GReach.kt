@@ -13,8 +13,9 @@ import kotlin.math.max
  * direction sector, the peak along each half-axis, the single largest combined reading, and the largest yaw rate and
  * steering angle each way. Part of [SessionMarks], so it is reset with the other peaks and survives a tab change.
  *
- * Signs follow the fields it reads: lateral g and steering angle are positive to the right, longitudinal g is positive
- * under acceleration. Sector 0 is centred on "left"; sectors count anticlockwise as the chart is drawn (accel up), so
+ * Signs follow the fields it reads, as the chart has always drawn them: lateral g and steering angle positive to the
+ * right, longitudinal g positive under acceleration. The two g signs have no named source and are not confirmed on the
+ * car (#689). Sector 0 is centred on "left"; sectors count anticlockwise as the chart is drawn (accel up), so
  * each axis runs through the middle of a sector and a straight-line reading does not flicker between two of them.
  */
 @Immutable
