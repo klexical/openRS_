@@ -7,7 +7,8 @@
 #   - otherwise: notes from the generate-notes API from the gate's base tag (the list, then the SHA-256 line, then the
 #     changelog link; on the first nightly the rc.8 line), a draft pre-release at the recorded commit with Latest off, the
 #     one upload, exactly one asset of that name whose bytes match the digest, then published as a pre-release with Latest
-#     off, its tag at the recorded commit and not the release marked Latest;
+#     off, its tag at the recorded commit and not the release marked Latest; a tag ref that reads as absent right after
+#     the publish is read again a bounded number of times (#738), one at another commit or still absent at the bound fails;
 #   - clean-up deletes a draft only when it is this run attempt's: at the recorded commit, its notes holding the line that
 #     names this run and attempt (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT); any tag ref must point at the recorded commit before
 #     anything is deleted; then the ref is confirmed gone (only a 404 counts as gone); it never deletes a published release;
@@ -60,6 +61,8 @@ elif a[0] == "api":
     if path.startswith("repos/owner/repo/git/ref/tags/") and method == "GET":
         if os.environ.get("FAKE_TAGREF_502") == "1": fail("HTTP 502: Bad Gateway (fake, at tagref)")
         t = path.rsplit("/tags/", 1)[1]
+        if s.get("absent_reads", 0) > 0: s["absent_reads"] -= 1; save(); not_found()   # #738: set by the publish below
+        if s.get("ref_502"): fail("HTTP 502: Bad Gateway (fake, at tagref after the publish)")
         if t not in s["tags"]: not_found()
         jq_out({"ref": "refs/tags/" + t, "object": {"sha": s["tags"][t], "type": "commit"}})
     elif path.startswith("repos/owner/repo/git/refs/tags/") and method == "DELETE":
@@ -112,6 +115,9 @@ elif a[:2] == ["release", "edit"]:
     if "--draft=false" in a:
         r["draft"] = False
         s["tags"][r["tag"]] = os.environ.get("FAKE_EDIT_TAG_SHA") or r["target"]
+        # #738: the new tag's ref answers 404 for this many reads after the publish, then the commit
+        s["absent_reads"] = int(os.environ.get("FAKE_TAG_ABSENT_READS", "0"))
+        s["ref_502"] = os.environ.get("FAKE_TAGREF_502_AFTER_PUBLISH") == "1"
     if "--notes-file" in a:
         r["body"] = open(opt("--notes-file")).read(); shutil.copy(opt("--notes-file"), os.path.join(W, "notes-edited"))
     r["prerelease"] = "--prerelease" in a or r["prerelease"]
@@ -163,7 +169,7 @@ run_publish() {
   local base="${1:-$PREV}"; shift || true
   rm -f "$WORK/calls" "$WORK/notes-posted" "$WORK/notes-args"; : > "$WORK/summary"
   OUT=$(env PATH="$WORK/bin:$PATH" WORK="$WORK" GITHUB_REPOSITORY=$REPO GITHUB_STEP_SUMMARY="$WORK/summary" \
-        GITHUB_RUN_ID=$RUN_ID GITHUB_RUN_ATTEMPT=$RUN_ATT "$@" \
+        TAG_READ_SLEEP=0 GITHUB_RUN_ID=$RUN_ID GITHUB_RUN_ATTEMPT=$RUN_ATT "$@" \
         bash "$PUBLISH" "$TAG" "$TITLE" "$SHA" "$base" "$FILE" "$DIGEST" 2>&1); CODE=$?
 }
 run_cleanup() {
@@ -321,6 +327,38 @@ check "publish: a failed publish leaves a draft for the clean-up"
 WHY=""; state "[$EXISTING]" '{}'; run_publish "$PREV" FAKE_EDIT_TAG_SHA=$OTHER
 fail_closed "tag"; called '"delete"' && why "a published release was deleted"
 check "publish: a published tag at another commit fails the run and deletes nothing"
+
+# #738: the publish creates the tag, and its ref can read as absent (404) right after it. One nightly ended red that way
+# over a release that checked out. tag_reads: the reads of the tag ref after the publish (the call list's tail)
+tag_reads() { verbs | sed 's/.*release edit//' | grep -o 'api GET git/ref/tags/\*' | wc -l | tr -d ' '; }
+WHY=""; state "[$EXISTING]" '{}'; run_publish "$PREV" FAKE_TAG_ABSENT_READS=2
+[ "$CODE" -eq 0 ] || why "exit $CODE over a release that checks out"
+grep -q "^Published $TAG as a pre-release" "$WORK/summary" || why "the summary does not say published: $(cat "$WORK/summary")"
+[ "$(tag_reads)" = 3 ] || why "$(tag_reads) reads of the tag ref after the publish, expected 3 (two absent, then the commit)"
+[[ "$OUT" == *"reads as absent"* ]] || why "the log does not say the tag read as absent and was read again"
+[ "$(q "s['tags'].get('$TAG')")" = "$SHA" ] || why "tag at $(q "s['tags'].get('$TAG')")"
+check "publish: a tag ref that reads as absent right after the publish is read again; the run ends green (#738)"
+
+WHY=""; state "[$EXISTING]" '{}'; run_publish "$PREV" FAKE_TAG_ABSENT_READS=1000
+fail_closed "points at 'nothing'"; called '"delete"' && why "a published release was deleted"
+[ "$(tag_reads)" = 6 ] || why "$(tag_reads) reads of the tag ref after the publish, expected the bound of 6"
+[ "$(q "[r['draft'] for r in s['releases'] if r['tag']=='$TAG']")" = "[False]" ] || why "the published release changed"
+check "publish: a tag ref still absent after the bounded reads fails the run and deletes nothing (#738)"
+
+WHY=""; state "[$EXISTING]" '{}'; run_publish "$PREV" FAKE_EDIT_TAG_SHA=$OTHER
+fail_closed "tag"; [ "$(tag_reads)" = 1 ] || why "$(tag_reads) reads of a tag ref at another commit, expected 1: only an absent ref is read again"
+check "publish: a published tag at another commit is not read again (#738)"
+
+WHY=""; state "[$EXISTING]" '{}'; run_publish "$PREV" FAKE_TAG_ABSENT_READS=1 FAKE_TAGREF_502_AFTER_PUBLISH=1
+fail_closed "could not be read"; called '"delete"' && why "a published release was deleted"
+[ "$(tag_reads)" = 2 ] || why "$(tag_reads) reads of the tag ref after the publish, expected 2 (absent, then the 502)"
+grep -q "^Published" "$WORK/summary" && why "the summary says published after a tag read that failed"
+check "publish: a tag read failing with anything but 404 after the publish fails the run at once (#738)"
+
+WHY=""; state "[$EXISTING,$(published false true)]" '{}'; run_publish
+fail_closed "points at 'nothing'"; nothing_written
+[ "$(verbs | grep -o 'api GET git/ref/tags/\*' | wc -l | tr -d ' ')" = 1 ] || why "an already published release's absent tag was read more than once: $(verbs)"
+check "publish: an already published release whose tag is absent fails on one read: the wait is only after this run's publish (#738)"
 
 WHY=""; state "[$EXISTING]" '{}'; run_publish "$PREV" FAKE_LATEST_SELF=1
 fail_closed "Latest"; called '"delete"' && why "a published release was deleted"
