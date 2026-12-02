@@ -98,30 +98,30 @@ class FuelSpanTest {
     // ── DRIVE's session average (and the drive's stored average, which is this figure) ────────────────────────────────
 
     @Test fun `a start on the 100 % clamp - the average is over the distance since the fuel start`() {
-        // 100 km on the clamp, then 99.6 → 89.6 % (10 % of 49.8 L = 4.98 L) over the next 100 km. Before: 4.98 / 200 km
+        // 100 km on the clamp, then 99.6 → 89.6 % (10 % of 52 L = 5.2 L) over the next 100 km. Before: 5.2 / 200 km
         session(100.0, 0.0 to 100.0, 1.0 to 99.6, 2.0 to 89.6)
         val s = FuelEconomy.state.value
-        assertEquals("fuel used", 4.98, s.fuelUsedL, 1e-9)
-        assertEquals("average", 4.98, s.avgL100km, tol)
-        assertEquals("mpg", 282.48 / 4.98, s.avgMpg, 1e-3)
+        assertEquals("fuel used", 5.2, s.fuelUsedL, 1e-9)
+        assertEquals("average", 5.2, s.avgL100km, tol)
+        assertEquals("mpg", 282.48 / 5.2, s.avgMpg, 1e-3)
     }
 
     @Test fun `no fuel reading for the first stretch - the average is over the distance since the first reading`() {
-        // 0 % = not received for the first 100 km, then 80 → 70 % over 100 km. Before: 4.98 / 200 km
+        // 0 % = not received for the first 100 km, then 80 → 70 % over 100 km. Before: 5.2 / 200 km
         session(100.0, 0.0 to 0.0, 1.0 to 80.0, 2.0 to 70.0)
-        assertEquals(4.98, FuelEconomy.state.value.avgL100km, tol)
+        assertEquals(5.2, FuelEconomy.state.value.avgL100km, tol)
     }
 
     @Test fun `control - a measurable start gives the same average as before`() {
         session(100.0, 0.0 to 80.0, 1.0 to 70.0)
-        assertEquals(4.98, FuelEconomy.state.value.avgL100km, tol)
+        assertEquals(5.2, FuelEconomy.state.value.avgL100km, tol)
     }
 
     @Test fun `the drive stores the average over the distance since the fuel start`() {
         session(100.0, 0.0 to 100.0, 1.0 to 99.6, 2.0 to 89.6)       // what STOP reads, as at the car
         val d = storedDrive(levels = listOf(80.0, 79.6))
-        assertEquals("average", 4.98, d.avgFuelL100km, tol)
-        assertEquals("mpg", 282.48 / 4.98, d.avgFuelMpg, 1e-3)
+        assertEquals("average", 5.2, d.avgFuelL100km, tol)
+        assertEquals("mpg", 282.48 / 5.2, d.avgFuelMpg, 1e-3)
     }
 
     // ── A drop at a standstill faster than the car can burn ───────────────────────────────────────────────────────────
@@ -133,24 +133,24 @@ class FuelSpanTest {
     }
 
     @Test fun `control - DRIVE - an idle burning 1 L per hour counts in full`() {
-        // One step (0.2 L) every 12 minutes for an hour: 2.0 % = 0.996 L
+        // One step (0.2 L) every 12 minutes for an hour: 2.0 % = 1.04 L
         session(0.0, *(0..5).map { it * 0.2 to 80.0 - it * 0.4 }.toTypedArray())
-        assertEquals(0.996, FuelEconomy.state.value.fuelUsedL, 1e-9)
+        assertEquals(1.04, FuelEconomy.state.value.fuelUsedL, 1e-9)
     }
 
     @Test fun `control - DRIVE - a fast drop while moving counts in full`() {
         session(100.0, 0.0 to 80.0, 1.0 / 3600 to 70.0)
-        assertEquals(4.98, FuelEconomy.state.value.fuelUsedL, 1e-9)
+        assertEquals(5.2, FuelEconomy.state.value.fuelUsedL, 1e-9)
     }
 
     @Test fun `DRIVE - a dip at a standstill that comes back up is not subtracted for good`() {
-        // Standing: 80 → 78.8 % for 2 s → 80 %; then driving to 78 %: 2.0 % of 49.8 L. At 3a92de5 the dip moved the
+        // Standing: 80 → 78.8 % for 2 s → 80 %; then driving to 78 %: 2.0 % of 52 L. At 3a92de5 the dip moved the
         // fuel start down to 79.2 % for good, and 1.2 % gave no figure
         listOf(0L to 80.0, 2_000L to 78.8, 4_000L to 80.0).forEach { (ms, pct) ->
             FuelEconomy.onUpdate(pct, 0.0, t0 + ms); FuelEconomy.onUpdate(pct, 0.0, t0 + ms + 1)
         }
         FuelEconomy.onUpdate(78.0, 60.0, t0 + 600_000); FuelEconomy.onUpdate(78.0, 60.0, t0 + 600_001)
-        assertEquals(0.996, FuelEconomy.state.value.fuelUsedL, 1e-9)
+        assertEquals(1.04, FuelEconomy.state.value.fuelUsedL, 1e-9)
     }
 
     /** [FuelSpan] from a measurable [startPct] after each (ms, level, standing) reading, the odometer held at 0. */
@@ -160,7 +160,7 @@ class FuelSpanTest {
     @Test fun `the drive's span - a standstill dip that comes back up once moving is restored`() {
         val s = span(80.0, Triple(0L, 80.0, true), Triple(2_000L, 78.8, true), Triple(4_000L, 80.0, false),
             Triple(600_000L, 78.0, false))
-        assertEquals(0.996, s.litres(78.0, DriveState.TANK_L)!!, 1e-9)
+        assertEquals(1.04, s.litres(78.0, DriveState.TANK_L)!!, 1e-9)
     }
 
     @Test fun `control - the drive's span - a drop settled at a standstill stays uncounted through a long idle`() {
@@ -232,14 +232,14 @@ class FuelSpanTest {
         val levels = listOf(100.0, 100.0, 100.0, 100.0, 100.0, 99.6, 99.2, 98.8, 98.4, 98.0, 97.6)
         val s = record(levels).driveState.value
         val sinceStartKm = DriveState.haversineKm(51.55, -0.1, 51.6, -0.1)
-        assertEquals("fuel used", 0.996, s.fuelUsedL, 1e-9)
-        assertEquals("average", 0.996 / sinceStartKm * 100.0, s.avgFuelL100km, 1e-6)
+        assertEquals("fuel used", 1.04, s.fuelUsedL, 1e-9)
+        assertEquals("average", 1.04 / sinceStartKm * 100.0, s.avgFuelL100km, 1e-6)
     }
 
     @Test fun `control - TRIP - a measurable start gives the same live average as before`() {
         val s = record(listOf(80.0, 79.6, 79.2, 78.8, 78.4, 78.0)).driveState.value
         val km = DriveState.haversineKm(51.5, -0.1, 51.55, -0.1)
-        assertEquals(0.996 / km * 100.0, s.avgFuelL100km, 1e-6)
+        assertEquals(1.04 / km * 100.0, s.avgFuelL100km, 1e-6)
     }
 
     @Test fun `the drive - seven steps standing still within seconds are not counted as fuel`() {
@@ -247,6 +247,6 @@ class FuelSpanTest {
     }
 
     @Test fun `control - the drive - the same drop while moving counts in full`() {
-        assertEquals(1.3944, storedDrive((0..7).map { 80.0 - it * 0.4 }).fuelUsedL, 1e-9)    // 2.8 % of 49.8 L
+        assertEquals(1.456, storedDrive((0..7).map { 80.0 - it * 0.4 }).fuelUsedL, 1e-9)    // 2.8 % of 52 L
     }
 }

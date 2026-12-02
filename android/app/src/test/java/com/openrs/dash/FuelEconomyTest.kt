@@ -62,9 +62,9 @@ class FuelEconomyTest {
         FuelEconomy.onUpdate(80.0, 60.0)
         Thread.sleep(5) // small delta for distance integration
         FuelEconomy.onUpdate(78.0, 60.0)
-        // fuelUsedL should be (80 - 78) / 100 * 49.8 = 0.996 (a drop of five gauge steps; under four there is none, #336)
+        // fuelUsedL should be (80 - 78) / 100 * 52 = 1.04 (a drop of five gauge steps; under four there is none, #336)
         val s = FuelEconomy.state.value
-        assertEquals(0.996, s.fuelUsedL, 0.01)
+        assertEquals(1.04, s.fuelUsedL, 0.01)
     }
 
     @Test fun `economy values are clamped`() {
@@ -102,6 +102,6 @@ class FuelEconomyTest {
         for (i in 0..60) FuelEconomy.onUpdate(60.0 - 4.0 * i / 60, 100.0, t0 + i * 30_000L)
         val st = FuelEconomy.state.value
         assertTrue("an average exists, was ${st.avgL100km}", st.avgL100km > 0.5)
-        assertEquals(56.0 / 100.0 * 49.8 / st.avgL100km * 100.0, st.distanceToEmptyKm, 0.5)
+        assertEquals(56.0 / 100.0 * 52.0 / st.avgL100km * 100.0, st.distanceToEmptyKm, 0.5)
     }
 }

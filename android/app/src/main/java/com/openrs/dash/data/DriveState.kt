@@ -7,7 +7,7 @@ import kotlin.math.*
  * Live observable state of the active (or most recently completed) drive.
  *
  * Running totals are accumulated by [DriveRecorder] one GPS sample at a time.
- * Fuel economy uses the Focus RS MK3 tank capacity of [TANK_L] = 49.8 L.
+ * Fuel economy uses the Focus RS MK3 tank capacity, [TANK_L] ([FuelUsed.TANK_CAPACITY_L], which names its source).
  *
  * Unlike [TripState] (which this replaces), the full point list is persisted to
  * Room — [recentPoints] holds only the last N for live polyline rendering.
@@ -120,7 +120,7 @@ data class DriveState(
         }
 
     companion object {
-        const val TANK_L = 49.8
+        const val TANK_L = FuelUsed.TANK_CAPACITY_L
 
         /**
          * The driven distance of one step between two consecutive stored fixes (#335): none when the car was [parked] at
