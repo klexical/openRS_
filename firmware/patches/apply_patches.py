@@ -645,6 +645,13 @@ def patch_upstream_bugfixes(base):
 
 # ── Entry point ──────────────────────────────────────────────────────────────
 
+def reported_version(target, build_stamp=""):
+    """The version the firmware reports in its OPENRS: reply: the release name, then the build stamp if there is one.
+    The stamp goes into a C string literal, so only fw_version.STAMP's form is accepted (fw_version.reported)."""
+    import fw_version
+    return fw_version.reported(OPENRS_FW_VERSIONS[target], build_stamp)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Apply openrs-fw patches to a cloned wican-fw tree."
@@ -653,6 +660,11 @@ def main():
     parser.add_argument(
         "--target", default="usb", choices=["usb", "pro"],
         help="Build target: usb (WiCAN USB-C3, default) or pro (WiCAN Pro)"
+    )
+    parser.add_argument(
+        "--build-stamp", default="",
+        help="Appended to the release name in the version the firmware reports, e.g. +42.g1a2b3c4 "
+             "(fw_version.py --stamp; build.sh passes it). Empty: the release name alone."
     )
     args = parser.parse_args()
 
@@ -664,7 +676,7 @@ def main():
     profile = load_profile(args.target)
 
     global OPENRS_FW_VERSION
-    OPENRS_FW_VERSION = OPENRS_FW_VERSIONS[args.target]
+    OPENRS_FW_VERSION = reported_version(args.target, args.build_stamp)
 
     if not profile["verified"]:
         print(f"\n  *** WARNING: target '{args.target}' is UNVERIFIED ***")
