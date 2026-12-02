@@ -810,9 +810,12 @@ void frs_set_ass_kill(bool enabled) {
 // ── Start-stop drive watch (#642, owner: the app's choice persists) ──────────────
 // Once per drive, the saved choice goes through frs_ss_apply (read 0x2D8, press once only if it differs, confirm). A
 // drive starts when 0x090 shows the engine running for FRS_SS_RUN_MS, after the adapter started or after 0x090 was
-// silent for FRS_SS_OFF_GAP_MS. An auto-stop keeps 0x090 coming, so a restart is not a new drive, and a console press
-// mid-drive stands until the next one. Locked links (#640): nothing pressed that drive. Busy: tried at the next poll.
+// silent for FRS_SS_OFF_GAP_MS, and only after a 0x090 frame with the engine below FRS_SS_RUN_RPM since then (key on,
+// before or while cranking): an adapter that restarts or goes deaf mid-drive hears the engine already running and
+// presses nothing. An auto-stop keeps 0x090 coming, so a restart is not a new drive, and a console press mid-drive
+// stands until the next one. Locked links (#640): nothing pressed that drive. Busy: tried at the next poll.
 static bool     s_drv_armed = true;
+static bool     s_drv_saw_stopped;   // since arming, a 0x090 frame read the engine below running speed
 static uint32_t s_drv_frames, s_drv_gap_ms, s_drv_run_ms;
 
 void frs_ss_drive_tick(void) {
@@ -825,15 +828,17 @@ void frs_ss_drive_tick(void) {
     if (frames == s_drv_frames) {
         s_drv_run_ms = 0;
         if (s_drv_gap_ms < FRS_SS_OFF_GAP_MS) s_drv_gap_ms += FRS_SS_DRIVE_POLL_MS;
-        if (s_drv_gap_ms >= FRS_SS_OFF_GAP_MS && !s_drv_armed) {
+        if (s_drv_gap_ms >= FRS_SS_OFF_GAP_MS && (!s_drv_armed || s_drv_saw_stopped)) {
             s_drv_armed = true;
+            s_drv_saw_stopped = false;
             ESP_LOGI(TAG, "Start-stop drive watch: 0x090 silent %dms — the next engine run is a new drive", FRS_SS_OFF_GAP_MS);
         }
         return;
     }
     s_drv_frames = frames;
     s_drv_gap_ms = 0;
-    s_drv_run_ms = rpm >= FRS_SS_RUN_RPM ? s_drv_run_ms + FRS_SS_DRIVE_POLL_MS : 0;
+    if (rpm < FRS_SS_RUN_RPM) s_drv_saw_stopped = true;
+    s_drv_run_ms = rpm >= FRS_SS_RUN_RPM && s_drv_saw_stopped ? s_drv_run_ms + FRS_SS_DRIVE_POLL_MS : 0;
     if (!s_drv_armed || s_drv_run_ms < FRS_SS_RUN_MS) return;
 
     if (choice == FRS_SS_CHOICE_NONE) { s_drv_armed = false; return; }
@@ -844,9 +849,11 @@ void frs_ss_drive_tick(void) {
     }
     xSemaphoreTake(s_state_mutex, portMAX_DELAY);
     bool busy = s_pending_ss != 0xFF || s_pending_esc != 0xFF;
-    if (!busy) s_pending_ss = choice == FRS_SS_CHOICE_ON ? 1 : 0;
+    choice = s_state.ss_choice;   // read again under the claim: a request may have just saved another choice
+    if (!busy && choice != FRS_SS_CHOICE_NONE) s_pending_ss = choice == FRS_SS_CHOICE_ON ? 1 : 0;
     xSemaphoreGive(s_state_mutex);
     if (busy) return;   // another 0x260 press is running: try at the next poll
+    if (choice == FRS_SS_CHOICE_NONE) { s_drv_armed = false; return; }
     s_drv_armed = false;
     uint8_t r = frs_ss_apply(choice == FRS_SS_CHOICE_ON, FRS_SS_FRESH_WAIT_MS);
     frs_ss_finish(r);

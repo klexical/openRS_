@@ -84,6 +84,8 @@ static void watch(uint32_t ms) { for (uint32_t t = 0; t < ms; t += FRS_SS_DRIVE_
 static void ignition_off(void) { rpm_feed = false; watch(11000); }
 /** Ignition on, the engine at [rpm] for [ms] (0x090 coming). */
 static void engine(uint16_t rpm, uint32_t ms) { rpm_feed = true; car_rpm = rpm; watch(ms); }
+/** Key on (0x090 at 0 rpm), then the engine started and running 3 s. */
+static void start_engine(void) { engine(0, 400); engine(800, 3000); }
 
 static uint8_t request(bool on) {
     if (!frs_set_start_stop(on)) return 0xFF;
@@ -172,26 +174,30 @@ int main(void) {
     CHECK(saved_choice == FRS_SS_CHOICE_OFF && tx_total == 0, "killASS on: 'keep off' saved, nothing pressed now");
     scene(false, true, true);
     ignition_off();
-    engine(800, 3000);
+    start_engine();
     CHECK(presses == 1 && car_off, "drive start, keep off, start-stop on: one press, now off");
     car_off = false;                      // the driver turns it back on with the console button
     engine(0, 5000);                      // auto-stop at a light: 0x090 still coming
     engine(800, 3000);
     CHECK(presses == 1 && !car_off, "auto-stop restart is not a new drive: the console choice stands");
+    car_off = false;                      // the driver turns it on again
+    rpm_feed = false; watch(11000);       // the adapter hears nothing for 11 s mid-drive
+    engine(800, 3000);                    // and hears the engine already running
+    CHECK(presses == 1 && !car_off, "adapter deaf mid-drive: the engine was already running, nothing pressed");
     ignition_off();
     car_off = false;                      // the car turns start-stop on at every ignition
-    engine(800, 3000);
+    start_engine();
     CHECK(presses == 2 && car_off, "next drive: one press, off again");
 
     scene(true, true, true);
-    ignition_off(); engine(800, 3000);
+    ignition_off(); start_engine();
     CHECK(tx_total == 0 && frs_get_state_copy().ss_result == FRS_SS_RESULT_ALREADY, "drive start, already off: nothing sent");
     scene(false, false, true);
-    ignition_off(); engine(800, 3000);
+    ignition_off(); start_engine();
     CHECK(tx_total == 0 && frs_get_state_copy().ss_result == FRS_SS_RESULT_UNKNOWN, "drive start, no 0x2D8: nothing sent");
     scene(false, true, true);
     locked = true;
-    ignition_off(); engine(800, 3000);
+    ignition_off(); start_engine();
     CHECK(tx_total == 0, "drive start while locked (#640): nothing sent");
     locked = false;
     scene(false, true, true);
@@ -202,14 +208,14 @@ int main(void) {
     scene(true, true, true);
     CHECK(request(true) == FRS_SS_RESULT_DONE && !car_off, "request on");
     car_off = true; presses = 0;
-    ignition_off(); engine(800, 3000);
+    ignition_off(); start_engine();
     CHECK(presses == 1 && !car_off, "drive start, keep on, start-stop off: one press, now on");
 
     // 13. Nothing saved (killASS off): the adapter never presses by itself
     frs_set_ass_kill(false);
     CHECK(saved_choice == FRS_SS_CHOICE_NONE, "killASS off: choice cleared");
     scene(false, true, true);
-    ignition_off(); engine(800, 3000);
+    ignition_off(); start_engine();
     CHECK(tx_total == 0, "drive start with nothing saved: nothing sent");
 
     printf("%s (%d failure(s))\n", failures ? "FAILED" : "PASSED", failures);
