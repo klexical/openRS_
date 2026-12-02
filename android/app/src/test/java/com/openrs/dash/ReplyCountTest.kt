@@ -72,6 +72,26 @@ class ReplyCountTest {
         assertEquals(45L, m.longestMs)
     }
 
+    @Test fun `a slow answer with no later event is its request's answer, not unmatched plus no reply (#514, #736)`() {
+        val c = ReplyCount()
+        c.request(req("703", "DD04"), 0, sent, 40)                                            // a slowly polled module
+        c.reply(0x70B, pos("DD04"), 400)                                                     // over ANSWER_MS: held
+        val m = c.read(10_000).first { it.responseId == 0x70B }                              // the next event, 10 s on
+        assertEquals(1, m.positive); assertEquals(0, m.noReply); assertEquals(0, m.unmatched); assertEquals(0, m.late)
+        assertEquals(400L, m.longestMs)
+    }
+
+    @Test fun `a held answer goes to the newest request of its DID that began before it, not the one expiring (#736)`() {
+        val c = ReplyCount()
+        c.request(req("7E0", "033E"), 0, sent, 40)                                            // lost
+        c.request(req("7E0", "033E"), 600, sent, 640)
+        c.reply(0x7E8, pos("033E"), 950)                                                     // 350 ms after the newer one: held
+        val m = c.pcm(10_000)
+        assertEquals(1, m.positive); assertEquals(1, m.noReply); assertEquals(0, m.unmatched)
+        assertEquals("the newer request's answer time, not 950", 350L, m.longestMs)
+        assertEquals(1, m.longestMissRun)
+    }
+
     @Test fun `a rejection names no DID - it answers the newest request that began before it`() {
         val c = ReplyCount()
         c.request(req("7E0", "03ED"), 0, sent, 0); c.request(req("7E0", "03EE"), 150, sent, 190)
