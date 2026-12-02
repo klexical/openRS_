@@ -63,8 +63,12 @@ class CanDataService : Service() {
 
     private val cm by lazy { getSystemService(ConnectivityManager::class.java) }
 
-    /** The Wi-Fi network the current connection's sockets are bound to (#324); null with no connection or over Bluetooth. */
+    /**
+     * The Wi-Fi network the current connection's sockets are bound to (#324); null with no connection or over Bluetooth.
+     * Every other request to the adapter follows it ([com.openrs.dash.can.FirmwareApi.connectionNetwork], #751).
+     */
     @Volatile private var boundNetwork: Network? = null
+        set(value) { field = value; com.openrs.dash.can.FirmwareApi.connectionNetwork = value }
 
     /** The current connection's hand-over from the probe, until its first attempt takes it (#324). */
     @Volatile private var currentHandOver: HandOver? = null
