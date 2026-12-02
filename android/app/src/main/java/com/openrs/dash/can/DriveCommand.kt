@@ -82,6 +82,8 @@ suspend fun executeDriveModeChange(
     clock: () -> Long = System::currentTimeMillis,
     firmwareLabel: () -> String = { OpenRSDashApp.instance.firmwareVersionLabel.value },
 ): DriveCommandResult {
+    // #720: any wait inside the sender happens here, before the connection and the request time are read
+    sender.readyToSend()
     val link = connectionId()
     DiagnosticLogger.event("DM_CMD",
         "Pre-flight: current=$currentMode, modeDetail=0x${CanDecoder.modeDetail420Hex}, fw=${firmwareLabel()}")

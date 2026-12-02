@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -85,6 +87,13 @@ interface FirmwareCommandSender {
     suspend fun setDriveMode(mode: Int): Result<Unit>
     suspend fun setEscMode(mode: Int): Result<Unit>
     /**
+     * Returns once a command can be written at once. A caller that times the car's answer from its request
+     * ([executeDriveModeChange], [EscCommand]) calls this before it reads the car's state and takes its request time, so
+     * a wait inside the sender never uses up its confirmation window (#720). Never throws, except cancellation.
+     */
+    suspend fun readyToSend() {}
+
+    /**
      * Start-stop on or off (#642). The firmware reads 0x2D8 first and presses the button once only when the car reads the
      * other state; OK is acceptance only — [StartStopCommand] confirms from 0x2D8. A sender without the command (older
      * firmware has none) fails with [FirmwareFailure.ADAPTER_ERROR] and sends nothing.
@@ -99,8 +108,20 @@ interface FirmwareCommandSender {
  * Commands are written to the same transport (BLE GATT, TCP, or WebSocket) that
  * carries SLCAN frames. Responses (`+FRS:OK`, `+FRS:BUSY`, `+FRS:LOCKED`, `+FRS:ERROR,msg`) are
  * routed to [SlcanConnection.commandResponseChannel] by the frame dispatch loop.
+ *
+ * A reply does not name its command, so one command is out at a time, and after a command that got no answer in
+ * [REPLY_WAIT_MS] the next one is held until that answer arrives late (it is discarded) or [LATE_ANSWER_MS] have passed
+ * since the unanswered write (#720): a late `OK` is never read as the next command's acceptance. An answer later than
+ * that can still be misread. The hold is taken in [readyToSend], before the caller starts timing the car's answer.
+ * [clock] is a monotonic millisecond clock.
  */
-class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandSender {
+class BleFirmwareApi(
+    private val connection: SlcanConnection,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
+) : FirmwareCommandSender {
+    private val oneAtATime = Mutex()
+    /** When the last command that got no answer was written ([clock]); null once its answer came or its window passed. */
+    private var unansweredWriteAt: Long? = null
 
     override suspend fun setDriveMode(mode: Int): Result<Unit> =
         sendCommand("driveMode", mode.toString())
@@ -111,9 +132,21 @@ class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandS
     override suspend fun setStartStop(on: Boolean): Result<Unit> =
         sendCommand("startStop", if (on) "1" else "0")   // 19 bytes: one ATT write at MTU 23 ("off" would be 21)
 
-    private suspend fun sendCommand(key: String, value: String): Result<Unit> {
+    override suspend fun readyToSend() = oneAtATime.withLock { awaitLateAnswer() }
+
+    /** An earlier command's answer may still be on its way: wait for it or for the end of its window, and discard it. */
+    private suspend fun awaitLateAnswer() {
+        val writtenAt = unansweredWriteAt ?: return
+        val left = LATE_ANSWER_MS - (clock() - writtenAt)
+        if (left > 0) withTimeoutOrNull(left) { connection.commandResponseChannel.receive() }
+        unansweredWriteAt = null
+    }
+
+    private suspend fun sendCommand(key: String, value: String): Result<Unit> = oneAtATime.withLock {
         val transport = connection.transport
             ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NOT_CONNECTED))
+
+        awaitLateAnswer()   // a caller did this in readyToSend(); here for one that did not, or another command got in between
 
         // Drain any stale responses
         while (connection.commandResponseChannel.tryReceive().isSuccess) { }
@@ -121,6 +154,7 @@ class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandS
         // A failed send is a failed command, never an exception out of the Result contract: the UI launches have no
         // catch. BleGattCore throws IOException when a write is refused, fails or isn't acknowledged (#218 closes the
         // link then). Cancellation isn't an IOException — it still ends the caller.
+        val writtenAt = clock()
         try {
             transport.writeLine("AT+FRS=$key,$value\r")
         } catch (e: java.io.IOException) {
@@ -129,12 +163,21 @@ class BleFirmwareApi(private val connection: SlcanConnection) : FirmwareCommandS
                     FirmwareFailure.gattTail(e)))
         }
 
-        // Wait up to 5 seconds for response
-        val response = withTimeoutOrNull(5_000L) {
+        val response = withTimeoutOrNull(REPLY_WAIT_MS) {
             connection.commandResponseChannel.receive()
-        } ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
-
+        }
+        if (response == null) {
+            unansweredWriteAt = writtenAt
+            return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
+        }
         return classifyReply(response)
+    }
+
+    companion object {
+        /** How long a command waits for its answer. */
+        const val REPLY_WAIT_MS = 5_000L
+        /** After an unanswered command's write, how long its answer is still expected. A chosen value: no adapter timing was measured. */
+        const val LATE_ANSWER_MS = 10_000L
     }
 
     /**
