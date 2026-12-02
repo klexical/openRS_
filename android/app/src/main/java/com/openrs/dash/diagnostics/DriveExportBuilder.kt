@@ -35,13 +35,13 @@ internal object DriveExportBuilder {
     private fun oilPtuMappingValue(mapping: String?): String = mapping ?: "not_recorded"
     private fun oilPtuMappingValue(drive: DriveEntity): String = oilPtuMappingValue(drive.oilPtuMapping)
 
+    /** The unit of the profile's `avgFuelMpg`: imperial gallons, as the figure has always been computed. */
+    const val AVG_FUEL_MPG_UNIT = "mpg (UK)"
+
     /**
      * The namespace of the GPX's `openrs:` extension elements: this repository's URL (#390; builds before it declared a URL
      * under another account). An identifier, not a link: nothing in the app or Sapphire reads it as of this change.
      */
-    /** The unit of the profile's `avgFuelMpg`: imperial gallons, as the figure has always been computed. */
-    const val AVG_FUEL_MPG_UNIT = "mpg (UK)"
-
     const val GPX_EXTENSION_NAMESPACE = "https://github.com/klexical/openRS_"
 
     // ── Readings not yet received (#523): an empty field (CSV) or no element (GPX) in every format, never the sentinel.
