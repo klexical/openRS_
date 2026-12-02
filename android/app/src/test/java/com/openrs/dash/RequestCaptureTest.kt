@@ -275,7 +275,9 @@ class RequestCaptureTest {
         assertTrue("the scan's first write came ${scan - probe} ms after the timed-out probe", scan - probe >= RequestCapture.LATE_WINDOW_MS)
     }
 
-    @Test fun `with the capture off, polling goes on during a DTC scan, and the scan starts at once, as before`() = runTest {
+    // #693: polling now pauses during every DTC operation, capture or not (a poll mid-reply made the PCM drop its 0x19 reply);
+    // with the capture off the scan still starts at once — no capture turn
+    @Test fun `with the capture off, polling pauses during a DTC scan, and the scan starts at once`() = runTest {
         session(); val p = pcm({ did -> listOf(positive(did, afterMs = 250L)) }); val conn = connect(p); advanceTimeBy(22_000L)
         // Launch while a poll is waiting for its answer: a capture turn would wait for it (the premise of this check)
         val lastPoll = p.pcmReads().last().second
@@ -283,7 +285,7 @@ class RequestCaptureTest {
         advanceTimeBy(20L)
         val launched = testScheduler.currentTime
         val polls = pollsDuring(p) { com.openrs.dash.diagnostics.DtcScanner.runScan(conn, listOf(pcmSpec)) { _, _ -> } }
-        assertTrue("polls during the scan with the mode off: ${polls.size}", polls.isNotEmpty())
+        assertTrue("polls during the scan with the mode off: ${polls.size}", polls.isEmpty())
         val first = p.writes.toList().first { (f, t) -> t >= launched && f.startsWith("t7E08031902") }.second
         assertEquals("the scan's request went out at once (no capture turn with the mode off)", launched, first)
     }

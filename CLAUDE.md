@@ -9,8 +9,8 @@ Android app → `android/`  |  Firmware → `firmware/`  |  Sapphire (web dashbo
 
 ## Source Layout
 
-The per-file map of `android/app/src/main/java/com/openrs/dash/` is `.claude/rules/source-layout.md`; Claude Code loads it
-when any file under `android/` is read or edited. It is not complete: list the folder for files it does not name.
+The per-file map of `android/app/src/main/java/com/openrs/dash/` is `.claude/rules/source-layout.md`, with the `ui/` folder
+in `.claude/rules/source-layout-ui.md`; Claude Code loads both when any file under `android/` is read or edited. It is not complete: list the folder for files it does not name.
 
 ## ECU Addresses
 
@@ -58,6 +58,9 @@ when any file under `android/` is read or edited. It is not complete: list the f
        android/app/src/test/resources/dbc/ checks the extraction arithmetic only, not the physical meaning. Front/rear %
        is WITHDRAWN everywhere (not a physical split); saved dashboard cells read "WITHDRAWN …"
        (`DashLayout.WITHDRAWN_FIELDS`), never deleted
+0x2D8  start-stop state (byte0 bit7) — flips once per 0x260 byte0 bit0 start-stop press (one car, stationary, #642); set =
+       start-stop switched off (the button lit in the owner's car check; Ford's general Focus manual: a lit switch = off).
+       Not checked on a car where start-stop runs. DIAG shows it raw (SET / CLEAR)
 0x2F0  coolant + intake air temp (10-bit each)
 0x300  battery/charging fault — reserved; bit mapping unknown
 0x340  PCM ambient (byte7 signed × 0.25°C) — NOT TPMS
@@ -129,7 +132,8 @@ for editing them:
 
 | File | Area | Loads when a matching file is read / edited |
 |---|---|---|
-| `source-layout.md` | Source Layout (the android/ source map) | any file under `android/` |
+| `source-layout.md` | Source Layout (the android/ source map, every folder but `ui/`) | any file under `android/` |
+| `source-layout-ui.md` | Source Layout, the `ui/` folder | any file under `android/` |
 | `android-general.md` | Android, any file | any file under `android/app/src/` |
 | `can-decoding.md` | CAN decoding and VehicleState | `CanDecoder.kt`, `VehicleState.kt`, `DemoSimulator.kt`, `PullTracker.kt`, `Knock*.kt`, `data/Drive*.kt`, `OilPtuMapping*`, `DriveRecorder.kt`, their tests, `test/resources/dbc/` |
 | `obd-polling.md` | OBD Mode 22 polling, decoders and freshness | `Obd*.kt`, `PcmPollSchedule.kt`, `PidRegistry.kt`, `NrcTracker.kt`, `CanDecoder.kt`, `SlcanConnection.kt`, `CanDataService.kt`, `ObdMerge.kt`, `FreshnessGate.kt`, `VehicleState.kt`, `*ModeProvenance*`, `PowerPage.kt`, `CustomDashPage.kt`, the PID assets, their tests |
