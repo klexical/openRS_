@@ -7,7 +7,7 @@ package com.openrs.dash.data
  * @param code     The formatted DTC string (e.g. "P0234").
  * @param description Human-readable fault description, or empty if the code
  *                   is not in the bundled database.
- * @param status   Whether the fault is active, pending or confirmed ([DtcStatus]).
+ * @param status   Whether the fault is active, pending or history ([DtcStatus]).
  * @param freezeFrame Snapshot of vehicle state at fault occurrence (null if not captured).
  */
 data class DtcResult(
@@ -18,6 +18,11 @@ data class DtcResult(
     val freezeFrame: FreezeFrame? = null,
     /** ISO 14229 DTC low byte (failure type, FORScan's "-1C" suffix). Null = unknown (saved before Room v13). */
     val failureType: Int? = null,
+    /**
+     * The module asks for a warning lamp for this code (status bit 7, warningIndicatorRequested): the "Warning lamp on"
+     * tag. Known for the scan just made only; it is not stored with a saved scan nor exported (#745).
+     */
+    val warningLamp: Boolean = false,
 ) {
     /** Full fault as shown and exported: base code + failure type when known ("P0123-1C"). Descriptions stay base-code. */
     val displayCode: String get() = failureType?.let { String.format(java.util.Locale.ROOT, "%s-%02X", code, it) } ?: code
@@ -33,17 +38,17 @@ data class DtcResult(
 }
 
 /**
- * A fault code's status as the app shows it: [label] in lists, [explanation] in the code's detail sheet.
+ * A fault code's status as the app shows it: [label] in lists, [explanation] in the code's detail sheet. The names are
+ * the owner's pick (#745): Active / Pending / History, the grouping scan tools show.
  *
  * The constant names are stored (Room `dtc_codes.status`) and exported (`status` in the scan JSON), so they stay as they
- * are. [PERMANENT] is ISO 14229-1's confirmedDTC (status bit 3) and is shown as "Confirmed": a confirmed code is removed
- * by a clear, while a "permanent" code in the emissions sense is one a clear cannot remove, which this scan does not
- * read (#745).
+ * are. [PERMANENT] is a code the module has stored that is not failing now and is shown as "History"; a clear removes
+ * it. A "permanent" code in the emissions sense is one a clear cannot remove, which this scan does not read.
  */
 enum class DtcStatus(val label: String, val explanation: String) {
-    ACTIVE("Active", "The fault condition is currently present. The ECU is actively detecting this failure."),
-    PENDING("Pending", "Detected once but not yet confirmed. May clear on the next driving cycle if the condition does not recur."),
-    PERMANENT("Confirmed", "Stored after the fault was confirmed. A clear removes it; it returns if the fault is still there."),
+    ACTIVE("Active", "The module reports this fault as failing now: on its latest test, or earlier in this ignition cycle."),
+    PENDING("Pending", "Detected but not yet confirmed. May clear on the next driving cycle if the condition does not recur."),
+    PERMANENT("History", "Set earlier and stored by the module. It was not failing at the time of this scan. A clear removes it; it returns if the fault comes back."),
     UNKNOWN("Unknown", "The ECU returned this code with no recognized status bits set.")
 }
 

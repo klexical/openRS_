@@ -1052,14 +1052,28 @@ import kotlin.math.roundToInt
 
 /**
  * DIAG's line under the scan button and the clear dialog's text. They name the statuses the scan shows
- * ([com.openrs.dash.data.DtcStatus]): "confirmed", not "permanent". A permanent code is one a clear cannot remove, and
- * this scan does not read that class (#745).
+ * ([com.openrs.dash.data.DtcStatus]), never "permanent": a permanent code is one a clear cannot remove, and this scan
+ * does not read that class (#745).
  */
-internal const val DTC_SCAN_HINT = "Reads active, pending, and confirmed fault codes from all modules."
+internal const val DTC_SCAN_HINT = "Reads active, pending, and history fault codes from all modules."
+
+/** The status line of a fault code's row: its status, and the lamp tag when the module asks for a warning lamp. */
+internal fun dtcStatusLine(dtc: DtcResult): String =
+    if (dtc.warningLamp) "${dtc.status.label} · $DTC_WARNING_LAMP_TAG" else dtc.status.label
+
+/** Status bit 7 (warningIndicatorRequested) as shown: the owner's wording (#745). */
+internal const val DTC_WARNING_LAMP_TAG = "Warning lamp on"
+
+/** The detail sheet's sentence for [DTC_WARNING_LAMP_TAG]. */
+internal const val DTC_WARNING_LAMP_TEXT = "The module asks for a warning lamp for this code."
+
+/** A fault code's explanation in its detail sheet: its status, then the lamp sentence when the module asks for one. */
+internal fun dtcExplanation(dtc: DtcResult): String =
+    if (dtc.warningLamp) "${dtc.status.explanation}\n$DTC_WARNING_LAMP_TEXT" else dtc.status.explanation
 
 internal fun dtcClearBody(moduleCount: Int, modules: String): String =
     "This sends UDS Service 0x14 to all $moduleCount " +
-    "ECU modules ($modules) to clear stored, pending, and confirmed DTCs.\n\n" +
+    "ECU modules ($modules) to clear active, pending, and history DTCs.\n\n" +
     "Cleared codes may return if the underlying condition persists."
 
 /**
@@ -1198,7 +1212,7 @@ private fun DtcRow(
                     }
                 }
             }
-            MonoLabel(dtc.status.label, 8.sp, statusColor.copy(0.7f))
+            MonoLabel(dtcStatusLine(dtc), 8.sp, statusColor.copy(0.7f))
         }
     }
 }

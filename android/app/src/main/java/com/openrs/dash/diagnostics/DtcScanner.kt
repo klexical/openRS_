@@ -55,17 +55,21 @@ class DtcScanner(private val ctx: Context) {
         }
 
         /**
-         * Map the UDS DTCStatusByte to a [DtcStatus].
-         *
-         * Relevant bits (ISO 14229-1 §D.2):
-         *   bit 0 testFailed         → ACTIVE (current fault)
-         *   bit 3 confirmedDTC       → PERMANENT (shown as "Confirmed": stored after confirmation, removed by a clear)
-         *   bit 2 pendingDTC         → PENDING (single-trip, not yet confirmed)
+         * Map the UDS DTC status byte to a [DtcStatus]. The flags keep ISO 14229-1's names; they are grouped the way
+         * scan tools show a code, as failing now, pending or history (the owner's pick; #745 holds the comparison):
+         *   bit 0 testFailed or bit 1 testFailedThisOperationCycle → ACTIVE: failing now. Bit 1 counts because a module
+         *     need not support bit 0, and its present fault would then never read Active.
+         *   bit 3 confirmedDTC → PERMANENT, shown as "History": stored, not failing now
+         *   bit 2 pendingDTC, not confirmed → PENDING
+         *   bit 5 testFailedSinceLastClear alone → PERMANENT ("History"): it failed since the last clear
+         *   none of these (bit 7 alone) → UNKNOWN
+         * Bit 7 is the "Warning lamp on" tag ([WARNING_LAMP_BIT]), beside whichever status.
          */
         internal fun classifyStatus(status: Int): DtcStatus = when {
-            (status and 0x01) != 0 -> DtcStatus.ACTIVE
+            (status and 0x03) != 0 -> DtcStatus.ACTIVE
             (status and 0x08) != 0 -> DtcStatus.PERMANENT
             (status and 0x04) != 0 -> DtcStatus.PENDING
+            (status and 0x20) != 0 -> DtcStatus.PERMANENT
             else                   -> DtcStatus.UNKNOWN
         }
 
@@ -75,6 +79,9 @@ class DtcScanner(private val ctx: Context) {
          * testNotCompletedSinceLastClear and 6 testNotCompletedThisOperationCycle, say only that a test has not run.
          */
         internal const val FAULT_BITS = 0xAF
+
+        /** Status bit 7, warningIndicatorRequested: the module asks for a warning lamp for this code. */
+        internal const val WARNING_LAMP_BIT = 0x80
 
         /**
          * Whether a record's status byte reports a fault. The scan asks with status mask 0xFF, so a module that sets
@@ -135,7 +142,8 @@ class DtcScanner(private val ctx: Context) {
                         code        = code,
                         description = DtcDatabase.describe(code),
                         status      = classifyStatus(status),
-                        failureType = failure
+                        failureType = failure,
+                        warningLamp = (status and WARNING_LAMP_BIT) != 0,
                     )
                 }
             }

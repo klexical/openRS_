@@ -81,52 +81,48 @@ class DtcScannerTest {
     }
 
     // ═════════════════════════════════════════════════════════════════════════
-    // classifyStatus — UDS DTCStatusByte bit priority
+    // classifyStatus — the status byte's flags (ISO 14229-1 names) grouped as scan tools show them (#745, owner's pick:
+    // Active / Pending / History)
     //
-    // bit 0 (0x01) = testFailed    → ACTIVE
-    // bit 2 (0x04) = pendingDTC    → PENDING
-    // bit 3 (0x08) = confirmedDTC  → PERMANENT
-    // Priority: ACTIVE > PERMANENT > PENDING > UNKNOWN
+    // bit 0 testFailed, bit 1 testFailedThisOperationCycle → ACTIVE: failing now
+    // bit 3 confirmedDTC                                    → PERMANENT, shown as "History": stored, not failing now
+    // bit 2 pendingDTC (not confirmed)                      → PENDING
+    // bit 5 testFailedSinceLastClear alone                  → PERMANENT ("History")
+    // bit 7 warningIndicatorRequested                       → the "Warning lamp on" tag, beside any status
     // ═════════════════════════════════════════════════════════════════════════
 
-    @Test fun `classifyStatus zero is UNKNOWN`() {
-        assertEquals(DtcStatus.UNKNOWN, DtcScanner.classifyStatus(0x00))
+    private fun statusOf(vararg bytes: Int) = bytes.map { DtcScanner.classifyStatus(it) }.distinct()
+
+    @Test fun `a code failing now is Active - on the latest test or earlier in this cycle (#745)`() {
+        // Bit 1 counts: a module need not support bit 0, and then a present fault would never read Active
+        assertEquals(listOf(DtcStatus.ACTIVE), statusOf(0x01, 0x02, 0x03, 0x09, 0x05, 0x0A, 0x0E, 0x2F, 0xAF, 0xFF))
     }
 
-    @Test fun `classifyStatus bit 0 only is ACTIVE`() {
-        assertEquals(DtcStatus.ACTIVE, DtcScanner.classifyStatus(0x01))
+    @Test fun `a stored code that is not failing now is History (#745)`() {
+        // confirmed; confirmed + failed since the last clear; + test not completed this cycle; + pending; + the lamp
+        assertEquals(listOf(DtcStatus.PERMANENT), statusOf(0x08, 0x28, 0x48, 0x0C, 0x2C, 0x88))
+        assertEquals("failed since the last clear, neither pending nor confirmed", DtcStatus.PERMANENT, DtcScanner.classifyStatus(0x20))
     }
 
-    @Test fun `classifyStatus bit 2 only is PENDING`() {
-        assertEquals(DtcStatus.PENDING, DtcScanner.classifyStatus(0x04))
+    @Test fun `a code detected but not confirmed, and not failing now, is Pending (#745)`() {
+        assertEquals(listOf(DtcStatus.PENDING), statusOf(0x04, 0x24, 0x44, 0x84))
     }
 
-    @Test fun `classifyStatus bit 3 only is PERMANENT`() {
-        assertEquals(DtcStatus.PERMANENT, DtcScanner.classifyStatus(0x08))
+    @Test fun `no failed, pending or stored flag is Unknown`() {
+        assertEquals(listOf(DtcStatus.UNKNOWN), statusOf(0x00, 0x80, 0x10, 0x40))
     }
 
-    @Test fun `classifyStatus ACTIVE beats PERMANENT when both set`() {
-        // bits 0+3 = 0x09 → ACTIVE wins
-        assertEquals(DtcStatus.ACTIVE, DtcScanner.classifyStatus(0x09))
-    }
-
-    @Test fun `classifyStatus ACTIVE beats PENDING when both set`() {
-        // bits 0+2 = 0x05 → ACTIVE wins
-        assertEquals(DtcStatus.ACTIVE, DtcScanner.classifyStatus(0x05))
-    }
-
-    @Test fun `classifyStatus PERMANENT beats PENDING when both set`() {
-        // bits 2+3 = 0x0C → PERMANENT wins
-        assertEquals(DtcStatus.PERMANENT, DtcScanner.classifyStatus(0x0C))
-    }
-
-    @Test fun `classifyStatus all bits set is ACTIVE`() {
-        assertEquals(DtcStatus.ACTIVE, DtcScanner.classifyStatus(0xFF))
-    }
-
-    @Test fun `classifyStatus irrelevant bits ignored`() {
-        // 0x02 (bit 1) is testFailedThisOperation — not mapped, should be UNKNOWN
-        assertEquals(DtcStatus.UNKNOWN, DtcScanner.classifyStatus(0x02))
+    @Test fun `the warning lamp flag is the tag beside the status, for the scan just made (#745)`() {
+        fun one(status: Int) = DtcScanner.parsePayload("PCM", byteArrayOf(0x59, 0x02, 0xFF.toByte(), 0x01, 0x23, 0x00, status.toByte())).single()
+        val lamp = one(0x88)
+        assertTrue(lamp.warningLamp)
+        assertEquals("History · Warning lamp on", com.openrs.dash.ui.dtcStatusLine(lamp))
+        assertTrue(com.openrs.dash.ui.dtcExplanation(lamp).endsWith("The module asks for a warning lamp for this code."))
+        val none = one(0x08)
+        assertEquals(false, none.warningLamp)
+        assertEquals("History", com.openrs.dash.ui.dtcStatusLine(none))
+        assertEquals(DtcStatus.PERMANENT.explanation, com.openrs.dash.ui.dtcExplanation(none))
+        assertEquals("Active · Warning lamp on", com.openrs.dash.ui.dtcStatusLine(one(0x8B)))
     }
 
     // ═════════════════════════════════════════════════════════════════════════
@@ -169,11 +165,11 @@ class DtcScannerTest {
     }
 
     @Test fun `parsePayload multiple DTCs parsed`() {
-        // Two DTCs: P0123 ACTIVE + U0100 PERMANENT
+        // Two DTCs: P0123 ACTIVE + U0100 confirmed only (History, stored as PERMANENT)
         val payload = byteArrayOf(
             0x59, 0x02, 0xFF.toByte(),
             0x01, 0x23, 0x00, 0x01,          // P0123-00, status=ACTIVE
-            0xC1.toByte(), 0x00, 0x00, 0x08  // U0100-00, status=PERMANENT
+            0xC1.toByte(), 0x00, 0x00, 0x08  // U0100-00, confirmed only
         )
         val results = DtcScanner.parsePayload("BCM", payload)
         assertEquals(2, results.size)
@@ -221,20 +217,22 @@ class DtcScannerTest {
         assertEquals(listOf("U0100-00 status 0x50", "P0171-00 status 0x10"), DtcScanner.recordsWithoutFault(payload))
     }
 
-    @Test fun `a confirmed code is called Confirmed, under the stored name PERMANENT (#745)`() {
-        assertEquals("Confirmed", DtcStatus.PERMANENT.label)
+    @Test fun `the status names are Active, Pending and History, under the stored names (#745)`() {
+        assertEquals(listOf("Active", "Pending", "History", "Unknown"), DtcStatus.entries.map { it.label })
         // Saved scans (Room `dtc_codes.status`) and the export's `status` hold the constant's name: it does not change
         assertEquals(listOf("ACTIVE", "PENDING", "PERMANENT", "UNKNOWN"), DtcStatus.entries.map { it.name })
-        assertTrue(DtcStatus.PERMANENT.explanation, "clear" in DtcStatus.PERMANENT.explanation &&
-            "Will not clear" !in DtcStatus.PERMANENT.explanation)
+        val history = DtcStatus.PERMANENT.explanation
+        assertTrue(history, "not failing" in history && "clear removes it" in history && "Will not clear" !in history)
+        assertTrue(DtcStatus.PENDING.explanation, "not yet confirmed" in DtcStatus.PENDING.explanation)
+        assertTrue(DtcStatus.ACTIVE.explanation, "failing now" in DtcStatus.ACTIVE.explanation)
     }
 
-    @Test fun `DIAG's scan line and clear dialog say confirmed, never permanent (#745)`() {
+    @Test fun `DIAG's scan line and clear dialog name the three statuses, never permanent or confirmed (#745)`() {
         // A permanent code is one a clear cannot remove; the scan does not read that class and the clear cannot remove it
         val texts = listOf(com.openrs.dash.ui.DTC_SCAN_HINT, com.openrs.dash.ui.dtcClearBody(6, "PCM, BCM"))
         texts.forEach { text ->
-            assertTrue(text, "confirmed" in text)
-            assertTrue(text, !text.contains("permanent", ignoreCase = true))
+            assertTrue(text, "active, pending, and history" in text)
+            assertTrue(text, !text.contains("permanent", ignoreCase = true) && !text.contains("confirmed", ignoreCase = true))
         }
     }
 

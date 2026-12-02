@@ -118,7 +118,7 @@ fun DtcDetailSheet(
 
             // ── Status explanation ──
             Spacer(Modifier.height(12.dp))
-            val statusExplanation = dtc.status.explanation
+            val statusExplanation = dtcExplanation(dtc)
             Box(
                 Modifier.fillMaxWidth()
                     .background(statusColor.copy(0.06f), RoundedCornerShape(8.dp))
