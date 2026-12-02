@@ -163,7 +163,7 @@ fun GForcePlot(
 
         if (!isConnected) {
             val hint = textMeasurer.measure(
-                "— AWAITING DATA —",
+                com.openrs.dash.ui.ConnectWords.NOT_CONNECTED_SHORT,
                 TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = dim.copy(alpha = textMutedAlpha(0.7f)),
                     fontWeight = FontWeight.Medium),
             )

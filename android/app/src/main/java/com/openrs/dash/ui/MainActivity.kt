@@ -190,21 +190,18 @@ class MainActivity : ComponentActivity() {
         applySystemBarStyle()
         setClassicFonts(AppSettings.getClassicFonts(this))
 
+        // First run (#773): saved before What's New can write a last-seen version on a fresh install
+        AppSettings.isSetupDone(this)
+        // Nothing is asked at launch but Bluetooth's, for a saved Bluetooth connection that lacks it (auto-connect needs
+        // it). Notifications are asked at the first connect and location at the first TRIP START, each with one line
+        // of why (#773).
         val perms = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        // Request location at startup for drive recording. Android 12+ requires COARSE
-        // alongside FINE in the same request (lint CoarseFineLocation).
-        perms.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        // BLE permissions when Bluetooth connection method is selected
-        if (AppSettings.getConnectionMethod(this) == "BLUETOOTH") {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                perms.add(Manifest.permission.BLUETOOTH_SCAN)
-                perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-            }
+        if (AppSettings.getConnectionMethod(this) == "BLUETOOTH" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+                .filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+                .let(perms::addAll)
         }
-        permLauncher.launch(perms.toTypedArray())
+        if (perms.isEmpty()) startSvc() else permLauncher.launch(perms.toTypedArray())
         handleDemoIntent(intent)
         handleTripPreviewIntent(intent)
         // Opening presentation: once per app task (#213) — a cold launch or a new task after Recents dismissal, even with
@@ -277,11 +274,43 @@ class MainActivity : ComponentActivity() {
             val setupProblem = remember(prefs.connectionMethod, settingsOpen) {
                 com.openrs.dash.service.ConnectionSetup.problem(prefs.connectionMethod, AppSettings.getBleDeviceAddress(setupCtx))
             }
-            val connect: () -> Unit = {
-                if (setupProblem != null) { settingsAtConnection = true; settingsOpen = true }
+            val startConnect: () -> Unit = {
                 // A Connect with no Wi-Fi network says so on screen, not only in the log (#324)
-                else service?.startConnection()?.let { why -> pageScope.launch { snackbarHostState.showSnackbar(why) } }
+                service?.startConnection()?.let { why -> pageScope.launch { snackbarHostState.showSnackbar(why) } }
             }
+            // Notifications are asked at the first connect (#773): one line of why, then Android's prompt; the connect
+            // goes ahead whatever the answer
+            var notifReason by remember { mutableStateOf(false) }
+            val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { startConnect() }
+            val connect: () -> Unit = {
+                val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && PermissionReasons.shouldExplain(
+                    granted = setupCtx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED,
+                    explainedBefore = AppSettings.wasNotificationsExplained(setupCtx),
+                )
+                if (setupProblem != null) { settingsAtConnection = true; settingsOpen = true }
+                else if (needsNotif) notifReason = true
+                else startConnect()
+            }
+            if (notifReason) PermissionReasonDialog(
+                PermissionReasons.NOTIFICATIONS,
+                onContinue = {
+                    notifReason = false; AppSettings.setNotificationsExplained(setupCtx)
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                },
+                onNotNow = { notifReason = false; AppSettings.setNotificationsExplained(setupCtx); startConnect() },
+            )
+            // First run (#773): the setup card shows on DRIVE until the first live (non-demo) connection
+            var setupDone by remember { mutableStateOf(AppSettings.isSetupDone(setupCtx)) }
+            LaunchedEffect(vs.isConnected, demo.active) {
+                if (vs.isConnected && !demo.active && !setupDone) { AppSettings.setSetupDone(setupCtx); setupDone = true }
+            }
+            val linkControl = LinkControl(
+                link, prefs.connectionMethod, cancelable, setupProblem,
+                onConnect = connect, onCancel = { service?.cancelConnection() },
+            )
 
 
             // What's New — show once after version update
@@ -425,9 +454,11 @@ class MainActivity : ComponentActivity() {
                                                     pageScope.launch { pagerState.animateScrollToPage(2) }
                                                 }, onConnect = connect,
                                                    onCancel = { service?.cancelConnection() }, link = link, cancelable = cancelable,
-                                                   setupProblem = setupProblem)
-                                                1 -> PerfPage(vs, prefs, onReset = { service?.resetPeaks() })
-                                                2 -> TempsPage(vs, prefs)
+                                                   setupProblem = setupProblem,
+                                                   showSetup = FirstRun.showSetupCard(setupDone, link, demo.active),
+                                                   onOpenConnectionSettings = { settingsAtConnection = true; settingsOpen = true })
+                                                1 -> PerfPage(vs, prefs, onReset = { service?.resetPeaks() }, control = linkControl)
+                                                2 -> TempsPage(vs, prefs, control = linkControl)
                                                 // settled: TRIP creates its map on the first visit; visible: off screen
                                                 // the retained map is stopped and TRIP's inputs are held (TripPage)
                                                 3 -> TripPage(driveState, vs, prefs, onMapTouched = { mapTouched = it },
@@ -464,6 +495,7 @@ class MainActivity : ComponentActivity() {
                                                     requestCaptureOn = requestCaptureOn,
                                                     onRequestCapture = service?.let { svc -> { on: Boolean -> svc.setRequestCapture(on) } },
                                                     onResetSession = { service?.resetSession() },
+                                                    control = linkControl,
                                                 )
                                             }
                                         }

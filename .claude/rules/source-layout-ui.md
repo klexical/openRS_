@@ -41,6 +41,10 @@ ui/
                             CHECKLIST), one predictive-alert banner (soonest forecast, names the rest), ENGINE (full-width oil + coolant EngineTempCard, scale + WARN/CRIT legend),
                             DRIVETRAIN panel (PTU/RDU/clutch L-R/trans oil rows), AIR (compact intake/ambient), tires
                             & AWD, collapsible DETAIL (compact). Offline → "AWAITING CAN"
+  ConnectStates.kt        — First run and not-connected states (#773): ConnectWords (every word), connectRowSpec + ConnectRow
+                            (the one tappable 48 dp row each tab shows in its own spot), failedConnectHint, peakCaption
+                            ("PEAK —"), LinkControl, FirstRun (DRIVE's setup card until the first live connection),
+                            PermissionReasons + PermissionReasonDialog (notifications at first connect, location at first START)
   Instrument.kt           — Design-pass building blocks: Level (NORMAL/COLD/WARN/CRIT/STALE/NONE), tempLevel(),
                             instrumentSurface() (white + hairline on DAY, no shadow), InstrumentLabel/InstrumentMeta
                             (10 sp), InstrumentHero (caption, unit: one line, ≥ 4 dp, #508), FitLabel (one line, shrinks to

@@ -29,6 +29,7 @@ fun GaragePage(
     requestCaptureOn: Boolean = false,
     onRequestCapture: ((Boolean) -> Boolean)? = null,
     onResetSession: () -> Unit = {},
+    control: LinkControl? = null,
 ) {
     DiagPage(
         lines = debugLines,
@@ -42,6 +43,7 @@ fun GaragePage(
         onRequestCapture = onRequestCapture,
         onResetSession = onResetSession,
         snackbarHostState = snackbarHostState,
-        afterDtcScanner = { extras -> GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState, adapterExtras = extras) },
+        afterDtcScanner = { extras -> GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState, adapterExtras = extras, control = control) },
+        control = control,
     )
 }

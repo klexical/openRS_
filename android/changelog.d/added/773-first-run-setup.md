@@ -1,0 +1,1 @@
+- **First-run setup card** — Until the first connection, DRIVE's lower half shows three steps (adapter, Wi-Fi or Bluetooth, connect) with a button to Settings › CONNECTION. Notifications are asked for at the first connect and location at the first TRIP START, each with one line saying why, instead of at launch. ([#773](https://github.com/klexical/openRS_/issues/773))

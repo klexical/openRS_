@@ -245,6 +245,16 @@ private fun TripPageContent(
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result -> hasLocationPerm = result[Manifest.permission.ACCESS_FINE_LOCATION] == true }
+    // Location is asked at the first START (#773), not at launch: one line of why the first time, then Android's prompt
+    val askLocation: () -> Unit = {
+        permLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+    }
+    var locationReason by remember { mutableStateOf(false) }
+    if (locationReason) com.openrs.dash.ui.PermissionReasonDialog(
+        com.openrs.dash.ui.PermissionReasons.LOCATION,
+        onContinue = { locationReason = false; com.openrs.dash.ui.AppSettings.setLocationExplained(context); askLocation() },
+        onNotNow = { locationReason = false; com.openrs.dash.ui.AppSettings.setLocationExplained(context) },
+    )
 
     // Map view state is saveable as well: before the first visit and after process death the page is
     // rebuilt, and colour mode, map type, the selected drive and (rememberCameraPositionState) the camera
@@ -786,10 +796,9 @@ private fun TripPageContent(
                 prefs = prefs,
                 hasLocationPerm = hasLocationPerm,
                 onRequestPermission = {
-                    permLauncher.launch(arrayOf(
-                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                        Manifest.permission.ACCESS_FINE_LOCATION
-                    ))
+                    if (com.openrs.dash.ui.PermissionReasons.shouldExplain(hasLocationPerm,
+                            com.openrs.dash.ui.AppSettings.wasLocationExplained(context))) locationReason = true
+                    else askLocation()
                 },
                 // Preview: the buttons only step through the sample states — the recorder is never called.
                 onStart = {

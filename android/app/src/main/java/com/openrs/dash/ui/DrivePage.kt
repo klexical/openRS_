@@ -111,6 +111,9 @@ import kotlin.math.roundToInt
     cancelable: Boolean = true,
     /** Saved settings that can't connect (#234, [com.openrs.dash.service.ConnectionSetup]) — the row asks for a device. */
     setupProblem: String? = null,
+    /** First run (#773, [FirstRun.showSetupCard]): the setup card replaces the lower half. */
+    showSetup: Boolean = false,
+    onOpenConnectionSettings: () -> Unit = {},
 ) {
     var pageEntered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { pageEntered = true }
@@ -207,7 +210,8 @@ import kotlin.math.roundToInt
             // Temperatures speak through the shared readiness verdict (same holds as THERMAL);
             // tyre / fuel / knock alerts keep their own 3 s hold.
             val readiness = thermalVerdict(vs)
-            StatusLine(status.alerts.filterNot { it.temp }, readiness, p, link, onOpenThermal, onConnect, onCancel, cancelable, setupProblem)
+            StatusLine(status.alerts.filterNot { it.temp }, readiness, p, link, onOpenThermal, onConnect, onCancel, cancelable, setupProblem,
+                p.connectionMethod)
 
             // Design pass: readings in ink, BOOST (the car's personality) carries the paint accent,
             // RPM turns Orange only at the shift-light flash point. Equal-height cards with a fixed
@@ -223,7 +227,7 @@ import kotlin.math.roundToInt
                     label = "ENGINE", unit = "RPM", value = rpmStr,
                     valueColor = if (atShift) Orange else Frost,
                     valueSize = 34.sp,
-                    peak = "PEAK ${vs.session.peakRpm.toInt()}",
+                    peak = peakCaption(vs.session.peakRpm) { "${it.toInt()}" },
                     peakHoldValue = vs.session.peakRpm.toInt().toString(),
                     spark = rpmSnap, sparkColor = accentMid(),
                     modifier = Modifier.weight(1f).fillMaxHeight()
@@ -235,7 +239,7 @@ import kotlin.math.roundToInt
                     valueColor = if (stale) Frost else accent,
                     valueSize = 44.sp,
                     // That source's own session peak, in the selected unit (#207)
-                    peak = boostPeakCaption(boost, p) ?: "PEAK —",
+                    peak = boostPeakCaption(boost, p) ?: "PEAK ${ConnectWords.NO_PEAK}",
                     peakHoldValue = boostPeakValue(boost, p),
                     spark = boostSnap, sparkColor = accent,
                     modifier = Modifier.weight(1.25f).fillMaxHeight()
@@ -243,7 +247,7 @@ import kotlin.math.roundToInt
                 InstrumentHero(
                     label = "SPEED", unit = p.speedLabel, value = speedStr,
                     valueSize = 34.sp,
-                    peak = "PEAK ${p.displaySpeed(vs.session.peakSpeedKph)}",
+                    peak = peakCaption(vs.session.peakSpeedKph) { p.displaySpeed(it) },
                     peakHoldValue = p.displaySpeed(vs.session.peakSpeedKph),
                     spark = speedSnap, sparkColor = accentMid(),
                     modifier = Modifier.weight(1f).fillMaxHeight()
@@ -330,6 +334,11 @@ import kotlin.math.roundToInt
                 }
             }
 
+            // First run (#773): until the first live connection the lower half is the setup card — there is nothing
+            // the readings below could show yet. It goes for good at the first connection.
+            if (showSetup) {
+                SetupCard(p.connectionMethod, p.adapterType, onOpenConnectionSettings, Modifier.then(pageEntrance(2, pageEntered)))
+            } else {
             VehicleStatusPanel(status, readiness.vehicleAdvisory(), onOpenThermal, Modifier.then(pageEntrance(2, pageEntered)))
 
             // Torque split / G / torque are per-frame dynamics — frozen values mislead once stale.
@@ -341,6 +350,7 @@ import kotlin.math.roundToInt
             // F2: fuel economy — its own composable: inline here, R8 (AGP 8.7) mis-allocated a register in this
             // lambda and ART rejected the class at runtime (VerifyError, rc.7 release build, 2026-10-29)
             DriveEconomy(vs, econState, p)
+            }
         }
     }
 }
@@ -561,6 +571,7 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
 @Composable private fun StatusLine(
     alerts: List<VehicleAlert>, rtr: ThermalVerdict, p: UserPrefs, link: LinkUi,
     onOpen: () -> Unit, onConnect: () -> Unit, onCancel: () -> Unit, cancelable: Boolean, setupProblem: String? = null,
+    connectionMethod: String = "WIFI",
 ) {
     var held by remember { mutableStateOf(alerts) }
     LaunchedEffect(alerts) {
@@ -569,20 +580,10 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
     }
     // The 3 s alert hold is for flicker between live frames — a dropped link replaces it at once.
     val others = if (link == LinkUi.LIVE) held else emptyList()
-    // Bluetooth with no device saved (#234): nothing to connect to — the action opens Settings to choose one
-    if (setupProblem != null && (link == LinkUi.OFFLINE || link == LinkUi.FAILED)) {
-        LinkActionRow("SELECT A BLUETOOTH DEVICE", "Open Settings to choose a Bluetooth device", accentAction = true, onConnect); return
-    }
-    when (link) {
-        LinkUi.OFFLINE    -> { LinkActionRow("TAP TO CONNECT", "Connect to the adapter", accentAction = true, onConnect); return }
-        LinkUi.FAILED     -> { LinkActionRow("NO RESPONSE · TAP TO CONNECT", "Connect to the adapter", accentAction = true, onConnect); return }
-        // While a drive is recording the attempt can't be cancelled (it would stop the service the drive runs under)
-        LinkUi.CONNECTING -> {
-            if (cancelable) LinkActionRow("CONNECTING… · TAP TO CANCEL", "Cancel the connection attempt", accentAction = false, onCancel)
-            else LinkActionRow("CONNECTING… · RECORDING", null, accentAction = false, null)
-            return
-        }
-        LinkUi.LIVE, LinkUi.RECONNECTING -> Unit
+    // Not live and not reconnecting: the shared not-connected row (#773) — connect, cancel, or choose a Bluetooth device
+    // (#234); a failed connect carries its hint inside the same 48 dp
+    if (link != LinkUi.LIVE && link != LinkUi.RECONNECTING) {
+        connectRowSpec(link, connectionMethod, cancelable, setupProblem)?.let { ConnectRow(it, onConnect, onCancel); return }
     }
     val heat = link == LinkUi.LIVE && rtr.state.isHeat
     val top: VehicleAlert? = when {
@@ -652,31 +653,6 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
             Spacer(Modifier.width(8.dp))
         }
         if (link == LinkUi.LIVE) MonoLabel("›", 16.sp, Dim)
-    }
-}
-
-/** Offline: the whole 48 dp row is the connect action — accent tint, label in [actionInk] (dark on DAY). */
-/**
- * The status row's link action (#212): TAP TO CONNECT (accent — the call to action), NO RESPONSE after the attempts ran
- * out, or CONNECTING… · TAP TO CANCEL (neutral) while an initial attempt runs. Same fixed 48 dp row either way.
- */
-@Composable private fun LinkActionRow(text: String, clickLabel: String?, accentAction: Boolean, onClick: (() -> Unit)?) {
-    val accent = LocalThemeAccent.current
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        Modifier.fillMaxWidth().height(48.dp)
-            .background(InstrumentFill, shape)
-            .then(if (accentAction) Modifier.background(accent.copy(alpha = if (isDayModeNow()) 0.14f else 0.12f), shape) else Modifier)
-            .border(1.dp, if (accentAction) accent.copy(alpha = borderAlpha(0.7f)) else Brd.copy(alpha = borderAlpha(0.6f)), shape)
-            .then(if (onClick != null) Modifier.clickable(onClickLabel = clickLabel) { onClick() } else Modifier)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        androidx.compose.material3.Text(
-            text, color = if (accentAction) actionInk(accent) else Mid, fontFamily = RajdhaniFamily,
-            fontWeight = FontWeight.Bold, fontSize = 17.sp, letterSpacing = 1.sp, maxLines = 1
-        )
     }
 }
 

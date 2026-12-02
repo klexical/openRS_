@@ -291,6 +291,30 @@ object AppSettings {
         prefs(ctx).edit { putString(KEY_LAST_SEEN_VERSION, version) }
     }
 
+    // ── First run (#773) ─────────────────────────────────────────────────────
+    private const val KEY_SETUP_DONE = "first_run_setup_done"
+    private const val KEY_EXPLAINED_NOTIFICATIONS = "explained_notifications"
+    private const val KEY_EXPLAINED_LOCATION = "explained_location"
+
+    /**
+     * Whether a live connection has ever been made ([FirstRun.setupDone]). Called first thing in onCreate: the first run
+     * of this build saves the answer before What's New can write a last-seen version on a fresh install.
+     */
+    fun isSetupDone(ctx: Context): Boolean {
+        val p = prefs(ctx)
+        val stored = if (p.contains(KEY_SETUP_DONE)) p.getBoolean(KEY_SETUP_DONE, false) else null
+        val done = FirstRun.setupDone(stored, getLastSeenVersion(ctx))
+        if (stored == null) p.edit { putBoolean(KEY_SETUP_DONE, done) }
+        return done
+    }
+
+    fun setSetupDone(ctx: Context) { prefs(ctx).edit { putBoolean(KEY_SETUP_DONE, true) } }
+
+    fun wasNotificationsExplained(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_EXPLAINED_NOTIFICATIONS, false)
+    fun setNotificationsExplained(ctx: Context) { prefs(ctx).edit { putBoolean(KEY_EXPLAINED_NOTIFICATIONS, true) } }
+    fun wasLocationExplained(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_EXPLAINED_LOCATION, false)
+    fun setLocationExplained(ctx: Context) { prefs(ctx).edit { putBoolean(KEY_EXPLAINED_LOCATION, true) } }
+
     fun getEdgeShiftLight(ctx: Context): Boolean =
         prefs(ctx).getBoolean(KEY_EDGE_SHIFT_LIGHT, DEFAULT_EDGE_SHIFT_LIGHT)
 

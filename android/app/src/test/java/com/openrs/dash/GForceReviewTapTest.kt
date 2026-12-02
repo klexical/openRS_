@@ -95,7 +95,7 @@ class GForceReviewTapTest {
 
     @Test fun `disconnected, the chart offers no tap and shows no reading`() {
         composed(VehicleState(isConnected = false, lateralG = 0.5).withPeaksUpdated()) { all ->
-            assertTrue("CONNECT TO SEE G-FORCE" in texts(all()))
+            assertTrue("NOT CONNECTED" in texts(all()))
             val chart = all().firstOrNull { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show the session review" }
             assertTrue(chart == null || chart.config.getOrNull(SemanticsProperties.Disabled) != null)
             assertTrue(texts(all()).none { it == "0.50" })

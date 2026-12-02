@@ -67,6 +67,7 @@ import kotlinx.coroutines.launch
     vs: VehicleState,
     snackbarHostState: SnackbarHostState,
     adapterExtras: @Composable () -> Unit = {},
+    control: LinkControl? = null,
 ) {
     val isFw   by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
     val fwLabel by OpenRSDashApp.instance.firmwareVersionLabel.collectAsState()
@@ -94,9 +95,13 @@ import kotlinx.coroutines.launch
                 ModuleInfo("PDC",  vs.pdcEnabled,  false, "Pull Drift Comp"),
                 ModuleInfo("FENG", vs.fengEnabled, vs.fengTimedOut, "Engine Sound")
             )
-            if (!vs.isConnected) {
+            // GARAGE's not-connected spot on the page (#773): the shared row
+            val connectSpec = if (vs.isConnected) null else control?.spec
+            if (connectSpec != null && control != null) {
+                ConnectRow(connectSpec, control.onConnect, control.onCancel)
+            } else if (!vs.isConnected) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                    MonoLabel("— CONNECT TO POPULATE —", 11.sp, Mid, letterSpacing = 0.2.sp)
+                    MonoLabel(ConnectWords.NOT_CONNECTED_SHORT, 11.sp, Mid, letterSpacing = 0.2.sp)
                 }
             } else {
                 // States read neutral: OFF / PROBING are not problems; ON takes an accent dot.
