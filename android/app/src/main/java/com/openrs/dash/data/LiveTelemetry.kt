@@ -50,7 +50,7 @@ class LiveTelemetry(
     /** Knock events this connection (header / PERF badge): one per freshly polled KR reading showing > 1° retard, per cylinder (#744). */
     val knockCount: StateFlow<Int> = knocks.asStateFlow()
 
-    /** A 0–60 / 0–100 run that just finished; the caller decides where it goes (the demo guard stays at the save). */
+    /** A 0–60 / 0–100 run that a frame just finished; the caller decides where it goes (the demo guard stays at the save). */
     data class FinishedRun(val result: PerformanceTimer.TimerResult, val ambientTempC: Double, val atMs: Long)
 
     /** Per cylinder (index 0 = cylinder 1): the stamp of its last KR reading already examined from a real OBD reply. */
@@ -85,10 +85,10 @@ class LiveTelemetry(
         if (canId == ID_SPEED || canId == ID_FUEL) FuelEconomy.onUpdate(wp.fuelLevelPct, wp.speedKph)
         var finished: FinishedRun? = null
         if (canId == ID_SPEED) {                                    // speed from 0x130, ~100 Hz
-            val (sixty, hundred) = PerformanceTimer.onSpeedUpdate(wp.speedKph, wp.rpm, boost)
-            if (hundred || (sixty && PerformanceTimer.state.value == PerformanceTimer.State.FINISHED)) {
-                PerformanceTimer.result.value?.let { finished = FinishedRun(it, wp.ambientTempC, now) }
-            }
+            // A run this frame ended (100 mph, or a 0-60 closed by itself, #746) is saved by the caller; one ended by
+            // hand is saved where it was tapped (PERF)
+            PerformanceTimer.onSpeedUpdate(wp.speedKph, wp.rpm, boost).finishedRun
+                ?.let { finished = FinishedRun(it, wp.ambientTempC, now) }
         }
         return FrameOutcome(decodedHere, finished)
     }

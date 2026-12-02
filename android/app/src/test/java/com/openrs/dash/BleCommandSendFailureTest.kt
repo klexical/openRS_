@@ -336,6 +336,21 @@ class BleCommandSendFailureTest {
         assertEquals(2, link.frsWrites)
     }
 
+    @Test fun `a command cancelled while it waits leaves its answer outstanding - the late OK is not the next one's acceptance (#747)`() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.replyAfterMs = 3_000L                                    // the adapter answers the first command after 3 s
+        val first = backgroundScope.launch { api.setDriveMode(1) }
+        advanceTimeBy(1_000L)
+        assertEquals("the first command is written and waiting", 1, link.frsWrites)
+        first.cancel(); runCurrent()                                        // the Mode stage closed 1 s into the wait
+
+        link.first.reply = "+FRS:BUSY"; link.first.replyAfterMs = 3_000L    // the adapter refuses the second one
+        val second = api.setDriveMode(2)
+        assertTrue("the second command's own answer was BUSY, got $second", second.exceptionOrNull() is com.openrs.dash.can.BusyException)
+        assertEquals(2, link.frsWrites)
+    }
+
     @Test fun `after an unanswered command the next one goes out once the late window has passed, and is answered`() = runTest {
         val link = connected(FrsWrite.OK)
         val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })

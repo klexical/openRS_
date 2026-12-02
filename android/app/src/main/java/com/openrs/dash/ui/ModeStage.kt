@@ -94,6 +94,8 @@ import com.openrs.dash.can.successHapticFor
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.diagnostics.CarControl
+import com.openrs.dash.diagnostics.CommandLog
 import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.ui.anim.pressClick
 import kotlinx.coroutines.CompletableDeferred
@@ -218,11 +220,15 @@ internal fun ModeStage(
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         pendingMode = target; pendingFrom = from; pendingAt = clock.now; tick = clock.now
         driveModePending.value = target
+        val tap = CommandLog.tap(CarControl.DRIVE_MODE, target.label)   // #252: the tap, then the verdict, in the event log
         scope.launch {
             var landedOffer: DriveModeOffer? = null
             var message: String? = null
+            var verdict = false
             try {
-                when (val r = executeDriveModeChange(firmwareApi!!, target, from)) {
+                val r = executeDriveModeChange(firmwareApi!!, target, from)
+                CommandLog.result(tap, r); verdict = true
+                when (r) {
                     is DriveCommandResult.Success -> {
                         haptic.performHapticFeedback(successHapticFor(target))
                         landedAt = clock.now
@@ -241,6 +247,7 @@ internal fun ModeStage(
                     is DriveCommandResult.ConnectionLost -> { haptic.performHapticFeedback(HapticFeedbackType.Reject); message = "Connection changed — mode change not confirmed" }
                 }
             } finally {
+                if (!verdict) CommandLog.result(CarControl.DRIVE_MODE, tap, CommandLog.ABANDONED)
                 // Release the in-flight state even if the stage closes (and this scope is cancelled) mid-command
                 pendingMode = null
                 driveModePending.value = null
@@ -265,15 +272,19 @@ internal fun ModeStage(
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         val from = com.openrs.dash.OpenRSDashApp.instance.vehicleState.value.escStatus
         pendingEsc = target; escFrom = from; escAt = clock.now; tick = clock.now
+        val tap = CommandLog.tap(CarControl.ESC, target.label)
         scope.launch {
+            var verdict = false
             try {
                 DiagnosticLogger.event("ESC_CMD", "Sending escMode=${target.firmwareMode} (${target.diagnostic})")
                 // Acceptance by the adapter isn't success: wait for CAN 0x1C0 (#125)
                 val outcome = EscCommand.execute(firmwareApi, target, { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value })
                 DiagnosticLogger.event("ESC_CMD", EscCommand.describe(target, outcome))
+                CommandLog.result(tap, outcome); verdict = true
                 pendingEsc = null                     // before the message, which suspends until it ends
                 ModeStageRules.escOutcomeMessage(target, outcome)?.let { snackbarHostState.showSnackbar(it) }
             } finally {
+                if (!verdict) CommandLog.result(CarControl.ESC, tap, CommandLog.ABANDONED)
                 pendingEsc = null
             }
         }
@@ -282,16 +293,20 @@ internal fun ModeStage(
     fun requestStartStop(on: Boolean) {
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         pendingSs = on
+        val tap = CommandLog.tap(CarControl.START_STOP, CarControl.startStopTarget(on))
         scope.launch {
+            var verdict = false
             try {
                 DiagnosticLogger.event("SS_CMD", "Sending startStop=${if (on) "on" else "off"}")
                 // The adapter's OK is acceptance only: the car confirms on CAN 0x2D8 (#642)
                 val outcome = StartStopCommand.execute(firmwareApi, on, { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value },
                     clock = wallClock, supported = { startStopSupported })
                 DiagnosticLogger.event("SS_CMD", StartStopCommand.describe(on, outcome))
+                CommandLog.result(tap, outcome); verdict = true
                 pendingSs = null                      // before the message, which suspends until it ends
                 ModeStageRules.startStopOutcomeMessage(on, outcome)?.let { snackbarHostState.showSnackbar(it) }
             } finally {
+                if (!verdict) CommandLog.result(CarControl.START_STOP, tap, CommandLog.ABANDONED)
                 pendingSs = null
             }
         }

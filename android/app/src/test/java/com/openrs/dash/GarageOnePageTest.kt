@@ -65,6 +65,7 @@ class GarageOnePageTest {
             n.children.forEach { walk(it) }
         }
         walk((compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
+        com.openrs.dash.testing.awaitIoAnswers()
         controller.pause().stop().destroy()
         idleFrames(8)
         return out
@@ -144,7 +145,7 @@ class GarageOnePageTest {
         val said = garageSays(live)
         assertTrue("the export button: $said", "EXPORT LOGS" in said)
         assertTrue("no snapshot wording left: $said", said.none { it.contains("SNAPSHOT") })
-        for (row in listOf("App and adapter log", "Fault-code scan", "Drive being recorded", "Crash records")) {
+        for (row in listOf("App and adapter log", "Fault-code scan", "Latest drive", "Crash records")) {
             assertTrue("$row row: $said", row in said)
         }
         assertTrue("a scan can start from the card while connected: $said", "SCAN" in said)
@@ -172,6 +173,7 @@ class GarageOnePageTest {
         }
         walk((compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
         val density = activity.resources.displayMetrics.density
+        com.openrs.dash.testing.awaitIoAnswers()
         controller.pause().stop().destroy()
         idleFrames(8)
         val title = boxes.getValue("Export logs")

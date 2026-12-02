@@ -14,7 +14,13 @@ import kotlin.math.max
  *
  * Usage: call [arm] from UI, then feed speed updates via [onSpeedUpdate].
  * The timer starts on the first frame at or above 3 km/h after the car was seen below it (so the time is from
- * 3 km/h, not from rest), finishes at 100 mph (or at 60 by hand, [finishAt60]) and abandons a run after [MAX_RUN_MS].
+ * 3 km/h, not from rest). A run that reads below 3 km/h again before 60 mph was no launch: the timer goes back to armed
+ * and the next launch starts the clock (#746). It finishes at 100 mph. A run that has its 0-60 split and will not be a
+ * 0-100 finishes with that split: by hand ([finishAt60]), once the car is clearly below 60 mph again
+ * ([SPLIT_RELEASE_KPH]), or when [MAX_RUN_MS] passes. A run with no split is abandoned after [MAX_RUN_MS].
+ *
+ * [arm], [cancel], [finishAt60], [resetSession] (main thread) and [onSpeedUpdate] (the frame path) hold one lock, so
+ * a run is finished by exactly one of them and saved once.
  */
 object PerformanceTimer {
 
@@ -72,10 +78,15 @@ object PerformanceTimer {
     private const val START_THRESHOLD_KPH = 3.0
     /**
      * A run that has not reached 60 mph after this long is abandoned (#718): it stayed RUNNING for the rest of the
-     * connection, and a 60 mph reached minutes later was recorded as a 0-60 time. A run with its 0-60 split stays open
-     * for [finishAt60], as before. A chosen value, several times a real 0-60 mph run.
+     * connection, and a 60 mph reached minutes later was recorded as a 0-60 time. A run that has its 0-60 split by then
+     * finishes with it (#746). A chosen value, several times a real 0-60 mph run.
      */
     const val MAX_RUN_MS = 60_000L
+    /**
+     * A run with its 0-60 split finishes by itself once the speed reads below this (#746): 55 mph, 5 mph under the
+     * mark, so a gear change's dip just under 60 mph keeps the run open for 100. A chosen value.
+     */
+    const val SPLIT_RELEASE_KPH = 88.5139
     /**
      * A frame faster than [ARM_MAX_SPEED_KPH] is the launch only when it comes at most this long after a frame at rest
      * (#718). After a longer gap in frames (a link drop while armed) the car's speed at rest is not known to be recent,
@@ -86,6 +97,7 @@ object PerformanceTimer {
     /** The run's clock; tests replace it. */
     @Volatile internal var nanoTime: () -> Long = System::nanoTime
 
+    @Synchronized
     fun arm(): Boolean {
         if (_state.value != State.IDLE && _state.value != State.FINISHED) return false
         _result.value = null
@@ -102,18 +114,26 @@ object PerformanceTimer {
         return true
     }
 
+    @Synchronized
     fun cancel() {
         _state.value = State.IDLE
         _elapsedMs.value = 0
     }
 
     /**
-     * Called on every CAN speed update (~100 Hz from 0x130).
-     *
-     * @return pair of (sixty_split_just_captured, hundred_split_just_captured)
-     *         for haptic feedback in the UI.
+     * What one speed frame did: the 60 mph split just captured, 100 mph just reached, and [finishedRun] when this frame
+     * ended the run with a result (100 mph, or a run closed on its 0-60 split, #746) — the caller saves that run. The
+     * run is handed over here, read under the lock: [result] can be cleared by an ARM tap before the caller reads it.
      */
-    fun onSpeedUpdate(speedKph: Double, rpm: Double, boost: BoostReading): Pair<Boolean, Boolean> {
+    data class SpeedOutcome(val sixty: Boolean = false, val hundred: Boolean = false, val finishedRun: TimerResult? = null) {
+        val finished: Boolean get() = finishedRun != null
+    }
+
+    private val NOTHING = SpeedOutcome()
+
+    /** Called on every CAN speed update (~100 Hz from 0x130). */
+    @Synchronized
+    fun onSpeedUpdate(speedKph: Double, rpm: Double, boost: BoostReading): SpeedOutcome {
         _currentSpeedMph.value = speedKph * 0.621371
 
         return when (_state.value) {
@@ -122,7 +142,7 @@ object PerformanceTimer {
                 if (speedKph < START_THRESHOLD_KPH) {
                     seenAtRest = true
                     restAtNanos = now
-                    return false to false
+                    return NOTHING
                 }
                 // A frame above the 3-5 km/h window is the launch only right after a frame at rest: a hard launch can
                 // pass the window with no frame in it (#718). Armed while already moving, or frames that resume at speed
@@ -130,7 +150,7 @@ object PerformanceTimer {
                 val justAtRest = seenAtRest && (now - restAtNanos) / 1_000_000 <= LAUNCH_GAP_MS
                 if (speedKph > ARM_MAX_SPEED_KPH && !justAtRest) {
                     cancel()
-                    return false to false
+                    return NOTHING
                 }
                 startNanos = now
                 trackLaunchRpm = rpm
@@ -138,13 +158,26 @@ object PerformanceTimer {
                 trackBoostPeaks = emptyMap()
                 trackBoost(boost)
                 _state.value = State.RUNNING
-                false to false
+                NOTHING
             }
             State.RUNNING -> {
-                val elapsed = (nanoTime() - startNanos) / 1_000_000
-                if (elapsed > MAX_RUN_MS && !split60Captured) {   // never reached 60 mph: abandoned, no result
-                    cancel()
-                    return false to false
+                val now = nanoTime()
+                val elapsed = (now - startNanos) / 1_000_000
+                if (!split60Captured) {
+                    if (elapsed > MAX_RUN_MS) {                   // never reached 60 mph: abandoned, no result
+                        cancel()
+                        return NOTHING
+                    }
+                    if (speedKph < START_THRESHOLD_KPH) {         // back at rest: that was no launch (#746). Armed again,
+                        seenAtRest = true                         // and the next launch starts the clock
+                        restAtNanos = now
+                        _elapsedMs.value = 0
+                        _state.value = State.ARMED
+                        return NOTHING
+                    }
+                } else if (speedKph < SPLIT_RELEASE_KPH || elapsed > MAX_RUN_MS) {
+                    // The run has its 0-60 and will not be a 0-100 (#746): it finishes with the split, without a tap
+                    return SpeedOutcome(finishedRun = finishWithSplit())
                 }
                 _elapsedMs.value = elapsed
                 trackPeakRpm = max(trackPeakRpm, rpm)
@@ -167,19 +200,21 @@ object PerformanceTimer {
                     hundred = true
                     val cur = _best100Ms.value
                     if (cur == null || elapsed < cur) _best100Ms.value = elapsed
-                    _result.value = TimerResult(
+                    val run = TimerResult(
                         zeroTo60Ms = split60Ms,
                         zeroTo100Ms = elapsed,
                         peakRpm = trackPeakRpm,
                         boostPeaks = trackBoostPeaks,
                         launchRpm = trackLaunchRpm
                     )
+                    _result.value = run
                     _state.value = State.FINISHED
+                    return SpeedOutcome(sixty, hundred, run)
                 }
 
-                sixty to hundred
+                SpeedOutcome(sixty, hundred)
             }
-            else -> false to false
+            else -> NOTHING
         }
     }
 
@@ -190,19 +225,32 @@ object PerformanceTimer {
         if (cur == null || psi > cur) trackBoostPeaks = trackBoostPeaks + (b.source to psi)
     }
 
-    /** Manually finish at the 0-60 mark (user doesn't want to continue to 100). */
-    fun finishAt60() {
-        if (_state.value != State.RUNNING || !split60Captured) return
-        _result.value = TimerResult(
+    /**
+     * Manually finish at the 0-60 mark (user doesn't want to continue to 100). True when this call finished the run:
+     * the caller saves it then, and only then (a run that closed by itself a moment earlier is already saved, #746).
+     */
+    @Synchronized
+    fun finishAt60(): Boolean {
+        if (_state.value != State.RUNNING || !split60Captured) return false
+        finishWithSplit()
+        return true
+    }
+
+    /** The run ends as a 0-60: its split and the peaks up to here. */
+    private fun finishWithSplit(): TimerResult {
+        val run = TimerResult(
             zeroTo60Ms = split60Ms,
             peakRpm = trackPeakRpm,
             boostPeaks = trackBoostPeaks,
             launchRpm = trackLaunchRpm
         )
+        _result.value = run
         _state.value = State.FINISHED
+        return run
     }
 
     /** Reset session bests (called on adapter disconnect). */
+    @Synchronized
     fun resetSession() {
         cancel()
         _result.value = null

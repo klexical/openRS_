@@ -31,7 +31,7 @@ object FuelEconomy {
     private val _state = MutableStateFlow(EconomyState())
     val state = _state.asStateFlow()
 
-    private const val TANK_CAPACITY_L = 49.8
+    private const val TANK_CAPACITY_L = FuelUsed.TANK_CAPACITY_L
     private const val WINDOW_MS = 60_000L  // 60-second rolling window
     private const val L100KM_TO_MPG = 282.48  // conversion factor
 
