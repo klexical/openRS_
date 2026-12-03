@@ -68,6 +68,7 @@ import kotlinx.coroutines.launch
     vs: VehicleState,
     snackbarHostState: SnackbarHostState,
     adapterExtras: @Composable () -> Unit = {},
+    control: LinkControl? = null,
     /** The connection's command sender, for the start-stop tile; null = no command path. */
     firmwareApi: com.openrs.dash.can.FirmwareCommandSender? = null,
 ) {
@@ -98,9 +99,13 @@ import kotlinx.coroutines.launch
             val modules = listOf(
                 ModuleInfo("RDU",  vs.rduEnabled,  false, "Rear Drive Unit"),
             )
-            if (!vs.isConnected) {
+            // GARAGE's not-connected spot on the page (#773): the shared row
+            val connectSpec = if (vs.isConnected) null else control?.spec
+            if (connectSpec != null && control != null) {
+                ConnectRow(connectSpec, control.onConnect, control.onCancel)
+            } else if (!vs.isConnected) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                    MonoLabel("— CONNECT TO POPULATE —", 11.sp, Mid, letterSpacing = 0.2.sp)
+                    MonoLabel(ConnectWords.NOT_CONNECTED_SHORT, 11.sp, Mid, letterSpacing = 0.2.sp)
                 }
             } else {
                 // States read neutral: OFF / PROBING are not problems; ON takes an accent dot.

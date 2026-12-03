@@ -30,6 +30,7 @@ fun GaragePage(
     requestCaptureOn: Boolean = false,
     onRequestCapture: ((Boolean) -> Boolean)? = null,
     onResetSession: () -> Unit = {},
+    control: LinkControl? = null,
     /** The connection's command sender, for the start-stop tile; null = no command path. */
     firmwareApi: com.openrs.dash.can.FirmwareCommandSender? = null,
 ) {
@@ -45,6 +46,7 @@ fun GaragePage(
         onRequestCapture = onRequestCapture,
         onResetSession = onResetSession,
         snackbarHostState = snackbarHostState,
-        afterDtcScanner = { extras -> GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState, adapterExtras = extras, firmwareApi = firmwareApi) },
+        afterDtcScanner = { extras -> GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState, adapterExtras = extras, control = control, firmwareApi = firmwareApi) },
+        control = control,
     )
 }

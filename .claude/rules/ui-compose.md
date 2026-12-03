@@ -36,8 +36,8 @@ paths:
   and value carry the state. Warnings lead DRIVE via StatusLine — temperatures through the readiness verdict, then tyre → fuel → knock
   (CRIT before WARN; the VEHICLE panel keeps the instant oil → coolant → PTU → RDU order)
 - **Nothing moves the page** — e-brake and launch control show as header chips in the wordmark's fixed slot and inside
-  DRIVE's fixed-height gear module; RECONNECTING / TAP TO CONNECT render inside DRIVE's fixed 48 dp StatusLine and the
-  header pill covers the other tabs; `AnomalyStrip` carries only update progress (connection states there moved every
+  DRIVE's fixed-height gear module; RECONNECTING and the shared not-connected row (`ConnectRow`, #773) render inside DRIVE's fixed 48 dp
+  StatusLine, and on PERF / THERMAL / GARAGE in each tab's own not-connected spot (owner's choice: no new row at the top); `AnomalyStrip` carries only update progress (connection states there moved every
   page). DRIVE's gear module height comes only from the viewport, with no auto-zoom or gear pop; only data availability
   (ECONOMY, the recording strip, VEHICLE alert chips) may add rows below the instruments, and a line under one hero value
   moves the whole page (the rejected "THROTTLE INLET" line). Verify by comparing card edges across demo `at:` frames

@@ -763,7 +763,7 @@ internal data class GForceCornerText(val label: String, val value: String, val s
 
 /** The line under the chart that says which view is showing and how to change it. */
 internal fun gForceHint(live: Boolean, review: Boolean): String = when {
-    !live -> "CONNECT TO SEE G-FORCE"
+    !live -> ConnectWords.NOT_CONNECTED_SHORT
     review -> "REVIEW · TAP CHART FOR LIVE"
     else -> "LIVE · TAP CHART FOR REVIEW"
 }

@@ -68,7 +68,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
 // ═══════════════════════════════════════════════════════════════════════════
 // TEMPS PAGE
 // ═══════════════════════════════════════════════════════════════════════════
-@Composable fun TempsPage(vs: VehicleState, p: UserPrefs) {
+@Composable fun TempsPage(vs: VehicleState, p: UserPrefs, control: LinkControl? = null) {
     // V1: sparkline ring buffers for oil temp + coolant (sampled at ~1 Hz —
     // temps change slowly, higher rate just duplicates values)
     val session = telemetrySessionKey()   // demo start/reset/exit drops simulated history
@@ -100,7 +100,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
             .padding(start = PagePad, end = PagePad, top = density.pageTop, bottom = pageBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(density.gap)
     ) {
-        ReadinessCard(verdict, p)
+        ReadinessCard(verdict, p, control)
 
         // ── Predictive thermal alerts (DISMISS snoozes the banner 2 min — never the verdict) ──
         // One banner: the soonest forecast, naming the others — four stacked banners pushed oil and
@@ -357,7 +357,7 @@ fun thermalStateColor(state: ThermalState): Color = when (state) {
  * chips and a CHECKLIST toggle (collapsed by default, not persisted) — about the height of the old
  * readiness card, so oil and coolant stay where they were on a 360 dp phone.
  */
-@Composable fun ReadinessCard(verdict: ThermalVerdict, p: UserPrefs) {
+@Composable fun ReadinessCard(verdict: ThermalVerdict, p: UserPrefs, control: LinkControl? = null) {
     val state = verdict.state
     val live = state != ThermalState.NO_LIVE_DATA
     val dotColor = thermalStateColor(state)
@@ -379,8 +379,12 @@ fun thermalStateColor(state: ThermalState): Color = when (state) {
     val d = LocalThermalDensity.current
     val toggleLabel = if (expanded) "Hide readiness checklist" else "Show readiness checklist"
     Column(Modifier.fillMaxWidth().instrumentSurface(level).padding(horizontal = 14.dp, vertical = d.cardV + 2.dp)) {
+        // THERMAL's not-connected spot (#773): with no live data the summary is the shared row, same 48 dp as the
+        // summary's own minimum, so the card keeps its height when the link comes and goes.
+        val connectSpec = if (live) null else control?.spec
+        if (connectSpec != null && control != null) ConnectRow(connectSpec, control.onConnect, control.onCancel)
         // The summary itself also toggles the checklist — a bigger target than the CHECKLIST label.
-        Row(Modifier.fillMaxWidth().clickable(enabled = live, onClickLabel = toggleLabel) { expanded = !expanded },
+        else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = live, onClickLabel = toggleLabel) { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically) {
             Box(contentAlignment = Alignment.Center) {
                 Box(Modifier.size(18.dp).clip(CircleShape).background(dotColor.copy(alpha = 0.2f * dotAlpha)))

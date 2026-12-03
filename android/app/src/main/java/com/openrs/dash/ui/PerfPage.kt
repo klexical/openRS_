@@ -70,13 +70,13 @@ import kotlinx.coroutines.withContext
  * PERF tab — performance timer + tuning + dynamics surface.
  */
 @Composable
-fun PerfPage(vs: VehicleState, p: UserPrefs, onReset: () -> Unit) {
+fun PerfPage(vs: VehicleState, p: UserPrefs, onReset: () -> Unit, control: LinkControl? = null) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(start = PagePad, end = PagePad, top = PagePad, bottom = pageBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(CardGap)
     ) {
-        PerformanceTimerCard(vs, p)
+        PerformanceTimerCard(vs, p, control)
         PersonalBestsCard()
         GForceSection(vs, onReset)
         KnockEventsCard(p)
@@ -230,7 +230,7 @@ private fun PersonalBestsCard() {
 // PERFORMANCE TIMER — 0-60 / 0-100 mph
 // ═══════════════════════════════════════════════════════════════════════════
 @Composable
-private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs) {
+private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs, control: LinkControl?) {
     val timerState by PerformanceTimer.state.collectAsState()
     val elapsed by PerformanceTimer.elapsedMs.collectAsState()
     val result by PerformanceTimer.result.collectAsState()
@@ -269,7 +269,7 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs) {
         if (p.speedUnit == UnitIds.KPH) InstrumentMeta("TARGETS IN MPH · 0-97 / 0-161 KM/H")
 
         when (timerState) {
-            PerformanceTimer.State.IDLE -> TimerIdleRow(vs.isConnected) {
+            PerformanceTimer.State.IDLE -> TimerIdleRow(vs.isConnected, control) {
                 if (PerformanceTimer.arm()) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
             PerformanceTimer.State.ARMED -> TimerArmedRow {
@@ -310,7 +310,10 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs) {
 }
 
 @Composable
-private fun TimerIdleRow(connected: Boolean, onArm: () -> Unit) {
+private fun TimerIdleRow(connected: Boolean, control: LinkControl?, onArm: () -> Unit) {
+    // PERF's not-connected spot (#773): the timer button's place holds the shared row, same 48 dp
+    val spec = if (connected) null else control?.spec
+    if (spec != null && control != null) { ConnectRow(spec, control.onConnect, control.onCancel); return }
     val accent = LocalThemeAccent.current
     Box(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -320,7 +323,7 @@ private fun TimerIdleRow(connected: Boolean, onArm: () -> Unit) {
         contentAlignment = Alignment.Center
     ) {
         Text(
-            if (connected) "ARM TIMER" else "\u2014 CONNECT TO USE \u2014",
+            if (connected) "ARM TIMER" else ConnectWords.NOT_CONNECTED_SHORT,
             fontFamily = RajdhaniFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 16.sp,

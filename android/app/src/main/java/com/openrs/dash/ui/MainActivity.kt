@@ -190,21 +190,18 @@ class MainActivity : ComponentActivity() {
         applySystemBarStyle()
         setClassicFonts(AppSettings.getClassicFonts(this))
 
+        // First run (#773): saved before What's New can write a last-seen version on a fresh install
+        AppSettings.isSetupDone(this)
+        // Nothing is asked at launch but Bluetooth's, for a saved Bluetooth connection that lacks it (auto-connect needs
+        // it). Notifications are asked at the first connect and location at the first TRIP START, each with one line
+        // of why (#773).
         val perms = mutableListOf<String>()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        // Request location at startup for drive recording. Android 12+ requires COARSE
-        // alongside FINE in the same request (lint CoarseFineLocation).
-        perms.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        // BLE permissions when Bluetooth connection method is selected
-        if (AppSettings.getConnectionMethod(this) == "BLUETOOTH") {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                perms.add(Manifest.permission.BLUETOOTH_SCAN)
-                perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-            }
+        if (AppSettings.getConnectionMethod(this) == "BLUETOOTH" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+                .filter { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }
+                .let(perms::addAll)
         }
-        permLauncher.launch(perms.toTypedArray())
+        if (perms.isEmpty()) startSvc() else permLauncher.launch(perms.toTypedArray())
         handleDemoIntent(intent)
         handleTripPreviewIntent(intent)
         // Opening presentation: once per app task (#213) — a cold launch or a new task after Recents dismissal, even with
@@ -277,11 +274,54 @@ class MainActivity : ComponentActivity() {
             val setupProblem = remember(prefs.connectionMethod, settingsOpen) {
                 com.openrs.dash.service.ConnectionSetup.problem(prefs.connectionMethod, AppSettings.getBleDeviceAddress(setupCtx))
             }
-            val connect: () -> Unit = {
-                if (setupProblem != null) { settingsAtConnection = true; settingsOpen = true }
+            val startConnect: () -> Unit = {
                 // A Connect with no Wi-Fi network says so on screen, not only in the log (#324)
-                else service?.startConnection()?.let { why -> pageScope.launch { snackbarHostState.showSnackbar(why) } }
+                service?.startConnection()?.let { why -> pageScope.launch { snackbarHostState.showSnackbar(why) } }
             }
+            // Notifications are asked at the first connect (#773): one line of why, then Android's prompt; the connect
+            // goes ahead whatever the answer
+            var notifReason by remember { mutableStateOf(false) }
+            // A tapped Connect waits for the answer and then starts; an automatic connection is already under way
+            var connectAfterNotif by remember { mutableStateOf(false) }
+            val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { if (connectAfterNotif) { connectAfterNotif = false; startConnect() } }
+            val notifGranted = {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    setupCtx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            val connect: () -> Unit = {
+                val needsNotif = PermissionReasons.shouldExplain(notifGranted(), AppSettings.wasNotificationsExplained(setupCtx))
+                if (setupProblem != null) { settingsAtConnection = true; settingsOpen = true }
+                else if (needsNotif) { connectAfterNotif = true; notifReason = true }
+                else startConnect()
+            }
+            // A connection nobody tapped for (auto-connect) gets the same line once it is being made (#773)
+            LaunchedEffect(link, demo.active) {
+                if (!notifReason && PermissionReasons.notificationsAtAutoConnect(
+                        link, demo.active, notifGranted(), AppSettings.wasNotificationsExplained(setupCtx))) notifReason = true
+            }
+            if (notifReason) PermissionReasonDialog(
+                PermissionReasons.NOTIFICATIONS,
+                onContinue = {
+                    notifReason = false; AppSettings.setNotificationsExplained(setupCtx)
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                },
+                onNotNow = {
+                    notifReason = false; AppSettings.setNotificationsExplained(setupCtx)
+                    if (connectAfterNotif) { connectAfterNotif = false; startConnect() }
+                },
+            )
+            // First run (#773): the setup card shows on DRIVE until the first live (non-demo) connection
+            var setupDone by remember { mutableStateOf(AppSettings.isSetupDone(setupCtx)) }
+            LaunchedEffect(vs.isConnected, demo.active) {
+                if (vs.isConnected && !demo.active && !setupDone) { AppSettings.setSetupDone(setupCtx); setupDone = true }
+            }
+            val linkControl = LinkControl(
+                link, prefs.connectionMethod, cancelable, setupProblem,
+                onConnect = connect, onCancel = { service?.cancelConnection() },
+            )
 
 
             // What's New — show once after version update
@@ -291,6 +331,25 @@ class MainActivity : ComponentActivity() {
                 val info = com.openrs.dash.update.BuildInfo
                 mutableStateOf(shouldShowWhatsNew(lastSeen, info.releaseName, info.base))
             }
+
+            // "Auto-record drives" starts drives with no START tap, so it asks for location itself (#773)
+            val autoLocationLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) { }
+            AutoRecordLocationGate(
+                // One question at a time: it waits for Settings, What's New and the notifications line
+                autoRecordOn = prefs.autoRecordDrives, hold = settingsOpen || showWhatsNew || notifReason,
+                granted = {
+                    whatsNewCtx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                },
+                explainedBefore = { AppSettings.wasLocationExplained(whatsNewCtx) },
+                markExplained = { AppSettings.setLocationExplained(whatsNewCtx) },
+                // Android 12+ requires COARSE alongside FINE in one request; drive recording needs FINE
+                requestLocation = {
+                    autoLocationLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                },
+            )
 
             // Background update check — silent, non-intrusive
             LaunchedEffect(Unit) {
@@ -425,9 +484,12 @@ class MainActivity : ComponentActivity() {
                                                     pageScope.launch { pagerState.animateScrollToPage(2) }
                                                 }, onConnect = connect,
                                                    onCancel = { service?.cancelConnection() }, link = link, cancelable = cancelable,
-                                                   setupProblem = setupProblem)
-                                                1 -> PerfPage(vs, prefs, onReset = { service?.resetPeaks() })
-                                                2 -> TempsPage(vs, prefs)
+                                                   setupProblem = setupProblem,
+                                                   showSetup = FirstRun.showSetupCard(setupDone, link, demo.active),
+                                                   onOpenConnectionSettings = { settingsAtConnection = true; settingsOpen = true },
+                                                   onChooseAdapter = { AppSettings.chooseAdapter(setupCtx, it) })
+                                                1 -> PerfPage(vs, prefs, onReset = { service?.resetPeaks() }, control = linkControl)
+                                                2 -> TempsPage(vs, prefs, control = linkControl)
                                                 // settled: TRIP creates its map on the first visit; visible: off screen
                                                 // the retained map is stopped and TRIP's inputs are held (TripPage)
                                                 3 -> TripPage(driveState, vs, prefs, onMapTouched = { mapTouched = it },
@@ -465,6 +527,7 @@ class MainActivity : ComponentActivity() {
                                                     requestCaptureOn = requestCaptureOn,
                                                     onRequestCapture = service?.let { svc -> { on: Boolean -> svc.setRequestCapture(on) } },
                                                     onResetSession = { service?.resetSession() },
+                                                    control = linkControl,
                                                 )
                                             }
                                         }
@@ -1136,8 +1199,9 @@ private fun HeaderRow(
 // rc.2: unified anomaly surface — sits below the header so it never rewrites
 // header geometry. One strip at a time, priority order:
 //   eBrake > launch control > updating (both have since moved: see below).
-// Connection state is not a strip: inserting / removing one moved every page. RECONNECTING and
-// TAP TO CONNECT live in DRIVE's fixed-height StatusLine; the header pill (RCN / OFF) covers all tabs.
+// Connection state is not a strip: inserting / removing one moved every page. RECONNECTING and the shared
+// not-connected row live in DRIVE's fixed-height StatusLine, and the row in PERF / THERMAL / GARAGE's own
+// not-connected spot (#773); the header pill (RCN / OFF) covers all tabs.
 @Composable
 private fun AnomalyStrip(vs: VehicleState) {
     val accent = LocalThemeAccent.current

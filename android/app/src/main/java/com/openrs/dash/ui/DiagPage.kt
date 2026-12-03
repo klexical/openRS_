@@ -86,6 +86,8 @@ import kotlin.math.roundToInt
     snackbarHostState: androidx.compose.material3.SnackbarHostState? = null,
     /** GARAGE's RS features and adapter cards, drawn under the CAR card; they place the Adapter sheet's extras. */
     afterDtcScanner: @Composable (adapterExtras: @Composable () -> Unit) -> Unit = {},
+    /** The shared not-connected row's link and actions (#773); null keeps the scan button's own disabled state. */
+    control: LinkControl? = null,
 ) {
     val ctx    = LocalContext.current
     val scope  = rememberCoroutineScope()
@@ -309,8 +311,11 @@ import kotlin.math.roundToInt
             Column {
                 Spacer(Modifier.height(4.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // Scan button
-                    Box(
+                    // Scan button — not connected, its place holds the shared row (#773)
+                    val scanConnect = if (!vs.isConnected && !dtcScanning) control?.spec else null
+                    if (scanConnect != null && control != null)
+                        ConnectRow(scanConnect, control.onConnect, control.onCancel, Modifier.weight(1f))
+                    else Box(
                         Modifier.weight(1f)
                             .background(
                                 if (!dtcBusy && vs.isConnected && onScanDtcs != null)
@@ -983,7 +988,7 @@ import kotlin.math.roundToInt
                     if (displayLines.isEmpty() && vs.isConnected) {
                         MonoLabel("Connected — waiting for first CAN frame...", 10.sp, Warn)
                     } else if (displayLines.isEmpty()) {
-                        MonoLabel("Connect to WiCAN to see raw output.", 10.sp, Dim)
+                        MonoLabel(ConnectWords.NOT_CONNECTED_SHORT, 10.sp, Dim)
                     } else {
                         displayLines.forEach { line ->
                             val parts = line.trim().split(" ", limit = 2)

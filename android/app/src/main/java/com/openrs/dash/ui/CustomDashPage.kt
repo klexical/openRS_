@@ -322,10 +322,10 @@ private fun CustomGaugeCell(
     when (cell.displayType) {
         "hero" -> {
             val peak = when (cell.fieldKey) {
-                "rpm" -> "PEAK ${vs.session.peakRpm.toInt()}"
+                "rpm" -> peakCaption(vs.session.peakRpm) { "${it.toInt()}" }
                 // The peak of the source shown, named with it, in the selected unit (#207)
-                "boostKpa" -> boostPeakCaption(boost, prefs)
-                "speedKph" -> "PEAK ${prefs.displaySpeed(vs.session.peakSpeedKph)}"
+                "boostKpa" -> boostPeakCaption(boost, prefs) ?: "PEAK ${ConnectWords.NO_PEAK}"
+                "speedKph" -> peakCaption(vs.session.peakSpeedKph) { prefs.displaySpeed(it) }
                 else -> null
             }
             // Raw value, 1:1 with the frame (no spring) — the same rule as DRIVE's heroes.

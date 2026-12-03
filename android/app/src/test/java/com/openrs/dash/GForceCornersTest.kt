@@ -45,6 +45,6 @@ class GForceCornersTest {
     @Test fun `the line under the chart names the view and the tap`() {
         assertEquals("LIVE · TAP CHART FOR REVIEW", gForceHint(live = true, review = false))
         assertEquals("REVIEW · TAP CHART FOR LIVE", gForceHint(live = true, review = true))
-        assertEquals("CONNECT TO SEE G-FORCE", gForceHint(live = false, review = true))
+        assertEquals("NOT CONNECTED", gForceHint(live = false, review = true))
     }
 }
