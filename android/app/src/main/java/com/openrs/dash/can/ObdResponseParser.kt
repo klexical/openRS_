@@ -91,10 +91,10 @@ object ObdResponseParser {
                     batteryCurrentA = ((b4 * 256 + b5) / 16.0) - 512.0
                 ).markFresh("batteryCurrentA"))
             }
-            // TPMS: PSI = ((256*A)+B) / 20 — the same formula as the 0x280B last-sensor reply, so the two writers of
-            // tirePress* agree. The old ((raw / 3) + 22/3) × 0.145 had no source in the repository and read 0.6–1.2 psi
-            // above 0x280B on the same tyre (captured, #525). Evidence for /20: documentation; not yet checked against
-            // a gauge (#525)
+            // TPMS: PSI = ((256*A)+B) / 20 — the same formula as the 0x280B last-sensor reply. The old
+            // ((raw / 3) + 22/3) × 0.145 had no source in the repository; at 25–40 psi it differs from /20 by under 0.3 psi.
+            // The two replies' raw bytes can still differ for the same tyre (captured, #525), so both writing tirePress*
+            // still steps the value; which source to keep waits on a gauge reading (#525). Evidence for /20: documentation
             0x2813, 0x2814, 0x2816, 0x2815 -> {
                 if (avail < 2) return
                 val b5 = data[5].toInt() and 0xFF
