@@ -98,9 +98,12 @@ class DriveStartLocationTest {
         return rec.driveState.value.driveId
     }
 
-    private fun fix(lat: Double, lng: Double, ageMs: Long = 0) {
+    private fun fix(lat: Double, lng: Double, ageMs: Long = 0, altitudeM: Double? = null) {
         val before = rec.driveState.value.totalPointCount
-        gps.current!!.trySend(Location("test").apply { latitude = lat; longitude = lng; speed = 17f; time = System.currentTimeMillis() - ageMs })
+        gps.current!!.trySend(Location("test").apply {
+            latitude = lat; longitude = lng; speed = 17f; time = System.currentTimeMillis() - ageMs
+            if (altitudeM != null) altitude = altitudeM
+        })
         check(waitUntil { rec.driveState.value.totalPointCount == before + 1 }) { "fix not recorded" }
     }
 
@@ -243,20 +246,20 @@ class DriveStartLocationTest {
         assertNull(com.openrs.dash.ui.trip.tripDot(rec.driveState.value, loc(1.0), System.currentTimeMillis()))
     }
 
-    @Test fun `in a GPS gap the ALT - HDG - accuracy readout shows a dash and no accuracy dot`() {
+    @Test fun `in a GPS gap the altitude and heading readout has nothing to show`() {
         startDrive()
-        fix(30.0, 40.0, ageMs = 2_100)
+        fix(30.0, 40.0, ageMs = 2_100, altitudeM = 21.0)
         val r = com.openrs.dash.ui.trip.fixReadout(rec.driveState.value, 60.0, com.openrs.dash.ui.UserPrefs(altitudeUnit = "M"), System.currentTimeMillis())
-        assertEquals(com.openrs.dash.ui.trip.FixReadout("ALT —", "HDG —", "±—", null), r)
+        assertEquals(com.openrs.dash.ui.trip.FixReadout(null, null), r)
     }
 
     @Test fun `the dot and the readout return with the next fresh fix`() {
         startDrive()
         fix(30.0, 40.0, ageMs = 2_100)
-        fix(31.0, 41.0)
+        fix(31.0, 41.0, altitudeM = 21.0)
         val now = System.currentTimeMillis()
         assertEquals(31.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, null, 0L, now)!!.latitude, 0.0)
-        assertEquals("±0m", com.openrs.dash.ui.trip.fixReadout(rec.driveState.value, 60.0, com.openrs.dash.ui.UserPrefs(altitudeUnit = "M"), now)!!.accuracy)
+        assertEquals("21 m", com.openrs.dash.ui.trip.fixReadout(rec.driveState.value, 60.0, com.openrs.dash.ui.UserPrefs(altitudeUnit = "M"), now)!!.alt)
     }
 
     @Test fun `control - a fix 1,5 s old is still current`() {

@@ -6,7 +6,7 @@ import com.openrs.dash.data.FuelEconomy
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.UserPrefs
 import com.openrs.dash.ui.economyCells
-import com.openrs.dash.ui.trip.dteText
+import com.openrs.dash.ui.trip.rangeText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,14 +41,14 @@ class RangeLearningTest {
     @Test fun `TRIP - a drive with no average has no range and says learning`() {
         val start = DriveState(startFuelPct = 60.0, recentPoints = listOf(point(60.0)), cumulativeDistanceKm = 5.0)
         assertEquals(0.0, start.distanceToEmptyKm, 0.0)      // was 60 % of the tank at a fixed 15 L/100 km
-        assertEquals("DTE — learning", dteText(start.distanceToEmptyKm, p))
+        assertEquals("— learning", rangeText(start.distanceToEmptyKm, p))
     }
 
     @Test fun `TRIP - a drive with its own average has a range`() {
         val d = DriveState(startFuelPct = 60.0, recentPoints = listOf(point(56.0)), cumulativeDistanceKm = 20.0)
         assertTrue("average, was ${d.avgFuelL100km}", d.avgFuelL100km > 0.5)
         assertEquals(56.0 / 100.0 * DriveState.TANK_L / d.avgFuelL100km * 100.0, d.distanceToEmptyKm, 0.01)
-        assertTrue(dteText(d.distanceToEmptyKm, p).startsWith("DTE ") && !dteText(d.distanceToEmptyKm, p).contains("learning"))
+        assertTrue(rangeText(d.distanceToEmptyKm, p).let { it.first().isDigit() && !it.contains("learning") })
     }
 
     private fun point(fuelPct: Double) = DrivePointEntity(driveId = 1, timestamp = 1L, lat = 0.0, lng = 0.0, fuelLevelPct = fuelPct)

@@ -50,7 +50,11 @@ ui/
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
   TripPage.kt (trip/)      — TRIP tab: live Google Map + lower panel: LIVE | HISTORY switch while connected or recording
                             (#772), live readings + START / STOP (STOP asks, StopTripDialog), drive history cards ("⋯" menu
-                            with every action; tap / swipe / long press stay as shortcuts); see trip/DriveMap.kt
+                            with every action; tap / swipe / long press stay as shortcuts); see trip/DriveMap.kt.
+                            Map overlays (#802, `MapOverlayLayout`): controls from trip/TripMapControls.kt, the drive's
+                            REC / PAUSED chip with its time and distance centred on the map, a saved drive's figures on
+                            one line; average speed, range, altitude and heading are the live readings' fourth row. The
+                            fix's accuracy is not shown (owner)
   GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668)
   DiagPage.kt              — GARAGE body (#708): Export logs + CAR cards (GarageCards.kt), slot, DEVELOPER tools
   MorePage.kt              — GarageModulesAndAdapter (RS FEATURES, ADAPTER card + sheet); ThemePicker; escChipEnabled
@@ -154,7 +158,11 @@ ui/
                             scroll (large system fonts, #301, DriveReplayFitTest)
     DriveHistory.kt       — rc.7 (#228) — TRIP history: observe (Room Flow, the list's only source) + delete / tags / rename
                             (writes only — never re-read the list by hand)
-    DriveMap.kt           — Google Maps Compose wrapper: 6 color modes (SPD/MODE/BOOST/THRTL/G-LAT/TEMP),
-                            start/finish flags, pause markers, peak markers (RPM/boost/lat-G/speed),
-                            zoom-to-fit, map type cycling, blue dot location, color legend
+    DriveMap.kt           — Google Maps Compose wrapper: the route in one of 8 colour modes (`ColorMode`; `colorLegend` /
+                            `legendLabel` / `legendUnit` = a mode's scale and its name), start/finish flags, pause
+                            markers, peak markers (RPM/boost/lat-G/speed), zoom-to-fit, blue dot location
+    TripMapControls.kt    — TRIP's map controls (#802): VIEW (opens the sheet: route colour by full name, the chosen
+                            colour's scale, map type) and locate at the top end; SET S/F, NOTE and MARK in one row while a
+                            drive records; `MapChip` (40 dp chip in a 48 dp touch area, takes its pointer events from the
+                            map). No zoom buttons, no legend on the map
 ```
