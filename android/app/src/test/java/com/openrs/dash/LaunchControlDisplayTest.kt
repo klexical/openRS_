@@ -213,7 +213,7 @@ class LaunchControlDisplayTest {
             assertTrue("FEATURES on screen (assEnabled = $ass): $g", "Launch Control" in g && "Rear Drive Unit" in g)
             assertEquals("no Auto Start-Stop row (assEnabled = $ass): $g", 0, g.count { it == "Auto Start-Stop" })
             assertTrue("the firmware banner keeps the owner's wording: $g",
-                "Adapter firmware adds drive mode, ESC, launch control and start-stop control from the app." in g)
+                "Adapter firmware adds drive mode, ESC and start-stop control from the app." in g)
         }
     }
 

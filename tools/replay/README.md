@@ -41,11 +41,11 @@ This is **not a sanitizer for arbitrary exports**. It generates a new, tightly s
 
 ## openRS_ app logs (candump adapter)
 
-The app's diagnostic ZIP holds `session_slcan.log` in candump form (`(seconds) can0 ID#DATA`), which `replay.py` does not
+The app's diagnostic ZIP holds the raw log, `slcan_log_<stamp>.log`, in candump form (`(seconds) can0 ID#DATA`), which `replay.py` does not
 read. Convert it first:
 
 ```sh
-python3 -B candump_to_slcan.py session_slcan.log --timestamps > capture.slcan
+python3 -B candump_to_slcan.py slcan_log.log --timestamps > capture.slcan
 python3 -B replay.py capture.slcan --timestamps
 ```
 

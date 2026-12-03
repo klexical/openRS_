@@ -34,7 +34,7 @@ class SlcanLogTimeFieldTest {
     private fun savvyFirstToken(line: String): String = line.trim().split(Regex("\\s+")).first()
     private val savvyTime = Regex("""^\((\S+)\)$""")
 
-    private fun log(): List<String> { DiagnosticLogger.flushSlcan(); return DiagnosticLogger.slcanLogFile!!.readLines() }
+    private fun log(): List<String> = DiagnosticLogger.rawLogLines()
 
     @Test fun `every frame line's first token is the whole time field`() {
         for (ms in listOf(0L, 90L, 30_512L, 4_000_000L)) {
@@ -62,5 +62,13 @@ class SlcanLogTimeFieldTest {
     @Test fun `the formatter itself writes no width`() {
         assertEquals("(0.090) can0 090#0000C1FF617D0000\n", DiagnosticLogger.buildSlcanLine(90L, 0x090, "0000C1FF617D0000"))
         assertEquals("(123456.789) can0 7E8#00\n", DiagnosticLogger.buildSlcanLine(123_456_789L, 0x7E8, "00"))
+    }
+
+    /** #767: candump's form is three digits for a standard ID and eight for an extended one; a reader rejects any other width. */
+    @Test fun `an extended ID is written with eight digits, a standard one with three`() {
+        assertEquals("(1.000) can0 7FF#00\n", DiagnosticLogger.buildSlcanLine(1_000L, 0x7FF, "00"))
+        assertEquals("(1.000) can0 00000800#00\n", DiagnosticLogger.buildSlcanLine(1_000L, 0x800, "00"))
+        assertEquals("(1.000) can0 000ABCDE#00\n", DiagnosticLogger.buildSlcanLine(1_000L, 0xABCDE, "00"))
+        assertEquals("(1.000) can0 18DAF110#00\n", DiagnosticLogger.buildSlcanLine(1_000L, 0x18DAF110, "00"))
     }
 }

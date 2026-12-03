@@ -520,6 +520,9 @@ private fun pointColor(
     }
 }
 
+/** TEMP's key for a saved drive with no oil limits in its record (recorded before the thermal record, #784; owner's wording). */
+const val NO_LIMIT_SAVED = "NO LIMIT SAVED"
+
 /** Legend entries for each color mode — label + color pairs. */
 /**
  * Legend bands in the user's units. [pointColor]'s thresholds are stored units — speed km/h (60 / 100 / 140),
@@ -545,7 +548,8 @@ internal fun colorLegend(mode: ColorMode, prefs: UserPrefs, oilLimits: MapOilLim
         val ink = com.openrs.dash.ui.Frost
         val one = oilLimits.single
         when {
-            oilLimits.isEmpty -> listOf(com.openrs.dash.ui.NO_LIMIT_SET to ink)
+            // Only a saved drive can have none (a live one uses the active profile): none was recorded with it (owner)
+            oilLimits.isEmpty -> listOf(NO_LIMIT_SAVED to ink)
             one != null -> {
                 val (a, b) = listOf(one.warnC, one.critC).map { prefs.displayLimit(it) }
                 listOf("<$a" to ink, "$a–$b" to Warn, "$b+" to Orange)

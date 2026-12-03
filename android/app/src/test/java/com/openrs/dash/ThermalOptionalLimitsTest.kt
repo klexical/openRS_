@@ -8,7 +8,6 @@ import com.openrs.dash.data.ThermalSegment
 import com.openrs.dash.ui.ExtraTemp
 import com.openrs.dash.ui.Frost
 import com.openrs.dash.ui.Level
-import com.openrs.dash.ui.NO_LIMIT_SET
 import com.openrs.dash.ui.Orange
 import com.openrs.dash.ui.OptionalLimitCell
 import com.openrs.dash.ui.TempAvail
@@ -22,6 +21,7 @@ import com.openrs.dash.ui.extraLimitsFrom
 import com.openrs.dash.ui.level
 import com.openrs.dash.ui.trip.ColorMode
 import com.openrs.dash.ui.trip.MapOilLimits
+import com.openrs.dash.ui.trip.NO_LIMIT_SAVED
 import com.openrs.dash.ui.trip.colorLegend
 import com.openrs.dash.ui.trip.pointColor
 import com.openrs.dash.ui.tyreTempLevel
@@ -113,7 +113,7 @@ class ThermalOptionalLimitsTest {
     @Test fun `TRIP oil colours only at the limits in effect, plain ink without them`() {
         assertEquals("95 °C was amber under the old fixed 90 / 110 bands", Frost, pointColor(oil(95.0), ColorMode.OIL_TEMP))
         assertEquals(Frost, pointColor(oil(130.0), ColorMode.OIL_TEMP))
-        assertEquals(listOf(NO_LIMIT_SET to Frost), colorLegend(ColorMode.OIL_TEMP, UserPrefs()))
+        assertEquals("a saved drive with no limits recorded", listOf(NO_LIMIT_SAVED to Frost), colorLegend(ColorMode.OIL_TEMP, UserPrefs()))
         val track = MapOilLimits.of(TempLimits(110.0, 120.0))
         assertEquals(Frost, pointColor(oil(105.0), ColorMode.OIL_TEMP, oilLimits = track))
         assertEquals(Warn, pointColor(oil(112.0), ColorMode.OIL_TEMP, oilLimits = track))
