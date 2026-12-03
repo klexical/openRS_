@@ -353,7 +353,7 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
             Spacer(Modifier.height(6.dp))
             // Fall back to mid-tier accent so the default trend line reads as
             // supporting context, not a stateful element.
-            Sparkline(sparklineData, barGlowColor ?: accentMid(), Modifier.fillMaxWidth().height(28.dp))
+            Sparkline(sparklineData, barGlowColor ?: DataMarkMid, Modifier.fillMaxWidth().height(28.dp))
         }
     }
 }

@@ -756,7 +756,10 @@ private fun TripPageContent(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
+                            if (label == NO_READING_LEGEND) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                // The map draws a stretch with no reading thin and dashed (plain scales), so the key does too
+                                repeat(2) { Box(Modifier.size(width = 4.dp, height = 2.dp).background(color)) }
+                            } else Box(
                                 Modifier.size(6.dp).clip(CircleShape).background(color)
                             )
                             MonoLabel(label, 9.sp, Dim)
@@ -1094,9 +1097,10 @@ private fun LiveHud(
             val fuel = Readout("FUEL", if (hasFuel) "%.0f%%".format(vehicleState.fuelLevelPct) else ph,
                 color = if (fuelLow && live) Warn else Color.Unspecified,
                 sub = if (hasFuel && !live) "STALE" else null)
-            // Unavailable → "—" with its unit (same rule as DRIVE ECONOMY), not a computed 0.
-            val used = Readout("FUEL USED", if (driveState.fuelUsedL > 0) prefs.fuelVolume(driveState.fuelUsedL).text else "— ${prefs.fuelUnitText}")
-            val econ = Readout("ECONOMY", prefs.economy(driveState.avgFuelL100km)?.text ?: "— ${prefs.economyUnitText}")
+            // Unavailable → "—", not a computed 0; the unit on its own line under the value, as DRIVE's ECONOMY (#787)
+            val used = Readout("FUEL USED", if (driveState.fuelUsedL > 0) prefs.fuelVolume(driveState.fuelUsedL).value else "—",
+                unit = prefs.fuelUnitText)
+            val econ = Readout("ECONOMY", prefs.economy(driveState.avgFuelL100km)?.value ?: "—", unit = prefs.economyUnitText)
             val panelLevel = worstLevel(listOf(cltL, oilL, rduL, ptuL) + if (fuelLow && live) listOf(Level.WARN) else emptyList())
 
             // Wheel speeds / slip Δ — same tap-to-toggle as before, now with a visible switch; one panel with
@@ -1658,14 +1662,12 @@ private fun DriveCard(
                     modifier = Modifier.weight(1f, fill = false).clickable { onRename() }
                 )
 
-                // Badges only for states worth noticing — every finished drive used to say COMPLETE
-                // (green) and the intensity score was coloured on bands that aren't limits.
+                // Badges only for states worth noticing — every finished drive used to say COMPLETE (green)
                 if (isActive) CardBadge("ACTIVE", Orange)
                 if (!drive.hasGps) CardBadge("NO GPS", Dim)
                 // ≥ 95 % of the critical limit saved with the drive — the summary's TEMP FLAG lines (DriveThermalReview)
                 val thermalFlag = remember(drive.thermalPeaksJson) { DriveThermalReview.from(drive.thermalPeaksJson).flagged }
                 if (thermalFlag) CardBadge("TEMP", Warn)
-                if (drive.aggressionScore > 0) CardBadge("SCORE ${drive.aggressionScore}", Mid)
             }
 
             MonoText(durationStr, 12.sp, Mid, FontWeight.Medium)

@@ -34,8 +34,8 @@ import java.util.zip.GZIPOutputStream
  *    a drive is always kept;
  *  - below [Limits.freeFloorBytes] of free space nothing is written until there is room again, and the gap is marked in
  *    the log;
- *  - when a session's folder is made, only the newest [Limits.keepSessions] - 1 earlier sessions stay, and of those
- *    none older than [Limits.maxAgeMs] except the newest (a phone clock set far ahead must not delete the last drive).
+ *  - how many sessions stay, and for how long, is not decided here: [LogStorage] applies the user's "Keep logs for"
+ *    and "Storage limit" to every saved log, and [onGrew] tells it when this one has taken more room.
  *
  * Every instance method runs under [DiagnosticLogger]'s lock. The companion's reading functions take no lock: they
  * list the folder and read files, which a writer only appends to or deletes whole.
@@ -45,11 +45,12 @@ internal class RawLogStore(
     private val headerLines: List<String>,
     private val limits: Limits = Limits(),
     private val freeBytes: (File) -> Long = { it.usableSpace },
-    private val wallClock: () -> Long = System::currentTimeMillis,
     /** Opens a segment's file for writing. Tests pass a stream that fails. */
     private val openFile: (File) -> OutputStream = { FileOutputStream(it) },
     /** A session event worth a line in the session log ([DiagnosticLogger]'s `SLCAN` events). */
     private val onEvent: (relMs: Long, text: String) -> Unit = { _, _ -> },
+    /** The session's folder was made, or a segment was closed: the logs take more room than at the last call. Must not block. */
+    private val onGrew: () -> Unit = {},
 ) {
     data class Limits(
         val sessionBytes: Long = 300L * 1024 * 1024,
@@ -58,8 +59,6 @@ internal class RawLogStore(
         val flushMs: Long = 1_000L,
         val freeFloorBytes: Long = 1024L * 1024 * 1024,
         val floorCheckMs: Long = 10_000L,
-        val keepSessions: Int = 3,
-        val maxAgeMs: Long = 30L * 24 * 60 * 60 * 1000,
     )
 
     /** What this session's raw log does not hold, for LOG LIMITS. */
@@ -113,6 +112,15 @@ internal class RawLogStore(
     private var lowSpaceLines = 0L
     private var writeFailed = false
 
+    /** Nothing is being written now because the phone is under the free-space floor. */
+    val isPaused: Boolean get() = paused && !closed
+
+    /** This session's folder once it has one: what [LogStorage] must never delete while the session runs. */
+    val dir: File? get() = sessionDir
+
+    /** The session has ended: nothing more is written. */
+    val isClosed: Boolean get() = closed
+
     val counts: Counts get() = Counts(linesWritten, textBytes, capDroppedLines, startsAtMs, lowSpaceLines, writeFailed, held.size, heldDropped)
 
     /** This session's folder once a frame has been received; null before, and for a session that recorded nothing. */
@@ -138,8 +146,10 @@ internal class RawLogStore(
                 return
             }
             // The session clock follows the phone's, which can be set back: a time well before the last check or flush
-            // must not put the next one off. "Well before": a request line carries a time taken before its write, so it
-            // is often a little earlier than the frames around it, and that is no clock change
+            // must not put the next one off. "Well before": a request line carries a time taken before its write, and a
+            // frame line the time its line was read (#767), so either is often a little earlier than the lines around
+            // it, and that is no clock change. A frame is behind by what the connection's buffer holds, far under
+            // CLOCK_BACK_MS unless the app itself stood still that long, and then the cost is a few early flushes
             if (lastFloorCheckMs == Long.MIN_VALUE || relMs - lastFloorCheckMs >= limits.floorCheckMs || relMs < lastFloorCheckMs - CLOCK_BACK_MS) checkFloor(relMs)
             if (paused) { pausedLines++; lowSpaceLines++; return }
             val out = gzip ?: openSegment(relMs)
@@ -220,6 +230,7 @@ internal class RawLogStore(
         try { out.finish() } finally { out.close() }
         seg.bytes = seg.file.length()
         sessionBytes += seg.bytes
+        onGrew()
     }
 
     /** Past the session's allowance the oldest segments go, never the newest: the end of a drive is what is kept. */
@@ -238,10 +249,10 @@ internal class RawLogStore(
 
     private fun newSession(): File {
         root.mkdirs()
-        prune(root, limits, wallClock())
         val dir = File(root, "$SESSION_PREFIX${nextNumber(root)}")
         dir.mkdirs()
         File(dir, HEAD_FILE).writeText(headerLines.joinToString("") { "$it\n" }, Charsets.UTF_8)
+        onGrew()
         return dir
     }
 
@@ -316,28 +327,6 @@ internal class RawLogStore(
         /** The kept sessions under [root], oldest first. [currentDir]: the running session's folder, if it has one. */
         fun sessions(root: File, currentDir: File? = null): List<Session> =
             sessionDirs(root).mapNotNull { (_, d) -> read(d, current = d == currentDir) }
-
-        /** Bytes the raw logs take under [root]. */
-        fun bytesOnDisk(root: File): Long = sessions(root).sumOf { it.bytes }
-
-        /** Deletes every kept session under [root] except [keep] (the running one). */
-        fun clear(root: File, keep: File? = null) {
-            for ((_, d) in sessionDirs(root)) if (d != keep) d.deleteRecursively()
-        }
-
-        /**
-         * Before a new session's folder is made: the newest [Limits.keepSessions] - 1 stay, and of those none past
-         * [Limits.maxAgeMs] but the newest, whatever the clock says.
-         */
-        fun prune(root: File, limits: Limits, nowMs: Long) {
-            val kept = sessionDirs(root).toMutableList()
-            while (kept.size > (limits.keepSessions - 1).coerceAtLeast(0)) kept.removeAt(0).second.deleteRecursively()
-            var i = 0
-            while (i < kept.size - 1) {
-                val newest = kept[i].second.listFiles()?.maxOfOrNull { it.lastModified() } ?: kept[i].second.lastModified()
-                if (nowMs - newest > limits.maxAgeMs) kept.removeAt(i).second.deleteRecursively() else i++
-            }
-        }
 
         /** One past the last number given, kept in a small file so that deleting every session doesn't restart it. */
         private fun nextNumber(root: File): Int {

@@ -1,0 +1,1 @@
+- **Mode stage use line** — The line under the mode badge ("SPIRITED ON-ROAD DRIVING" and the others) is gone: it sat over the outlined mode title. ([#787](https://github.com/klexical/openRS_/issues/787))

@@ -62,6 +62,8 @@ import com.openrs.dash.ui.trip.TripPage
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -267,7 +269,7 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
                 ?: n.children.firstNotNullOfOrNull { textOf(it) }
             fun walk(n: SemanticsNode) {
                 val text = n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
-                val livePill = n.config.getOrNull(SemanticsActions.OnClick) != null && textOf(n) == LinkUi.LIVE.pill
+                val livePill = n.config.getOrNull(SemanticsActions.OnClick) != null && isLivePillText(textOf(n))
                 if ((text != null && commit.length == 7 && commit in text) || livePill) {
                     val b = n.boundsInWindow
                     boxes += covers.size to Rect(frame.left + b.left.toInt(), frame.top + b.top.toInt(),
@@ -387,6 +389,18 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
 
     @Test fun garage() = shoot("garage", driving) {
         Frame(4, driving) { GaragePage(debugLines = emptyList(), vs = driving, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) }
+    }
+
+    /** The LIVE pill pulses: its mask covers every form it takes, with or without the link type (#787). */
+    private fun isLivePillText(text: String?): Boolean =
+        text == LinkUi.LIVE.pill || text?.startsWith(LinkUi.LIVE.pill + " \u00B7 ") == true
+
+    @Test fun `the pulse mask covers the LIVE pill with its link type`() {
+        for (type in listOf(null, "WiFi", "BT")) {
+            val label = com.openrs.dash.ui.headerLinkLabel(LinkUi.LIVE, updating = false, demo = false, connected = true, type = type)
+            assertTrue("mask misses \"$label\"", isLivePillText(label))
+        }
+        assertFalse(isLivePillText(com.openrs.dash.ui.headerLinkLabel(LinkUi.OFFLINE, false, false, false, "WiFi")))
     }
 
     /**

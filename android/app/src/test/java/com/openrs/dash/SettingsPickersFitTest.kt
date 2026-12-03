@@ -56,6 +56,8 @@ class SettingsPickersFitTest {
         Triple("THERMAL", "Active profile", listOf("STREET", "TRACK", "RACE")),
         Triple("CONNECTION", "Hardware", listOf("MeatPi USB (C3)", "MeatPi Pro (S3)")),
         Triple("CONNECTION", "Connection method", listOf("WiFi", "Bluetooth")),
+        Triple("DIAGNOSTICS", "Keep logs for", listOf("3 days", "7 days", "30 days", "90 days", "Until storage is full")),
+        Triple("DIAGNOSTICS", "Storage limit", listOf("500 MB", "1 GB", "2 GB", "5 GB")),
         Triple(FIRST_PAGE, "Update channel", listOf("stable", "beta")),   // the version strip: first page only (#789)
     )
     private companion object { const val FIRST_PAGE = "" }

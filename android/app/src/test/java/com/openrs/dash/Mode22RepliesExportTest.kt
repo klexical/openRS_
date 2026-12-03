@@ -1,5 +1,6 @@
 package com.openrs.dash
 
+import com.openrs.dash.diagnostics.EXPORT_SCHEMA_VERSION
 import com.openrs.dash.can.SlcanConnection
 import com.openrs.dash.can.SlcanTransport
 import com.openrs.dash.can.WriteOutcome
@@ -38,7 +39,7 @@ class Mode22RepliesExportTest {
      * every [bcmDropEvery]th BCM read, whose replies are lost (0 = none lost). Records each read as its write begins.
      */
     private class Adapter(private val pcmDropEvery: Int, private val bcmDropEvery: Int) : SlcanTransport {
-        val lines = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }   // the handshake's line
+        val lines = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }   // ends the handshake; a 0x090 frame
         val reads = mutableListOf<Triple<String, Long, Boolean>>()                                    // (request ID, began, lost)
         private var pcm = 0; private var bcm = 0
         override suspend fun open() = Unit
@@ -106,7 +107,7 @@ class Mode22RepliesExportTest {
         assertTrue("a run of misses is named", module(json, "PCM").getInt("longestMissRun") >= 1)
         assertTrue("KR2 always answers (a rejection in its own write's time), so it is never the DID named as missed",
             module(json, "PCM").getString("longestMissRunDid") != "03ED")
-        assertEquals("additive: the schema version is unchanged", 1, json.getInt("exportSchemaVersion"))
+        assertEquals("additive: the schema version is unchanged", EXPORT_SCHEMA_VERSION, json.getInt("exportSchemaVersion"))
 
         val pcm = module(json, "PCM")
         val text = DiagnosticReportBuilder.buildSummaryText("t")

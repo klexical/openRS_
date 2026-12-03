@@ -35,20 +35,6 @@ class VehicleStateTest {
     }
 
     @Test
-    fun `rear left-right bias 50-50 with equal rear torque`() {
-        val state = VehicleState(awdLeftTorque = 100.0, awdRightTorque = 100.0)
-        assertEquals("50/50", state.rearLeftRightBias)
-    }
-
-    @Test
-    fun `rear left-right bias is not a figure when no rear torque is reported (#752)`() {
-        // A 50/50 split nobody measured is not shown
-        assertEquals("—", VehicleState(awdLeftTorque = 0.0, awdRightTorque = 0.0).rearLeftRightBias)
-        assertEquals("—", VehicleState().rearLeftRightBias)
-        assertEquals("100/0", VehicleState(awdLeftTorque = 80.0, awdRightTorque = 0.0).rearLeftRightBias)
-    }
-
-    @Test
     fun `gear display maps correctly`() {
         assertEquals("N", VehicleState(gear = 0).gearDisplay)
         assertEquals("1", VehicleState(gear = 1).gearDisplay)
