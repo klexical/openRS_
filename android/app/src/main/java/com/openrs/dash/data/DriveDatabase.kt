@@ -201,6 +201,18 @@ fun DrivePointEntity.hasWheelSpeeds(): Boolean = has(PointGap.WHEELS)
 /** The point's speed as a reading (#515): null when it was recorded with no current 0x130 speed ([DrivePointEntity.NO_SPEED]). */
 fun DrivePointEntity.speedReadingKph(): Double? = speedKph.takeIf { it >= 0.0 }
 
+/**
+ * Which of a drive's stored points the car stood still at (#442), for drawing: a stored speed of exactly 0, read as a
+ * current 0x130 reading. A point from v16 on (`noReading` set, #722) stores a speed only from a current frame (else
+ * [DrivePointEntity.NO_SPEED], never parked). An older point always holds a value, so there a 0 counts only when the
+ * points show the car's speed (some point above 0): a car that never sent 0x130 stored 0 everywhere, and its route is
+ * drawn as recorded. The stored points themselves are never changed.
+ */
+fun parkedPoints(points: List<DrivePointEntity>): BooleanArray {
+    val speedSeen = points.any { it.speedKph > 0.0 }
+    return BooleanArray(points.size) { i -> points[i].let { it.speedKph == 0.0 && (it.noReading != null || speedSeen) } }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // DTC HISTORY — persisted scan results for trending and comparison
 // ═══════════════════════════════════════════════════════════════════════════

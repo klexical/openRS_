@@ -193,10 +193,9 @@ fun DriveMap(
                 zIndex = 6f
             )
 
-            if (points.size >= 2) {
-                val last = points.last()
+            overlay.finish?.let { last ->
                 Marker(
-                    state = remember(last.lat, last.lng) { MarkerState(position = LatLng(last.lat, last.lng)) },
+                    state = remember(last) { MarkerState(position = last) },
                     title = if (isRecording) "Current" else "Finish",
                     icon = remember { BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED) },
                     zIndex = 6f
@@ -331,8 +330,24 @@ internal const val NO_READING_LEGEND = "No reading"
 /** A pause marker at the last point before a gap of more than 5 s; [key] is that point's time (made unique). */
 internal data class PauseMark(val key: Long, val position: LatLng, val snippet: String)
 
-/** What the map draws from the points, built in one pass by [buildRouteOverlay]. */
-internal class RouteOverlay(val segments: List<ColorSegment>, val pauses: List<PauseMark>)
+/**
+ * What the map draws from the points, built in one pass by [buildRouteOverlay]. [finish] is where the route's last
+ * point is drawn (the finish / current flag), null below 2 points.
+ */
+internal class RouteOverlay(val segments: List<ColorSegment>, val pauses: List<PauseMark>, val finish: LatLng? = null)
+
+/**
+ * Where the map draws each point (#442): a point the car stood still at ([com.openrs.dash.data.parkedPoints]) is drawn
+ * where the route already is, so GPS wander while parked draws no knot or line. The first point is drawn as recorded.
+ */
+internal fun drawnPositions(points: List<DrivePointEntity>): List<LatLng> {
+    val parked = com.openrs.dash.data.parkedPoints(points)
+    val out = ArrayList<LatLng>(points.size)
+    for (i in points.indices) {
+        out += if (i > 0 && parked[i]) out[i - 1] else LatLng(points[i].lat, points[i].lng)
+    }
+    return out
+}
 
 /** The longest step between two points that is not a pause: the recorder stores one point a second. */
 private const val PAUSE_GAP_MS = 5000L
@@ -355,6 +370,7 @@ internal fun rememberRouteOverlay(
 /** Segments (a new one at each colour change or pause gap) and pause marks, from the points in order. */
 internal fun buildRouteOverlay(points: List<DrivePointEntity>, mode: ColorMode, palette: RoutePalette): RouteOverlay {
     if (points.size < 2) return RouteOverlay(emptyList(), emptyList())
+    val at = drawnPositions(points)
     val segments = mutableListOf<ColorSegment>()
     val pauses = mutableListOf<PauseMark>()
     // BOOST colours one measurement only — the drive peak's source (#207); other sources' points are drawn Dim
@@ -368,7 +384,7 @@ internal fun buildRouteOverlay(points: List<DrivePointEntity>, mode: ColorMode, 
 
     var currentColor = pointColor(points[0], mode, boostSource, palette)
     var currentKey = segKey(points[0].timestamp)
-    var currentLatLngs = mutableListOf(LatLng(points[0].lat, points[0].lng))
+    var currentLatLngs = mutableListOf(at[0])
 
     for (i in 1 until points.size) {
         val p = points[i]
@@ -379,7 +395,7 @@ internal fun buildRouteOverlay(points: List<DrivePointEntity>, mode: ColorMode, 
         val gap = gapMs > PAUSE_GAP_MS
         if (gap) {
             val key = (if (prev.timestamp > lastPauseKey) prev.timestamp else lastPauseKey + 1).also { lastPauseKey = it }
-            pauses += PauseMark(key, LatLng(prev.lat, prev.lng), "%.0fs pause".format(gapMs / 1000.0))
+            pauses += PauseMark(key, at[i - 1], "%.0fs pause".format(gapMs / 1000.0))
         }
 
         val color = pointColor(p, mode, boostSource, palette)
@@ -391,16 +407,16 @@ internal fun buildRouteOverlay(points: List<DrivePointEntity>, mode: ColorMode, 
         } else if (color != currentColor || gap) {
             segments += seg(currentKey, currentLatLngs, currentColor)
             currentColor = color
-            val start = if (gap) p else prev   // overlap for seamless join
-            currentKey = segKey(start.timestamp)
-            currentLatLngs = mutableListOf(LatLng(start.lat, start.lng))
+            val start = if (gap) i else i - 1   // overlap for seamless join
+            currentKey = segKey(points[start].timestamp)
+            currentLatLngs = mutableListOf(at[start])
         }
-        currentLatLngs += LatLng(p.lat, p.lng)
+        currentLatLngs += at[i]
     }
     if (currentLatLngs.size >= 2) {
         segments += seg(currentKey, currentLatLngs, currentColor)
     }
-    return RouteOverlay(segments, pauses)
+    return RouteOverlay(segments, pauses, finish = at.last())
 }
 
 internal fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: com.openrs.dash.data.BoostSource? = null): Color =
