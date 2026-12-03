@@ -479,9 +479,9 @@ class IsoTpCoverageTest {
     @Test fun `BCM path - an SF during a partial reply decodes, and the old stream's CFs are ignored`() = runTest {
         val l = link(Bus(backgroundScope), tpmsState())
         val a = lines(0x72E, segment(tpmsPayload(660, 65)))
-        // 0x2813 = LF pressure: ((A × 256 + B) / 3 + 22 / 3) × 0.145
+        // 0x2813 = LF pressure: (A × 256 + B) / 20
         bcm(l, a[0], line(0x72E, bytes(0x05, 0x62, 0x28, 0x13, 0x01, 0x00, 0x00, 0x00)))
-        val psi = ((256.0) / 3.0 + 22.0 / 3.0) * 0.145
+        val psi = 256.0 / 20.0
         assertEquals(psi, l.state.tirePressLF, 1e-9)
         bcm(l, a[1])
         assertEquals("the partial is gone", psi, l.state.tirePressLF, 1e-9)

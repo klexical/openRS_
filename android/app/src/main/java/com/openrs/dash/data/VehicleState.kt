@@ -157,9 +157,9 @@ data class VehicleState(
     val odometerKm: Long = -1L,            // 0x360 bytes[3:5] 24-bit, or 0x22DD01 24-bit (once on connect)
     val batterySoc: Double = -1.0,         // 0x224028: B4 % (start/stop SoC)
     val batteryTempC: Double = -99.0,      // 0x224029: B4-40 °C (12V battery)
-    val cabinTempC: Double = -99.0,        // 0x22DD04: (B4×10/9)-45 °C (interior)
+    val cabinTempC: Double = -99.0,        // 0x22DD04: B4-40 °C (interior)
     val batteryChargingVoltageDesired: Double = -1.0, // 0x411D: charging system target voltage (V)
-    val batteryCurrentA: Double = -999.0,  // 0x4090: ((A*256+B)/16)-511.7 amps (signed: + = charging, - = discharging); -999 = not yet polled
+    val batteryCurrentA: Double = -999.0,  // 0x4090: ((A*256+B)/16)-512 amps (signed: + = charging, - = discharging); -999 = not yet polled
 
     // ── Extended Session OBD (Mode 22 + extended session 0x03) ─
     // Sources: Daft Racing rset.py (confirmed DIDs), RSProt (probed)

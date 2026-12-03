@@ -87,10 +87,10 @@ flag is the upstream's; none were checked on this PCM, so the app doesn't poll t
 
 | PID | Name | Request | Formula | Unit |
 |-----|------|---------|---------|------|
-| 0x2813 | Tire Pressure LF | `222813` | `(((256*A)+B)/3 + 22/3) * 0.145` | PSI |
-| 0x2814 | Tire Pressure RF | `222814` | `(((256*A)+B)/3 + 22/3) * 0.145` | PSI |
-| 0x2815 | Tire Pressure RR | `222815` | `(((256*A)+B)/3 + 22/3) * 0.145` | PSI |
-| 0x2816 | Tire Pressure LR | `222816` | `(((256*A)+B)/3 + 22/3) * 0.145` | PSI |
+| 0x2813 | Tire Pressure LF | `222813` | `((256*A)+B) / 20` | PSI |
+| 0x2814 | Tire Pressure RF | `222814` | `((256*A)+B) / 20` | PSI |
+| 0x2815 | Tire Pressure RR | `222815` | `((256*A)+B) / 20` | PSI |
+| 0x2816 | Tire Pressure LR | `222816` | `((256*A)+B) / 20` | PSI |
 
 ### Sensor IDs (per-tire, polled once on connect, single-frame)
 
@@ -123,15 +123,15 @@ Decoding `0x280B` data bytes (after `62 280B`):
 | 0xDD01 | **Odometer** | `22DD01` | 3 | `(B4×65536 + B5×256 + B6)` | km | 3-byte direct |
 | 0x4028 | **Battery SOC** | `224028` | 1 | `B4` | % | Start/stop system SoC |
 | 0x4029 | **Battery Temp** | `224029` | 1 | `B4 − 40` | °C | 12V battery temperature |
-| 0xDD04 | **Cabin Temp** | `22DD04` | 1 | `(B4 × 10/9) − 45` | °C | Interior cabin sensor |
+| 0xDD04 | **Cabin Temp** | `22DD04` | 1 | `B4 − 40` | °C | Interior cabin sensor |
 
 ### TPMS PIDs -- alternative/legacy formula reference
 
-> **Formula note:** MeatPi's official Focus RS vehicle profile uses `([B4:B5]/10)/2.036`. The app uses `(((256*A)+B)/3 + 22/3) * 0.145`, which was validated against known tire pressures on the Focus RS MK3.
+> **Formula note:** The app uses `((256*A)+B) / 20` (Ford service-tool documentation), the same formula as the 0x280B last-sensor reply (#525). The table below lists an older formula from another source for reference only.
 
 > **Unsupported (0x2823–0x2826):** On this BCM, those per-tire temp PIDs are rejected (`7F 22 31`). Tire temperatures in the app use **0x280B** (see the **TPMS — BCM Mode 22** section above), not these rows.
 
-| PID | Name | Request | Bytes | Formula (MeatPi) | Unit | Status |
+| PID | Name | Request | Bytes | Older formula | Unit | Status |
 |-----|------|---------|-------|-----------------|------|--------|
 | 0x2813 | Tire Pressure LF | `222813` | 2 | `([B4:B5] / 10) / 2.036` | PSI | Legacy |
 | 0x2814 | Tire Pressure RF | `222814` | 2 | `([B4:B5] / 10) / 2.036` | PSI | Legacy |

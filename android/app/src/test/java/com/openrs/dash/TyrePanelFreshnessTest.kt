@@ -40,9 +40,9 @@ class TyrePanelFreshnessTest {
 
     private val now get() = System.currentTimeMillis()
 
-    /** BCM 0x2813 (LF) / 0x2814 (RF) / 0x2816 (LR) / 0x2815 (RR) reply for [psi]: psi = ((raw / 3) + 22 / 3) × 0.145. */
+    /** BCM 0x2813 (LF) / 0x2814 (RF) / 0x2816 (LR) / 0x2815 (RR) reply for [psi]: psi = raw / 20. */
     private fun tpms(did: Int, psi: Double): ByteArray {
-        val raw = Math.round((psi / 0.145 - 22.0 / 3.0) * 3.0).toInt()
+        val raw = Math.round(psi * 20.0).toInt()
         return byteArrayOf(0x05, 0x62, (did shr 8).toByte(), did.toByte(), (raw shr 8).toByte(), raw.toByte(), 0, 0)
     }
 

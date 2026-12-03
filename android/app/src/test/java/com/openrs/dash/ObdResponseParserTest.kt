@@ -450,29 +450,49 @@ class ObdResponseParserTest {
 
     @Test
     fun `BCM - cabin temp`() {
-        // DID 0xDD04: (B4 * 10/9) - 45
-        // 90 * 10/9 - 45 = 55°C
+        // DID 0xDD04: B4 − 40 °C (Ford service-tool documentation; #830). The old A × 10/9 − 45 read 55 °C here.
         var result: VehicleState? = null
         ObdResponseParser.parseBcmResponse(
             makeResponse(0xDD, 0x04, 90),
             blank
         ) { result = it }
         assertNotNull(result)
-        assertEquals(55.0, result!!.cabinTempC, 0.5)
+        assertEquals(50.0, result!!.cabinTempC, 1e-9)
+    }
+
+    @Test
+    fun `BCM - cabin temp byte 0 is minus 40`() {
+        var result: VehicleState? = null
+        ObdResponseParser.parseBcmResponse(makeResponse(0xDD, 0x04, 0), blank) { result = it }
+        assertEquals(-40.0, result!!.cabinTempC, 1e-9)
     }
 
     @Test
     fun `BCM - TPMS LF pressure`() {
-        // DID 0x2813: PSI = ((B4*256 + B5) / 3 + 22/3) * 0.145
-        // B4=0x00, B5=0xC8 (200) -> (200/3 + 22/3) * 0.145 = (74) * 0.145 = 10.73 PSI
-        // More realistic: B4=0x02, B5=0xBB (699) -> (699/3 + 22/3) * 0.145 = (240.333) * 0.145 ≈ 34.85 PSI
+        // DID 0x2813: PSI = (B4*256 + B5) / 20 (Ford service-tool documentation; #525)
+        // B4=0x02, B5=0xBB (699) -> 699 / 20 = 34.95 PSI. The old ((raw / 3) + 22 / 3) × 0.145 read 34.85.
         var result: VehicleState? = null
         ObdResponseParser.parseBcmResponse(
             makeResponse(0x28, 0x13, 0x02, 0xBB),
             blank
         ) { result = it }
         assertNotNull(result)
-        assertTrue(result!!.tirePressLF > 30.0 && result.tirePressLF < 40.0)
+        assertEquals(34.95, result!!.tirePressLF, 1e-9)
+    }
+
+    @Test
+    fun `BCM - TPMS per-wheel and last-sensor replies give one value for the same raw bytes`() {
+        // #525: 0x2813–0x2816 and 0x280B both write tirePress*. With two formulas the shown value stepped between them
+        // each BCM cycle. Same raw pressure bytes in both replies must give the same psi.
+        val raw = 0x02BB
+        var perWheel: VehicleState? = null
+        ObdResponseParser.parseBcmResponse(makeResponse(0x28, 0x13, raw shr 8, raw and 0xFF), blank) { perWheel = it }
+        val mapped = blank.copy(tpmsSensorIdLF = 0x11223344L)
+        // 0x280B payload: 62 28 0B, sensor ID (4), pressure (2), temp (1), status (1, live when >= 6)
+        val payload = byteArrayOf(0x62, 0x28, 0x0B, 0x11, 0x22, 0x33, 0x44, (raw shr 8).toByte(), raw.toByte(), 65, 6)
+        var lastSensor: VehicleState? = null
+        ObdResponseParser.parseBcmReassembled(payload, mapped) { lastSensor = it }
+        assertEquals(lastSensor!!.tirePressLF, perWheel!!.tirePressLF, 1e-9)
     }
 
     @Test
@@ -511,7 +531,7 @@ class ObdResponseParserTest {
     @Test
     fun `BCM - TPMS out of range ignored`() {
         // PSI < 5 or > 70 should be ignored
-        // B4=0x00, B5=0x01 -> (1/3 + 22/3) * 0.145 ≈ 1.11 PSI -> rejected
+        // B4=0x00, B5=0x01 -> 1 / 20 = 0.05 PSI -> rejected
         var result: VehicleState? = null
         ObdResponseParser.parseBcmResponse(
             makeResponse(0x28, 0x13, 0x00, 0x01),
@@ -789,39 +809,39 @@ class ObdResponseParserTest {
 
     @Test
     fun `BCM - battery current idle`() {
-        // DID 0x4090: ((A*256+B)/16) - 511.7 amps
-        // A=0x20, B=0x00 -> (8192/16) - 511.7 = 512 - 511.7 = 0.3 A
+        // DID 0x4090: ((A*256+B)/16) - 512 amps (Ford service-tool documentation; #830; the old offset was −511.7)
+        // A=0x20, B=0x00 -> (8192/16) - 512 = 0 A
         var result: VehicleState? = null
         ObdResponseParser.parseBcmResponse(
             makeResponse(0x40, 0x90, 0x20, 0x00),
             blank
         ) { result = it }
         assertNotNull(result)
-        assertEquals(0.3, result!!.batteryCurrentA, 0.01)
+        assertEquals(0.0, result!!.batteryCurrentA, 1e-9)
     }
 
     @Test
     fun `BCM - battery current charging`() {
-        // A=0x21, B=0x00 -> (8448/16) - 511.7 = 528 - 511.7 = 16.3 A
+        // A=0x21, B=0x00 -> (8448/16) - 512 = 16 A
         var result: VehicleState? = null
         ObdResponseParser.parseBcmResponse(
             makeResponse(0x40, 0x90, 0x21, 0x00),
             blank
         ) { result = it }
         assertNotNull(result)
-        assertEquals(16.3, result!!.batteryCurrentA, 0.01)
+        assertEquals(16.0, result!!.batteryCurrentA, 1e-9)
     }
 
     @Test
     fun `BCM - battery current discharging`() {
-        // A=0x1F, B=0x00 -> (7936/16) - 511.7 = 496 - 511.7 = -15.7 A
+        // A=0x1F, B=0x00 -> (7936/16) - 512 = -16 A
         var result: VehicleState? = null
         ObdResponseParser.parseBcmResponse(
             makeResponse(0x40, 0x90, 0x1F, 0x00),
             blank
         ) { result = it }
         assertNotNull(result)
-        assertEquals(-15.7, result!!.batteryCurrentA, 0.01)
+        assertEquals(-16.0, result!!.batteryCurrentA, 1e-9)
     }
 
     // ── PCM: Fuel Trims via Ford fast-path 22F4xx (DIDs 0xF406 / 0xF407) ───
