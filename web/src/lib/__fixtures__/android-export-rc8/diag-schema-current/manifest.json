@@ -1,14 +1,16 @@
 {
   "version": 1,
-  "exportSchemaVersion": 1,
+  "exportSchemaVersion": 2,
   "app": "openRS_",
-  "appVersion": "2.2.7-rc.8-dev+dfb092e9a604.dirty",
+  "appVersion": "2.2.7-rc.8-dev+170d9e8fb130",
   "appBuild": 39,
   "releaseVersion": "2.2.7-rc.8",
   "versionCode": 39,
-  "sourceCommit": "dfb092e9a604",
-  "sourceDirty": true,
+  "sourceCommit": "170d9e8fb130",
+  "sourceDirty": false,
   "buildType": "debug",
+  "androidRelease": "15",
+  "androidApiLevel": 35,
   "exportedAt": 1767225600000,
   "files": [
     {
