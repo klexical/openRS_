@@ -598,6 +598,7 @@ object DiagnosticLogger {
                         // The request form sits inside the Format line: a header line starting "# TX " would read as a request (#209)
                         "# Format: (relative_seconds) can0 ID#DATA; the app's requests: # TX (relative_seconds) can0 ID#DATA <result>",
                         "# A frame's time is when its line was read from the link; a request's is taken before its write",
+                        "# Lines are in the order they were logged, not in time order: order by the time",
                         "# A frame refused as shorter than its ID's decoder reads: # RX (relative_seconds) can0 ID#DATA $RX_REFUSED_SHORT",
                         "# Read by can-utils' canplayer and log2asc, which skip the # lines",
                         "# VIN-bearing frames keep ID, length, time and mux; their data bytes read 00",

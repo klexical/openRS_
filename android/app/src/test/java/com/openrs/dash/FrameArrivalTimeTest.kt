@@ -90,6 +90,16 @@ class FrameArrivalTimeTest {
         assertEquals(listOf("(0.150) can0 7E8#0462F4057B000000"), run.frames("7E8"))
     }
 
+    /** A module reply is logged by the frame loop and a broadcast frame by the collector, so the file is not in time order. */
+    @Test fun `lines are in the order they were logged and the header says to order by the time`() = runTest {
+        val run = Run(this, listOf(RPM_FRAME, OIL_70, PCM_REPLY), collectorMs = 400L)
+        val frames = run.log.filter { it.startsWith("(") }
+        assertEquals("the reply read last is logged first", "(0.200) can0 7E8#0462F4057B000000", frames.first())
+        assertEquals("by the time, the order they arrived in", listOf("090", "0F8", "7E8"),
+            frames.sortedBy { it.substringAfter("(").substringBefore(")").toDouble() }.map { it.substringAfter("can0 ").substringBefore("#") })
+        assertEquals(1, run.log.count { it == "# Lines are in the order they were logged, not in time order: order by the time" })
+    }
+
     /** Before: the handshake took the first well-formed frame and nothing applied or logged it. */
     @Test fun `the frame that ends the handshake is the connection's first frame - applied and logged with its own time`() = runTest {
         val run = Run(this, listOf(OIL_70, OIL_115))
