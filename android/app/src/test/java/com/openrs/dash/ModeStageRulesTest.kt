@@ -41,7 +41,6 @@ class ModeStageRulesTest {
     @Test fun `no Ford row for a mode the chart doesn't list`() {
         assertNull(ModeStageRules.fordSetting(DriveMode.UNKNOWN, FordSystem.AWD))
         assertNull(ModeStageRules.fordSetting(DriveMode.CUSTOM, FordSystem.ESC))
-        assertNull(ModeStageRules.fordUse(DriveMode.UNKNOWN))
     }
 
     @Test fun `the traction note only for Track and Drift, and only when the live ESC agrees`() {

@@ -106,9 +106,12 @@ paths:
   address)` (`ConnectionSetupTest`), checked by Settings SAVE and by `beginConnection` before `foreground.promote()` /
   `sessionStart` (no notification, session or retry); prefs are never switched. A new connection entry point checks it
   first too. On a non-debuggable build, release logcat `Session N started` is how to count sessions
-- **The SLCAN handshake consumes every line up to and including the first well-formed frame or `OPENRS:` reply (#253)** —
-  that line and anything before it never reach the frame loop, the framing latch or a test's expectations. A replay or
-  fake-adapter test whose asserted line is the first one sent asserts nothing: send a handshake line first
+- **The SLCAN handshake ends at the first well-formed frame or `OPENRS:` reply, and that frame is the connection's first
+  (#253, #767)** — lines before it never reach the frame loop, the framing latch or a test's expectations. The frame
+  itself is handed to the frame loop with the time it was read: it is applied, logged and counted like any other, and
+  it is the first frame the framing latch sees (a timestamped connection's eight include it). A replay or
+  fake-adapter test that must keep its frames from being a connection's first opens with a frame it does not read
+  (`FrameArrivalTimeTest`)
 - **Impossible CAN IDs and 29-bit frames numbered like 11-bit ones are refused (#253)** — `SlcanParser` refuses a `T`
   frame whose ID is ≤ 0x7FF and any ID outside its range (`SlcanParserTest`), and a non-hex data line is refused without
   printing it anywhere, logcat included (`SlcanRefusedLineLogcatTest`). The `T` ≤ 0x7FF rule rests on the firmware

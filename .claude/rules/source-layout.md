@@ -65,6 +65,7 @@ can/
                             value); DTC operations hold the gate while it is on
   AdapterState.kt         — Disconnected / Connecting / Connected / Reconnecting / Idle / Error (sealed, `label` = fixed
                             names for logs — R8 renames the classes) + LinkPhase (OFF/CONNECTING/CONNECTED/RECONNECTING/FAILED)
+  ReceivedFrame.kt        — one frame the connection passes on: ID, data and the session time its line was read (#767)
   SlcanParser.kt          — SLCAN frame tokenizer ('t'=standard, 'T'=extended); exact DLC × 2 data (+4 only when timestamped)
   SlcanFraming.kt         — per-connection framing mode (plain / timestamped, locked from the first 8 frames) + counters
   Mode22Frames.kt         — `Mode22`: request DID / positive DID / NRC helpers + `RawReply` (Frame / AmbiguousNrc) for probe matching
@@ -174,12 +175,17 @@ diagnostics/
                             (#527) masked at the same choke point, each counted in LOG LIMITS
                             sessionTransport field: transport label for diagnostic reports and share intents
   EventLog.kt             — The event log (#252): one JSON line per event in `diagnostics/events/session_<n>.jsonl`, written by
-                            one thread behind a fixed queue (`emit` never blocks); 20 MB per session, 20 sessions / 30 days /
+                            one thread behind a fixed queue (`emit` never blocks); 20 MB per session, 20 sessions /
                             50 MB kept, pruned at session start; `copy` / `indexJson` for the export; nothing in demo mode
   CommandLog.kt           — `CarControl` (drive mode, ESC, start-stop: how the car's report reads) + the event log's `ui`,
                             `cmd.sent`, `cmd.reply`, `change` and `cmd.result` lines; `req` by the 20 s request window
   RawLogStore.kt          — The raw log on disk (#767): gzip segments per session under diagnostics/rawlog/, size cap
-                            keeping the newest part, free-space floor, newest 3 sessions; `copy` writes it back as text
+                            keeping the newest part, free-space floor; `copy` writes it back as text; `onGrew` tells
+                            SavedLogs when it has taken more room
+  LogStorage.kt           — The saved logs as one budget (#767): what "Keep logs for" and "Storage limit" delete, the
+                            exported mark, usage, clear. Pure file rules, the clock passed in
+  SavedLogs.kt            — LogStorage's app side: one background thread applies the two settings (app start, raw log
+                            grew, export written, SAVE); `clear` = the files + connection and fault-scan history
   DiagnosticExporter.kt   — ZIP orchestrator + share intents + crash history; delegates format generation
                             to DiagnosticReportBuilder and DriveExportBuilder; rc.6 adds drive_knock_session_*.csv (KnockSessionLog)
                             putBuildIdentity: the build + the Android release and API level, nothing else about the
