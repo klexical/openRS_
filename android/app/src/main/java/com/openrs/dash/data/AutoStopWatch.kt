@@ -14,6 +14,8 @@ package com.openrs.dash.data
  * Not checked on a car where start-stop runs: what an auto-stop looks like on CAN is the reading above, not a capture,
  * and a stall restarted in place would read the same. Each event goes to the logs with what was read, so an export shows
  * it. Many stops with no auto-stop are a count, never a verdict: the car has its own conditions for stopping the engine.
+ * A standstill also ends when the switch's report goes unknown (0x2D8 no longer fresh): if a car pauses 0x2D8 while its
+ * engine is auto-stopped, no auto-stop is seen there, and whether one does is not checked either (#799).
  *
  * Pure, clock passed in, one per connection, fed from the frame path.
  */

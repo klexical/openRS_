@@ -66,6 +66,25 @@ class AutoStopWatchTest {
         assertEquals(emptyList<Event>(), at(5_000, switchOn = false, rpm = 800.0))
     }
 
+    /**
+     * The switch's report going unknown (0x2D8 older than its freshness limit) ends the standstill like the switch
+     * going off: a stop is counted only while the car says the switch is on. If a car pauses 0x2D8 while its engine is
+     * auto-stopped, no auto-stop can be seen there; whether one does is not checked (#799).
+     */
+    @Test fun `the switch's report going unknown while standing ends the stop there - an engine stop after it is not seen`() {
+        at(0)
+        assertEquals(listOf(Event.Stop(standMs = 6_000, autoStops = 0)), at(6_000, switchOn = null))
+        at(1_000, switchOn = null, rpm = 0.0)
+        assertEquals(emptyList<Event>(), at(5_000, switchOn = null, rpm = 800.0))
+        assertEquals("nothing more is counted when it moves off", emptyList<Event>(), at(1_000, switchOn = null, kph = 5.0))
+    }
+
+    @Test fun `an engine stop under way when the switch's report goes unknown is not an auto-stop`() {
+        at(0); at(2_000, rpm = 0.0)
+        assertEquals(listOf(Event.Stop(standMs = 6_000, autoStops = 0)), at(4_000, switchOn = null, rpm = 0.0))
+        assertEquals(emptyList<Event>(), at(2_000, switchOn = true, rpm = 800.0))
+    }
+
     @Test fun `a standstill that begins with the engine off is not a stop (key on, engine not started)`() {
         at(0, rpm = 0.0); at(8_000, rpm = 0.0)
         assertEquals(emptyList<Event>(), at(500, kph = 5.0, rpm = 0.0))

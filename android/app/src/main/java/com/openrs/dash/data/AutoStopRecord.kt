@@ -12,6 +12,7 @@ import java.util.Locale
  * auto-stops seen in them. GARAGE's start-stop tile shows the two totals. Every event is written to the event log
  * (`ss.stop`, `ss.autostop`) and to the session events with the totals after it, so an export shows each one and the
  * count the tile showed. Nothing is counted or written in demo mode.
+ * The totals are the car's history, not a log: nothing resets them, "Clear saved logs" included.
  */
 object AutoStopRecord {
     data class Totals(val stops: Int = 0, val autoStops: Int = 0)

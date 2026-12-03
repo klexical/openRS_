@@ -86,11 +86,14 @@ paths:
   the saved choice (the app does not read it back). The meaning of the bit (set = off) comes from the owner's light
   check and Ford's Focus manual, cited in `StartStopRules`.
   - 0x2D8 is the switch, not the feature: on the one car checked a tune removes start-stop and the switch still flips,
-    so the tile's state line says "SWITCH ON / OFF" and no text may say start-stop is on, off, working or removed.
+    so the tile's state line says "SWITCH ON / OFF" and no text may say start-stop works or is removed. #642's
+    request messages and the options' spoken names ("Car still reports start-stop off", "Start-stop: on") keep
+    their wording: they name the car's report and the request, which are the switch's.
   - What the tile says about the engine comes from `AutoStopRecord` as counts, never a verdict (the car has its own
     conditions for stopping the engine). `AutoStopWatch`'s reading of an auto-stop (0x090 keeps arriving, reads the
     engine stopped, then running) is not checked on a car where start-stop runs, and its 5 s / 1 s thresholds are chosen
-    values (#799). The tile's wording is the owner's
+    values (#799). A standstill ends when 0x2D8 goes stale, so a car that pauses 0x2D8 during an auto-stop would show
+    none (not checked, #799). The tile's wording is the owner's
 - **Header motion stays out of tests** — the closed control's breathing edge and arrow ripple run only while
   `AppHeader(stageHint = true)`, which MainActivity passes until the stage has been opened twice (`ModeStageHints`). The
   default is off so header goldens and fit tests never capture a moving frame (the LIVE pill's pulse already needs a mask)
