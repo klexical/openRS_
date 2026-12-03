@@ -28,8 +28,9 @@ class ExportLogContentsTest {
     }
     private fun codes(n: Int) = List(n) { DtcResult(module = "PCM", code = "P01%02d".format(it), description = "", status = DtcStatus.ACTIVE) }
     private fun contents(connected: Boolean = true, sessionMs: Long = 720_000L, scan: DtcScanRecord? = null, scanning: Boolean = false,
-                         recording: Boolean = false, crashes: Int = 0, issues: Int = 0) =
-        ExportLogContents.of(connected, sessionMs, logLines = if (sessionMs > 0) 10L else 0L, scan, scanning, recording, crashes, issues)
+                         recording: Boolean = false, crashes: Int = 0, issues: Int = 0, latestDrive: String? = null) =
+        ExportLogContents.of(connected, sessionMs, logLines = if (sessionMs > 0) 10L else 0L, scan, scanning, recording,
+            latestDrive, crashes, issues)
     private fun row(c: ExportLogContents.Contents, title: String) = c.rows.single { it.title == title }
 
     @Test fun `no scan yet - the scan row is missing and offers SCAN only while connected`() {
@@ -62,8 +63,14 @@ class ExportLogContentsTest {
     }
 
     @Test fun `drive and crash rows say what is included`() {
-        assertEquals(State.NONE, row(contents(), ExportLogContents.DRIVE_TITLE).state)
-        assertEquals(State.READY, row(contents(recording = true), ExportLogContents.DRIVE_TITLE).state)
+        val none = row(contents(), ExportLogContents.LATEST_DRIVE_TITLE)
+        assertEquals(State.NONE, none.state); assertEquals("No drive saved yet", none.detail)
+        val saved = row(contents(latestDrive = "Evening loop · 12.4 mi"), ExportLogContents.LATEST_DRIVE_TITLE)
+        assertEquals(State.READY, saved.state); assertEquals("Evening loop · 12.4 mi", saved.detail)
+        // A drive being recorded is the one the export carries, whatever was saved before it
+        val recording = contents(recording = true, latestDrive = "Evening loop · 12.4 mi")
+        assertEquals(State.READY, row(recording, ExportLogContents.DRIVE_TITLE).state)
+        assertTrue(recording.rows.none { it.title == ExportLogContents.LATEST_DRIVE_TITLE })
         assertEquals("1 included", row(contents(crashes = 1), ExportLogContents.CRASH_TITLE).detail)
         assertEquals("3 included", row(contents(crashes = 3), ExportLogContents.CRASH_TITLE).detail)
         assertEquals(4, contents(issues = 4).validationIssues)

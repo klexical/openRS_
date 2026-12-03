@@ -523,7 +523,7 @@ private fun TripPageContent(
                 // Route colour and map type: stacked, or side by side on a short map (#293)
                 val colourAndType: @Composable () -> Unit = {
                 // Color mode toggle
-                MapControl(chipSize, pageEntrance(0, controlsVisible, 50), "Route colour: ${colorMode.label}", onClick = {
+                MapControl(chipSize, pageEntrance(0, controlsVisible, 50), "Route colour: ${colorMode.spoken}", onClick = {
                     colorModeIndex = (colorModeIndex + 1) % ColorMode.entries.size
                 }) { MonoText(colorMode.label, 11.sp, ink, FontWeight.Bold) }
 

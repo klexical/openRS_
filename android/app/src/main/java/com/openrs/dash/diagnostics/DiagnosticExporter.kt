@@ -12,6 +12,7 @@ import com.openrs.dash.data.DriveDatabase
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.DtcResult
+import com.openrs.dash.ui.units.distance
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,6 +66,33 @@ object DiagnosticExporter {
     private val _exportProgress = MutableStateFlow<ExportProgress>(ExportProgress.Idle)
     val exportProgress: StateFlow<ExportProgress> = _exportProgress.asStateFlow()
 
+    private const val SAPPHIRE_LINE = "View in Sapphire → https://klexical.github.io/openRS_/"
+
+    /** A set of export files that holds a drive: any file but the car check's (#752). */
+    private fun holdsDrive(components: Set<ExportComponent>) = components.any { it !in ExportSet.CAR_CHECK_FILES }
+
+    /** The subject line shared with one drive's export ZIP; a car check holds no drive and does not say "drive". */
+    internal fun driveShareSubject(components: Set<ExportComponent>): String =
+        if (holdsDrive(components)) "openRS_ Drive Export" else "openRS_ Car Check Export"
+
+    /**
+     * The text shared with one drive's export ZIP: the distance in the user's unit, and no drive figures for a set
+     * that holds no drive (#752).
+     */
+    internal fun driveShareText(
+        version: String, pointCount: Int, distanceKm: Double, components: Set<ExportComponent>, prefs: com.openrs.dash.ui.UserPrefs,
+    ): String =
+        if (holdsDrive(components)) "openRS_ v$version drive export.\n" +
+            "$pointCount waypoints, ${prefs.distance(distanceKm).text}.\n\n" +
+            "$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
+        else "openRS_ v$version car check export.\n\n$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
+
+    /** The text shared with a batch export ZIP, the distance in the user's unit (#752). */
+    internal fun batchShareText(version: String, driveCount: Int, pointCount: Int, distanceKm: Double, prefs: com.openrs.dash.ui.UserPrefs): String =
+        "openRS_ v$version batch export.\n" +
+        "$driveCount drives, $pointCount waypoints, ${prefs.distance(distanceKm).text} total.\n\n" +
+        "$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
+
     /** GARAGE's message bar text when its export (Export logs) fails (owner's wording). */
     const val SNAPSHOT_EXPORT_FAILED = "Snapshot export failed. Nothing was shared."
 
@@ -82,11 +110,14 @@ object DiagnosticExporter {
      *
      * If [driveSnapshot] is non-null, `drive_*.csv` / `drive_*.gpx` /
      * `drive_summary_*.txt` are folded into the same ZIP so Sapphire can parse
-     * the trip out of a diagnostic-tab export.
+     * the trip out of a diagnostic-tab export. [driveKind] says which drive that is ([DRIVE_RECORDING] / [DRIVE_SAVED]):
+     * a saved drive may be from another connection or day than the session log and fault-code scan beside it, and the
+     * manifest's `drive` key tells a reader so (#708).
      */
     fun export(
         ctx: Context,
-        driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>? = null
+        driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>? = null,
+        driveKind: String? = null,
     ): android.net.Uri? {
         return try {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
@@ -171,7 +202,7 @@ object DiagnosticExporter {
                 addProbeFiles(zip)
 
                 // Manifest (last entry — lists all files above)
-                addEntry("manifest.json", buildManifest(entries).toByteArray(Charsets.UTF_8))
+                addEntry("manifest.json", buildManifest(entries, driveKind.takeIf { driveSnapshot != null }).toByteArray(Charsets.UTF_8))
             }
 
             FileProvider.getUriForFile(ctx, authority(ctx), zipFile)
@@ -331,13 +362,9 @@ object DiagnosticExporter {
                 type = "application/zip"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = shareClip(uri)
-                putExtra(Intent.EXTRA_SUBJECT, "openRS_ Drive Export")
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "openRS_ v${appVersion} drive export.\n" +
-                    "${points.size} waypoints, ${"%.1f".format(drive.distanceKm)} km.\n\n" +
-                    "View in Sapphire → https://klexical.github.io/openRS_/\n\n$SHARE_NOTICE"
-                )
+                val prefs = com.openrs.dash.ui.UserPrefsStore.prefs.value
+                putExtra(Intent.EXTRA_SUBJECT, driveShareSubject(components))
+                putExtra(Intent.EXTRA_TEXT, driveShareText(appVersion, points.size, drive.distanceKm, components, prefs))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startChooser(ctx, intent, "Share Drive Data")
@@ -419,12 +446,8 @@ object DiagnosticExporter {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = shareClip(uri)
                 putExtra(Intent.EXTRA_SUBJECT, "openRS_ Batch Export (${drives.size} drives)")
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "openRS_ v${appVersion} batch export.\n" +
-                    "${drives.size} drives, $totalPts waypoints, ${"%.1f".format(totalDist)} km total.\n\n" +
-                    "View in Sapphire → https://klexical.github.io/openRS_/\n\n$SHARE_NOTICE"
-                )
+                putExtra(Intent.EXTRA_TEXT, batchShareText(appVersion, drives.size, totalPts, totalDist,
+                    com.openrs.dash.ui.UserPrefsStore.prefs.value))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startChooser(ctx, intent, "Share Batch Drive Data")
@@ -466,18 +489,29 @@ object DiagnosticExporter {
      * Returns false when no ZIP could be written, so GARAGE can show [SNAPSHOT_EXPORT_FAILED].
      */
     suspend fun share(ctx: Context): Boolean {
+        var recording = false
         val driveSnapshot = try {
-            com.openrs.dash.OpenRSDashApp.instance.driveRecorder.snapshotActiveDrive()
+            val app = com.openrs.dash.OpenRSDashApp.instance
+            recording = app.driveState.value.isRecording
+            driveForExport(
+                recording = recording,
+                demo = com.openrs.dash.demo.DemoMode.isActive,
+                active = { app.driveRecorder.snapshotActiveDrive() },
+                latestSaved = {
+                    val dao = app.driveDb.driveDao()
+                    dao.latestFinishedDrive()?.let { it to dao.getPoints(it.id) }
+                },
+            )
         } catch (_: Exception) { null }
 
-        val uri = export(ctx, driveSnapshot) ?: run {
+        val uri = export(ctx, driveSnapshot, if (recording) DRIVE_RECORDING else DRIVE_SAVED) ?: run {
             DiagnosticLogger.event("SHARE", "Export failed — nothing to share")
             return false
         }
         val slcanLines = DiagnosticLogger.slcanLineCount
         val slcanNote  = if (slcanLines > 0) "\n• slcan_log_*.log   — raw CAN frames and the app's requests ($slcanLines lines, read by can-utils' canplayer)" else ""
         val driveNote  = if (driveSnapshot != null)
-            "\n• drive_*.csv / .gpx / _summary  — active drive recording (Sapphire-compatible)" else ""
+            "\n• drive_*.csv / .gpx / _summary  — the drive being recorded, or the most recent saved drive (Sapphire-compatible)" else ""
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -488,6 +522,22 @@ object DiagnosticExporter {
         }
         startChooser(ctx, intent, "Share openRS_ Diagnostics")
         return true
+    }
+
+    /**
+     * The drive a GARAGE export carries (#708, the owner's choice): the drive being recorded, else the most recent saved
+     * one. A recording whose snapshot fails is never replaced by an older drive (the card says "being recorded"), and a
+     * demo session adds no saved drive: real drive data stays out of an export of simulated readings.
+     */
+    internal suspend fun driveForExport(
+        recording: Boolean,
+        demo: Boolean,
+        active: suspend () -> Pair<DriveEntity, List<DrivePointEntity>>?,
+        latestSaved: suspend () -> Pair<DriveEntity, List<DrivePointEntity>>?,
+    ): Pair<DriveEntity, List<DrivePointEntity>>? = when {
+        recording -> active()
+        demo -> null
+        else -> latestSaved()
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
@@ -600,8 +650,17 @@ object DiagnosticExporter {
     internal fun driveSpanMs(drive: DriveEntity): LongRange =
         drive.startTime..(drive.endTime.takeIf { it > 0L } ?: Long.MAX_VALUE)
 
-    /** Build manifest.json listing all files in the ZIP with typed metadata. */
-    private fun buildManifest(files: List<Pair<String, String>>): String {
+    /** The manifest's `drive` values: the drive in a GARAGE export is the one being recorded, or the latest saved one. */
+    const val DRIVE_RECORDING = "recording"
+    const val DRIVE_SAVED = "saved"
+
+    /**
+     * Build manifest.json listing all files in the ZIP with typed metadata. [driveKind] (a GARAGE export that holds a
+     * drive) is written as `drive`; absent = an export from before the key, or one whose drive is its subject (TRIP).
+     */
+    private fun buildManifest(files: List<Pair<String, String>>): String = buildManifest(files, null)
+
+    private fun buildManifest(files: List<Pair<String, String>>, driveKind: String?): String {
         val root = JSONObject()
         root.put("version", 1)
         root.put("exportSchemaVersion", EXPORT_SCHEMA_VERSION)   // not `version` above, which is 1 on every export ever written
@@ -610,6 +669,7 @@ object DiagnosticExporter {
         root.put("appBuild", appBuild)
         putBuildIdentity(root)
         root.put("exportedAt", System.currentTimeMillis())
+        driveKind?.let { root.put("drive", it) }
         val arr = JSONArray()
         for ((name, type) in files) {
             arr.put(JSONObject().apply {
