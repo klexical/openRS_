@@ -265,26 +265,28 @@ class BleWriteOutcomeTest {
     }
 
     @Test fun `another status after sending is uncertain - the request is kept, later NRCs are charged to nobody`() = runTest {
-        // 03EC (KR1) writes fail with GATT 133 after being sent and the ECU never answers them (not delivered — unknowable
-        // to the app); 03ED rejects. Withdrawing 03EC (assuming "not sent") would let 03ED's NRC be charged with certainty.
+        // 03ED (KR2) writes fail with GATT 133 after being sent and the ECU never answers them (not delivered — unknowable
+        // to the app); 03EE rejects. Withdrawing 03ED (assuming "not sent") would let 03EE's NRC be charged with certainty.
+        // KR2 and KR3 are adjacent in the batch, so nothing is answered between them: the kept request stays a possible
+        // owner (the reply order releases it only at a later answer, #366).
         val link = connected {
-            it.status = { line -> if (line == lineOf(0x03EC)) 133 else BleSetupPolicy.GATT_SUCCESS }
-            it.delivered = { line -> line != lineOf(0x03EC) }
-            it.reply = { did -> if (did == 0x03ED) nrc(0x31) else "t7E880562%04X00000000".format(did).take(21) }
+            it.status = { line -> if (line == lineOf(0x03ED)) 133 else BleSetupPolicy.GATT_SUCCESS }
+            it.delivered = { line -> line != lineOf(0x03ED) }
+            it.reply = { did -> if (did == 0x03EE) nrc(0x31) else "t7E880562%04X00000000".format(did).take(21) }
         }
         advanceTimeBy(40_000L)
-        assertFalse(suppressed().toString(), 0x03ED in suppressed())
-        assertTrue(unattributed().toString(), unattributed().any { it.contains("still unanswered") && it.contains("03EC") })
+        assertFalse(suppressed().toString(), 0x03EE in suppressed())
+        assertTrue(unattributed().toString(), unattributed().any { it.contains("03ED") })
     }
 
     @Test fun `control - a write the stack refuses before sending is withdrawn, later NRCs are still attributed`() = runTest {
         val link = connected {
-            it.refuse = { line -> line == lineOf(0x03EC) }
-            it.reply = { did -> if (did == 0x03ED) nrc(0x31) else "t7E880562%04X00000000".format(did).take(21) }
+            it.refuse = { line -> line == lineOf(0x03ED) }
+            it.reply = { did -> if (did == 0x03EE) nrc(0x31) else "t7E880562%04X00000000".format(did).take(21) }
         }
         advanceTimeBy(40_000L)
-        assertTrue(link.first.chunks.none { it == lineOf(0x03EC) })
-        assertTrue(suppressed().toString(), 0x03ED in suppressed())
+        assertTrue(link.first.chunks.none { it == lineOf(0x03ED) })
+        assertTrue(suppressed().toString(), 0x03EE in suppressed())
     }
 
     @Test fun `control - MTU 23 sends a 22-byte line as 20 + 2 ordered writes, once`() = runTest {

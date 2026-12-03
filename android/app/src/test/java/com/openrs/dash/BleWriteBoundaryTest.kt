@@ -627,8 +627,9 @@ class BleWriteBoundaryTest {
     }
 
     @Test fun `MTU 23 poll - the second part refused is kept - later NRCs are charged to nobody`() = runTest {
-        // The head may have reached the adapter: a request whose delivery is unknown is never withdrawn (#248)
-        val kr1 = lineOf(0x03EC)
+        // The head may have reached the adapter: a request whose delivery is unknown is never withdrawn (#248). KR2 is
+        // tried, and KR3 right after it rejects with nothing answered between, so KR2 stays a possible owner (#366)
+        val kr1 = lineOf(0x03ED)
         val link = connected(mtu = 23) { g ->
             g.answerPolls(kr23)
             g.act = { p -> if (p.line == kr1) Act.Refuse else ok }
@@ -636,10 +637,10 @@ class BleWriteBoundaryTest {
         advanceTimeBy(40_000L)
         val heads = link.first.attempts.count { it.line == kr1.substring(0, 20) }
         val tails = link.first.attempts.count { it.line == kr1 }
-        assertTrue("KR1 tried", heads > 0)
+        assertTrue("KR2 tried", heads > 0)
         assertEquals("each head gets one tail attempt, no retransmit", heads, tails)
-        assertFalse(suppressed().toString(), 0x03ED in suppressed())
-        assertTrue(unattributed().toString(), unattributed().any { it.contains("still unanswered") && it.contains("03EC") })
+        assertFalse(suppressed().toString(), 0x03EE in suppressed())
+        assertTrue(unattributed().toString(), unattributed().any { it.contains("03ED") })
         assertTrue(counted(DiagnosticLogger.WRITE_UNCERTAIN) > 0)
         assertEquals(0, counted(DiagnosticLogger.WRITE_NOT_SENT))
     }
