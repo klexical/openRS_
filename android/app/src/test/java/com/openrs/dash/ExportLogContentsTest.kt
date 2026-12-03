@@ -8,6 +8,8 @@ import com.openrs.dash.data.DtcStatus
 import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.diagnostics.ExportLogContents
 import com.openrs.dash.diagnostics.ExportLogContents.State
+import com.openrs.dash.diagnostics.ResearchRun
+import com.openrs.dash.diagnostics.ResearchTarget
 import com.openrs.dash.ui.Level
 import com.openrs.dash.ui.carHeadline
 import org.junit.Assert.assertEquals
@@ -128,5 +130,25 @@ class ExportLogContentsTest {
             com.openrs.dash.ui.rebootAndSay(reboot = { order += "reboot" }, closeSheet = { order += "close" }, say = { order += "say:$it" })
         }
         assertEquals(listOf("reboot", "close", "say:" + com.openrs.dash.ui.ADAPTER_REBOOTING), order)
+    }
+
+    private fun researchState(phase: ResearchRun.Phase, end: ResearchRun.End? = null, session: Long = 7L, found: Int = 3) = ResearchRun.State(
+        phase = phase, end = end, sessionStartMs = session,
+        targets = listOf(
+            ResearchRun.TargetState(ResearchTarget("PCM", "Engine", 0x7E0, false, true, listOf(1, 2, 3)), ResearchRun.Status.DONE, asked = 3, found = found),
+            ResearchRun.TargetState(ResearchTarget("IPC", "Cluster", 0x720, true, true, listOf(1)), ResearchRun.Status.NO_ANSWER, asked = 1, silent = 1),
+        ))
+
+    /** The run is optional (never "missing"), and only this session's run is in this session's export. */
+    @Test fun `the research row is ready only for a run of this session`() {
+        val none = ExportLogContents.researchRow(ResearchRun.State(), 7L)
+        assertEquals(State.NONE, none.state); assertEquals(ExportLogContents.Action.RESEARCH, none.action)
+        val done = ExportLogContents.researchRow(researchState(ResearchRun.Phase.DONE, ResearchRun.End.COMPLETE), 7L)
+        assertEquals(State.READY, done.state); assertEquals("1 of 2 module addresses answered · 4 reads", done.detail)
+        assertTrue(ExportLogContents.researchRow(researchState(ResearchRun.Phase.DONE, ResearchRun.End.STOPPED), 7L).detail.endsWith("not finished"))
+        assertEquals(State.NONE, ExportLogContents.researchRow(researchState(ResearchRun.Phase.DONE, ResearchRun.End.COMPLETE), 8L).state)
+        val running = ExportLogContents.researchRow(researchState(ResearchRun.Phase.MODULES), 7L)
+        assertEquals(State.NONE, running.state); assertEquals("Running · 4 reads so far", running.detail)
+        assertEquals("1 OF 2 READY", contents().headline)   // the run not having been made is not a missing row
     }
 }

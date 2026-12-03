@@ -128,6 +128,7 @@ internal class LinkSession(
     private fun processCanFrame(canId: Int, data: ByteArray, fps: Double, atRelMs: Long): PerfRunEntity? {
         if (DemoMode.isActive) return null   // late frame after demo took over
         onFrameCounted()
+        com.openrs.dash.diagnostics.PressWatch.shared.onFrame(canId, data, System.currentTimeMillis())   // off: one volatile read (#708)
         // Set inside the update lambda, which can run again when another writer got in first: the event and the frame's
         // diagnostic log are written once, after the update, from the run that was applied (#764)
         var modeChange: String? = null

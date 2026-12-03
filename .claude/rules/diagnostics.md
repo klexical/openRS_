@@ -150,6 +150,20 @@ paths:
   minute, at most 60 rows (`uiRollUpLines`). Counts and offsets only, reset with the #421 counters at `sessionStart`;
   additive (no schema bump; Sapphire's import reads only `relMs` / `fps`). A new key here is a change to what is exported:
   the owner's call (`UiSampleExportTest`)
+- **Research run (#708, owner decisions)** — the run sends only service 0x22 reads (and the fault-code scans before and
+  after it, through the ledger with source "research"); it never writes, clears or switches anything. It starts and
+  continues only while the car is stationary on a fresh 0x130 speed: the speed is read before every 0x22 read and once
+  more before the closing scan, and anything but a current zero (moving, or no speed within the freshness window) ends
+  the run with no further request and no closing scan (`ResearchRun.refusal`, `speedEnd`). The speed is not read
+  during a fault-code scan, the same as a GARAGE scan. STOP ends it, with the closing scan. A module address the app has never had an answer from gets one identification read
+  (0xF188) and nothing more unless it answers. Addresses taken from another Ford platform are `confirmed = false`: the
+  sheet and the export's probe label say "unconfirmed" (owner: no guessed car facts). 0x737 (the restraints module's address on another Ford platform) is in no plan, by the owner's decision.
+  Any new address or request type in the run,
+  or a run while moving, is the owner's decision first. Not run on the car yet: the acceptance run is #708's
+  (`ResearchRunTest`, `ResearchRunSheetTest`)
+- **Press watch records positions, never values (#708)** — `PressWatch` writes which ID, byte and bits changed and how
+  often, as PRESS session events; a changed byte's value is not written there (the raw log already holds the frames,
+  under its own masking). It sends nothing and stops when the sheet closes (`PressWatchTest`)
 - **The event log (#252, owner decisions)** — `EventLog` writes one JSON line per event to `filesDir/diagnostics/events/
   session_<n>.jsonl`, schema `openrs.events/1`, and an export copies every kept session plus `events_index_*.json`. Any
   new line follows these, which no test can hold for a line not yet written:

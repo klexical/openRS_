@@ -217,6 +217,15 @@ diagnostics/
   ReplyCount.kt           — Mode 22 replies per module for the export (#514): requests from `# TX` lines, replies from
                             logObdFrame; answered / rejected / no reply within 1 s / late / pending only, answer-time
                             buckets, longest miss run per DID. A count, not attribution (the ledgers keep that); pure
+  ResearchPlan.kt         — the research run's targets (#708): module addresses (the app's own, plus first-contact ones;
+                            those from another Ford platform are `confirmed = false` and labelled so), `quick` (identification
+                            + catalog DIDs), `deep` (one module's `sweepRanges`, shared with the DID prober)
+  ResearchRun.kt          — the guided research run (`shared`): fault-code scan, read-only Mode 22 per module through
+                            `runDidProbeScan`, fault-code scan; stops when the car moves (no closing scan), on STOP or a
+                            failed query; `refusal` = why it cannot start. Pure over `Io` (ResearchRunTest)
+  PressWatch.kt           — passive bit-change watch (`shared`): 5 s baseline, then which bytes / bits of which IDs change;
+                            fed by LinkSession's frame path, sends nothing; stop writes PRESS session events (positions
+                            and counts only)
 service/
   CanDataService.kt       — Bound service, foreground only while a connection runs (ForegroundController);
                             Wi-Fi: connects on the adapter network (#324; sockets bound to it, onLost only for it);

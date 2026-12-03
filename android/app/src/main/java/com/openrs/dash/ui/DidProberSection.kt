@@ -344,14 +344,8 @@ private fun generateCandidateDids(module: ForscanModule): List<Int> {
         .mapNotNull { it.did.removePrefix("0x").toIntOrNull(16) }
     dids.addAll(knownDids)
 
-    val ranges = when (module.id) {
-        "PCM", "OBDII" -> listOf(0x0100..0x0FFF, 0xF400..0xF4FF)
-        "BCM" -> listOf(0x2800..0x28FF, 0x4000..0x40FF, 0xDD00..0xDDFF)
-        "AWD" -> listOf(0x1E00..0x1EFF, 0xEE00..0xEEFF)
-        "PSCM" -> listOf(0xFD00..0xFDFF)
-        else -> listOf(0x0100..0x01FF, 0xEE00..0xEEFF, 0xFD00..0xFDFF)
-    }
-    for (range in ranges) dids.addAll(range)
+    // One rule for where a module is swept, shared with the research run's deep sweep (#708)
+    for (range in com.openrs.dash.diagnostics.ResearchPlan.sweepRanges(module.id)) dids.addAll(range)
 
     return dids.sorted()
 }

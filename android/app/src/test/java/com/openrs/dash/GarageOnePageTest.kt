@@ -157,7 +157,7 @@ class GarageOnePageTest {
         val said = garageSays(live)
         assertTrue("the export button: $said", "EXPORT LOGS" in said)
         assertTrue("no snapshot wording left: $said", said.none { it.contains("SNAPSHOT") })
-        for (row in listOf("App and adapter log", "Fault-code scan", "Latest drive", "Crash records")) {
+        for (row in listOf("App and adapter log", "Fault-code scan", "Latest drive", "Research run", "Crash records")) {
             assertTrue("$row row: $said", row in said)
         }
         assertTrue("a scan can start from the card while connected: $said", "SCAN" in said)

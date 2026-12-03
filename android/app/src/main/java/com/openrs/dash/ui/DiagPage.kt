@@ -83,6 +83,8 @@ import kotlin.math.roundToInt
     /** Request capture (#209 Step B): null hides the switch (no service); returns false when the change was refused. */
     onRequestCapture: ((Boolean) -> Boolean)? = null,
     onResetSession: () -> Unit = {},
+    /** Starts the research run (#708) and returns why it did not start; null hides the run's buttons (no service). */
+    onResearchStart: ((com.openrs.dash.diagnostics.ResearchDepth, String?) -> com.openrs.dash.diagnostics.ResearchRun.Refusal?)? = null,
     snackbarHostState: androidx.compose.material3.SnackbarHostState? = null,
     /** GARAGE's RS features and adapter cards, drawn under the CAR card; they place the Adapter sheet's extras. */
     afterDtcScanner: @Composable (adapterExtras: @Composable () -> Unit) -> Unit = {},
@@ -140,6 +142,8 @@ import kotlin.math.roundToInt
     // Collapsible section states (persisted in SharedPreferences)
     var developerExpanded   by rememberSectionExpanded("DIAG_DEVELOPER", default = false)
     var carSheetOpen by remember { mutableStateOf(false) }
+    var researchSheetOpen by remember { mutableStateOf(false) }
+    val research by com.openrs.dash.diagnostics.ResearchRun.shared.state.collectAsState()
     var didProberExpanded   by rememberSectionExpanded("DIAG_DID_PROBER", default = false)
     var canOutputExpanded   by rememberSectionExpanded("DIAG_CAN_OUTPUT", default = false)
     var frameInvExpanded    by rememberSectionExpanded("DIAG_FRAME_INV", default = false)
@@ -174,7 +178,8 @@ import kotlin.math.roundToInt
 
         val frameCount = inv.values.sumOf { it.totalReceived }
         val dtcCount = dtcResults?.size ?: 0
-        val dtcBusy = dtcScanning || dtcClearing
+        // A research run scans and reads by itself: no scan, clear or retry from the screen while it runs
+        val dtcBusy = dtcScanning || dtcClearing || research.running
         val sessionMs  = remember(vs.framesPerSecond) { DiagnosticLogger.sessionDurationMs }
         val issueCount = inv.values.sumOf { it.validationIssues.size }
 
@@ -263,11 +268,12 @@ import kotlin.math.roundToInt
             scan = scanRecord, scanning = dtcScanning, driveRecording = driveState.isRecording,
             latestDrive = latestDriveLabel,
             crashCount = crashCount, validationIssues = issueCount,
+            research = research, sessionStartMs = DiagnosticLogger.sessionStartMs,
         )
         ExportLogsCard(
             contents = contents, exporting = exporting,
             actionsEnabled = !dtcBusy && vs.isConnected && onScanDtcs != null,
-            onAction = { toggleScan() },
+            onAction = { if (it == ExportLogContents.Action.RESEARCH) researchSheetOpen = true else toggleScan() },
             onExport = {
                 exporting = true
                 scope.launch(Dispatchers.IO) {
@@ -1046,6 +1052,35 @@ import kotlin.math.roundToInt
             } // DEVELOPER column
         } // DEVELOPER AnimatedVisibility
 
+        if (researchSheetOpen) {
+            GarageSheet(ResearchRunText.TITLE, ResearchRunText.SUB, onDismiss = {
+                researchSheetOpen = false
+                // The watch's list is only on this sheet: closing it ends the watch and writes what it saw
+                com.openrs.dash.diagnostics.PressWatch.shared.stop(System.currentTimeMillis())
+            }) {
+                val now = wallClockMs()
+                val stationary = com.openrs.dash.data.DriveState.freshSpeedKph(vs, now)?.let { it <= 0.0 }
+                val refusal = if (onResearchStart == null) com.openrs.dash.diagnostics.ResearchRun.Refusal.NO_LINK
+                    else com.openrs.dash.diagnostics.ResearchRun.refusal(research.running, vs.isConnected,
+                        com.openrs.dash.demo.DemoMode.isActive, dtcBusy, stationary)
+                var lastRefusal by remember { mutableStateOf<com.openrs.dash.diagnostics.ResearchRun.Refusal?>(null) }
+                ResearchRunContent(
+                    state = research, refusal = refusal ?: lastRefusal,
+                    batteryText = if (vs.batterySoc >= 0) "Battery state of charge (BCM): ${"%.0f".format(vs.batterySoc)}%"
+                        else "Battery state of charge not known",
+                    nowMs = now,
+                    onStart = { depth, module -> lastRefusal = onResearchStart?.invoke(depth, module) },
+                    onStop = { com.openrs.dash.diagnostics.ResearchRun.shared.requestStop() },
+                    press = com.openrs.dash.diagnostics.PressWatch.shared.snapshot(now),
+                    // Passive, but only a live link has frames to watch; a simulation's frames never reach it
+                    onPressWatch = if (vs.isConnected && !com.openrs.dash.demo.DemoMode.isActive) { start ->
+                        val watch = com.openrs.dash.diagnostics.PressWatch.shared
+                        if (start) watch.start(System.currentTimeMillis()) else watch.stop(System.currentTimeMillis())
+                    } else null,
+                    decodedIds = com.openrs.dash.can.CanDecoder.KNOWN_IDS,
+                )
+            }
+        }
         if (carSheetOpen) {
             GarageSheet("Car", "Fault codes, vehicle, battery and buttons.", onDismiss = { carSheetOpen = false }) {
                 InstrumentLabel("FAULT CODES")

@@ -53,6 +53,9 @@ ui/
                             start-stop's tile is its one car command (#799)
   DiagPage.kt              — GARAGE body (#708): Export logs + CAR cards (GarageCards.kt), slot, DEVELOPER tools
   MorePage.kt              — GarageModulesAndAdapter (RS FEATURES, ADAPTER card + sheet); ThemePicker; escChipEnabled
+  ResearchRunSheet.kt      — GARAGE's research run sheet (#708): `ResearchRunText` (the wording) + `ResearchRunContent`
+                            (quick pass, deep sweep per module, module rows, STOP, the press watch); opened from the
+                            Export logs card's "Research run" row
   StartStopTile.kt         — GARAGE's start-stop tile in RS FEATURES (#799): the switch as 0x2D8 reports it, ON / OFF, what
                             AutoStopRecord has counted; StartStopRules (pure rules + wording). GARAGE's one car command
   CustomDashPage.kt        — Custom dashboard overlay: user-configurable gauge rows from DashLayout (instrument cells,
