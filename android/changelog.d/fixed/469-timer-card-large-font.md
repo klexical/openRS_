@@ -1,0 +1,1 @@
+- **Timer card at large font sizes** — on PERF's timer card, SESSION BEST no longer breaks one letter per line beside the title and the STOP button's label no longer splits across lines; the badge moves under the title and the label shrinks to fit. ([#469](https://github.com/klexical/openRS_/issues/469))

@@ -37,7 +37,8 @@ class PerformanceTimerTest {
         // Run to 60
         PerformanceTimer.onSpeedUpdate(3.1, 4000.0, can(10.0)) // starts
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(20.0)) // crosses 60 mph
-        PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(22.0)) // crosses 100 mph → FINISHED
+        PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(22.0)) // crosses 100 mph
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, com.openrs.dash.data.BoostReading.NONE) // 200 km/h ends the run (#469)
         assertEquals(PerformanceTimer.State.FINISHED, PerformanceTimer.state.value)
 
         val rearmed = PerformanceTimer.arm()
@@ -135,12 +136,14 @@ class PerformanceTimerTest {
     // ── 0-100 finish ────────────────────────────────────────────────────────
 
     @Test
-    fun `crossing 100 mph finishes run`() {
+    fun `crossing 100 mph is a mark and 200 kph finishes the run`() {
         PerformanceTimer.arm()
         PerformanceTimer.onSpeedUpdate(3.1, 4000.0, can(10.0)) // start
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(20.0)) // 60 mph
         val (_, hundred) = PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(22.0)) // 100 mph = 160.93 kph
-        assertTrue("100 mph should finish", hundred)
+        assertTrue("100 mph is reached", hundred)
+        assertEquals("the run goes on to 200 km/h (#469)", PerformanceTimer.State.RUNNING, PerformanceTimer.state.value)
+        assertTrue(PerformanceTimer.onSpeedUpdate(201.0, 7000.0, can(22.0)).finished)
         assertEquals(PerformanceTimer.State.FINISHED, PerformanceTimer.state.value)
         assertNotNull(PerformanceTimer.result.value)
     }
@@ -151,6 +154,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(3.1, 4000.0, can(10.0))
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(20.0))
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(22.0))
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, com.openrs.dash.data.BoostReading.NONE) // 200 km/h ends the run (#469)
         val result = PerformanceTimer.result.value
         assertNotNull(result)
         assertTrue("zeroTo60Ms should be non-negative", result!!.zeroTo60Ms >= 0)
@@ -199,6 +203,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(80.0, 6000.0, can(20.0)) // lower RPM
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(22.0)) // 60 split
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(21.0)) // finish
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, com.openrs.dash.data.BoostReading.NONE) // 200 km/h ends the run (#469)
         val result = PerformanceTimer.result.value
         assertNotNull(result)
         assertEquals(7200.0, result!!.peakRpm, 0.01)
@@ -211,6 +216,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(50.0, 6000.0, can(22.5)) // peak boost
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(20.0)) // 60
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(18.0)) // finish
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, com.openrs.dash.data.BoostReading.NONE) // 200 km/h ends the run (#469)
         val result = PerformanceTimer.result.value
         assertEquals(22.5, result!!.boostPeaks[com.openrs.dash.data.BoostSource.CAN_0F8]!!, 0.01)
     }
@@ -223,6 +229,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(3.1, 4000.0, none)
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, none)
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, none)
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, none) // 200 km/h ends the run (#469)
         assertEquals(null, PerformanceTimer.result.value!!.shownBoostPeak)
         assertTrue(PerformanceTimer.result.value!!.boostPeaks.isEmpty())
 
@@ -232,6 +239,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(50.0, 6000.0, tip(9.0))
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(0.0))
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, tip(8.0))
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, com.openrs.dash.data.BoostReading.NONE) // 200 km/h ends the run (#469)
         val r = PerformanceTimer.result.value!!
         assertEquals(0.0, r.boostPeaks[com.openrs.dash.data.BoostSource.CAN_0F8]!!, 1e-9)
         assertEquals(9.0, r.boostPeaks[com.openrs.dash.data.BoostSource.TIP_033E]!!, 1e-6)
@@ -244,6 +252,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(3.1, 4500.0, can(10.0)) // launch at 4500 RPM
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(20.0)) // 60
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(22.0)) // finish
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, com.openrs.dash.data.BoostReading.NONE) // 200 km/h ends the run (#469)
         val result = PerformanceTimer.result.value
         assertEquals(4500.0, result!!.launchRpm, 0.01)
     }
@@ -273,6 +282,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(3.1, 4000.0, can(10.0))
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(20.0))
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(22.0))
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, com.openrs.dash.data.BoostReading.NONE) // 200 km/h ends the run (#469)
         assertNotNull(PerformanceTimer.best60Ms.value)
         assertNotNull(PerformanceTimer.best100Ms.value)
 
@@ -307,6 +317,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(3.1, 4000.0, can(10.0))
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(20.0))
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(22.0))
+        PerformanceTimer.onSpeedUpdate(201.0, 7000.0, com.openrs.dash.data.BoostReading.NONE) // 200 km/h ends the run (#469)
         assertEquals(PerformanceTimer.State.FINISHED, PerformanceTimer.state.value)
 
         val (sixty, hundred) = PerformanceTimer.onSpeedUpdate(200.0, 7500.0, can(25.0))

@@ -664,6 +664,9 @@ internal object DriveExportBuilder {
                     put("type", if (run.zeroTo100Ms != null) "0-100" else "0-60")
                     put("timeMs", run.zeroTo60Ms)
                     if (run.zeroTo100Ms != null) put("timeTo100Ms", run.zeroTo100Ms)
+                    // #469: the km/h marks, ms from the start; absent = not reached or saved before they were kept
+                    if (run.zeroTo100KmhMs != null) put("timeTo100KmhMs", run.zeroTo100KmhMs)
+                    if (run.zeroTo200KmhMs != null) put("timeTo200KmhMs", run.zeroTo200KmhMs)
                     if (run.launchRpm > 0) put("launchRpm", run.launchRpm)
                     // no boost: perf_runs store no source (#207) — shown on PERF with its source, not exported
                     if (run.densityAltFt != null) put("densityAltFt", run.densityAltFt)

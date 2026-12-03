@@ -111,12 +111,12 @@ data/
                             (#207): the one boost rule for every consumer + what a recorded value is; see the boostKpa gotcha
   ChargeTarget.kt         — PCM 0x0304, the charging target (#365): the reply's stamps (+ RUNNING_TAG when decoded with the
                             engine running) and `showable` — the one rule for DRIVE's CHG cell and the Custom Dashboard
-  DriveDatabase.kt        — Room DB v18: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
+  DriveDatabase.kt        — Room DB v19: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
                             peakBoostSource/boostPolicy v13), DrivePointEntity (+ boostSource/baroKpa v13, the GPS fix's
                             altitude / speed / bearing / accuracy v18, read through GpsFixDetail), KnockEventEntity
                             (+ cylinder v11, boostSource v13), DtcCodeEntity (+ failureType v13, warningLamp v17),
-                            DriveDao, migrations
-                            v1→…→v18, all in `MIGRATIONS` (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =
+                            PerfRunEntity (+ zeroTo100KmhMs/zeroTo200KmhMs v19, nullable, never backfilled), DriveDao, migrations
+                            v1→…→v19, all in `MIGRATIONS` (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =
                             recorded before the rule; checked on the emulator from a real v12 DB; v17's warningLamp
                             nullable, never backfilled — null = saved before v17, not "no lamp"; v18's GPS columns
                             nullable, never backfilled)
@@ -139,7 +139,8 @@ data/
                             the 100 % clamp moves to the first reading below it; the drive's figure and DRIVE's cell share it.
                             FuelSpan (#517): fuel used and the average over one span from the fuel start; the standstill
                             rule is its KDoc and `FuelSpanTest`
-  PerformanceTimer.kt     — 0-60 / 0-100 timer using CAN speed: IDLE → ARMED → RUNNING → FINISHED
+  PerformanceTimer.kt     — Acceleration timer using CAN speed: IDLE → ARMED → RUNNING → FINISHED; every run times
+                            0-60 / 0-100 mph and 0-100 / 0-200 km/h (#469), ends at 200 km/h or 8 km/h under its peak
   SessionDatabase.kt      — Room DB for session snapshots: SessionEntity, SnapshotEntity, SessionDao
   BoostSweepStats.kt      — Target-vs-actual boost delta analytics; rc.5 uses fresh-only samples;
                             rc.6 adds avgWgdcAtPeak (≥ 90 % of peak TIP) + byGear (gauge PSI vs std atm)
