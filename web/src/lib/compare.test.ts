@@ -93,17 +93,11 @@ describe('computeDeltas', () => {
     expect(deltas.find((d) => d.label === 'Peak RPM')).toMatchObject({ baseValue: null, compValue: 6000, diff: null, pctChange: null })
   })
 
-  // T6F: Aggression score delta
-  it('includes aggression score delta (higher is better)', () => {
-    const base = makeSummary({ aggressionScore: 40 })
-    const comp = makeSummary({ aggressionScore: 75 })
-    const deltas = computeDeltas(base, comp)
-
-    const aggDelta = deltas.find((d) => d.label === 'Aggression')
-    expect(aggDelta).toBeDefined()
-    expect(aggDelta!.higherIsBetter).toBe(true)
-    expect(aggDelta!.diff).toBe(35)
-    expect(aggDelta!.pctChange).toBeCloseTo(87.5, 0)
+  // #790: the score is removed; a drive stored before keeps its old key, and no card reads it
+  it('no Aggression card, even for drives stored with a score', () => {
+    const base = { ...makeSummary(), aggressionScore: 40 } as TripSummary
+    const comp = { ...makeSummary(), aggressionScore: 75 } as TripSummary
+    expect(computeDeltas(base, comp).find((d) => d.label === 'Aggression')).toBeUndefined()
   })
 
   // T6F: Fuel used delta
@@ -118,13 +112,6 @@ describe('computeDeltas', () => {
     expect(fuelDelta!.diff).toBe(-1)
   })
 
-  // T6F: Skips aggression when not present
-  it('skips aggression delta when not set on either session', () => {
-    const base = makeSummary() // no aggressionScore
-    const comp = makeSummary()
-    const deltas = computeDeltas(base, comp)
-    expect(deltas.find((d) => d.label === 'Aggression')).toBeUndefined()
-  })
 })
 
 // #414, as changed by #416 ticket 3: a drive without coolant or oil readings is stored with the import's −99
@@ -173,13 +160,6 @@ describe('computeDeltas: a card when one drive lacks a reading (#416 ticket 3)',
     const tip = makeSummary({ peakBoostPsi: 19, peakBoostSource: 'TIP_033E' })
     const can = makeSummary({ peakBoostPsi: 17.5, peakBoostSource: 'CAN_0F8' })
     expect(computeDeltas(tip, can).map((d) => d.label).filter((l) => /Peak (Boost|TIP)/.test(l))).toEqual([])
-  })
-
-  it('aggression: a drive without a score (absent) keeps the card with no figure for it', () => {
-    const scored = makeSummary({ aggressionScore: 64 })
-    const unscored = makeSummary()
-    expect(card(computeDeltas(scored, unscored), 'Aggression')).toMatchObject({ baseValue: 64, compValue: null, diff: null })
-    expect(card(computeDeltas(unscored, scored), 'Aggression')).toMatchObject({ baseValue: null, compValue: 64, diff: null })
   })
 
   it('fuel used: 0 is the import\'s "fewer than two fuel readings or no drop", never a figure (the Dashboard shows it only above 0)', () => {

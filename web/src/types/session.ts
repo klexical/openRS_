@@ -85,8 +85,6 @@ export interface TripData {
    * knock was not checked; never read as "no knock".
    */
   knockEvents?: KnockEvent[]
-  /** Aggression score 0–100 (from profile JSON). */
-  aggressionScore?: number
   /** Pre-computed mode timeline segments (from profile JSON). */
   canonicalModeTimeline?: ModeTimelineEntry[]
   /** Lap data (from profile JSON, when available). */
@@ -177,7 +175,6 @@ export interface TripSummary {
   avgFuelEconomy: number
   modeBreakdown: Record<string, number>  // mode → seconds
   peakEvents: PeakEvent[]
-  aggressionScore?: number
 }
 
 export interface PeakEvent {
@@ -221,7 +218,6 @@ export interface DriveProfileSummary {
   peakOilTempC: number
   peakCoolantTempC: number
   fuelUsedL: number
-  aggressionScore: number
   tags: string
   /** Fuel economy averages (when Android export includes them). */
   avgFuelL100km?: number

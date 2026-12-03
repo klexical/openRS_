@@ -510,15 +510,15 @@ describe('profile JSON parsing (T6A)', () => {
     expect(bm![0].boostPsi).toBe(18)
   })
 
-  it('parses aggression score', async () => {
+  it('an export\'s aggression score is not read: the score is removed (#790)', async () => {
     const csv = [CSV_HEADER, makeCsvRow(1000000), makeCsvRow(1001000)].join('\n')
     const file = await buildZipFile({
       'drive_20260419_143000.csv': csv,
       'drive_profile_20260419_143000.json': makeProfileJson(),
     })
     const session = await importZip(file)
-    expect(session.trip!.aggressionScore).toBe(68)
-    expect(session.trip!.summary.aggressionScore).toBe(68)
+    expect(session.trip).not.toHaveProperty('aggressionScore')
+    expect(session.trip!.summary).not.toHaveProperty('aggressionScore')
   })
 
   it('parses canonical mode timeline', async () => {
@@ -559,7 +559,6 @@ describe('profile JSON parsing (T6A)', () => {
     // Should not crash, bookmarks/thermal should be empty/absent
     expect(session.tags).toEqual([])
     expect(session.trip!.bookmarks).toBeUndefined()
-    expect(session.trip!.aggressionScore).toBeUndefined()
   })
 
   it('works without profile JSON (backward compat)', async () => {

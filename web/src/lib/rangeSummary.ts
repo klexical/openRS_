@@ -8,7 +8,7 @@ import { numReading, tempReading } from './readings'
 import { pointsInRange, type TimeRange } from './selection'
 
 /** Overview's line under a narrowed range, in place of the figures that cannot be cut to it (#416 ticket 6). */
-export const OVERVIEW_WHOLE_DRIVE_ONLY = 'Fuel used, economy and aggression are for the whole drive.'
+export const OVERVIEW_WHOLE_DRIVE_ONLY = 'Fuel used and economy are for the whole drive.'
 /**
  * More charts' own line under a narrowed range, in place of thermal progression, the thermal record and the TPMS card
  * (#416 ticket 2, #315). Its tyre-pressure charts follow the range, so the line names the card, not tyre pressures.
