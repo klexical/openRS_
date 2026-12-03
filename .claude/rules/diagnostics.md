@@ -176,6 +176,9 @@ paths:
     lines are missing": they are written as false and 0 and never reused. What this log does not hold has its own keys
     (`slcanOldestLinesDropped`, `slcanStartsAtMs`, `slcanLowStorageLines`, `slcanRequestLinesNotKept`), and a new way of
     losing lines gets a new key and a LOG LIMITS line the same way.
+    `EXPORT_SCHEMA_VERSION` was not raised for this (decided with the change, #767, not by the owner): the old keys
+    keep their meaning and are true as written, the new losses are added keys, and Sapphire reads none of them. A
+    reader that took `slcanCapReached = false` for "the whole session is here" must read the new keys instead.
   - **A dead process.** The open segment is sync-flushed about once a second and is a gzip stream with no trailer until
     it closes; `RawLogStore.copy` gives every whole line before the cut and never joins a cut line to the next
     (`RawLogStoreTest`, "a log cut at any byte"), and the exported log's last line says when lines were left out. A new
