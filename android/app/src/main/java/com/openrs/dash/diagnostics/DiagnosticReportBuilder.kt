@@ -7,6 +7,7 @@ import com.openrs.dash.can.NrcTracker
 import com.openrs.dash.data.VehicleState
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Builds the human-readable summary text and machine-readable JSON detail
@@ -318,16 +319,20 @@ internal object DiagnosticReportBuilder {
 
         // ── SLCAN log info
         val slcanLines = log.slcanLineCount
-        val slcanFile  = log.slcanLogFile
+        val rawSession = log.rawLogSession
         appendLine("─── SLCAN RAW LOG (Option C) ───────────────────────────────")
-        if (slcanFile != null && slcanLines > 0) {
-            val sizeMb = slcanFile.length() / 1_048_576.0
-            appendLine("  Lines written : $slcanLines")
-            appendLine("  File size     : ${"%.2f".format(sizeMb)} MB (uncompressed)")
+        if (slcanLines > 0) {
+            appendLine("  Lines recorded: $slcanLines")
+            if (rawSession != null) {
+                appendLine("  Text size     : ${"%.2f".format(Locale.ROOT, log.slcanTextBytes / 1_048_576.0)} MB (uncompressed)")
+                appendLine("  On the phone  : ${"%.2f".format(Locale.ROOT, rawSession.bytes / 1_048_576.0)} MB (compressed as recorded)")
+            } else {
+                appendLine("  On the phone  : nothing yet (no frame received: the app's request lines are held in memory)")
+            }
             appendLine("  File included : slcan_log_$ts.log in this ZIP")
             appendLine("  Read by       : can-utils' canplayer and log2asc (the app's requests are # TX lines, which they skip)")
         } else {
-            appendLine("  No SLCAN log recorded (log directory not available this session)")
+            appendLine("  No SLCAN log recorded (nothing received or sent, or no log directory this session)")
         }
         appendLine()
 
@@ -520,7 +525,7 @@ internal object DiagnosticReportBuilder {
             put("port", log.sessionPort)
             if (log.sessionTransport.isNotEmpty()) put("transport", log.sessionTransport)
             put("slcanLinesLogged", log.slcanLineCount)
-            put("slcanFileIncluded", log.slcanLogFile != null && log.slcanLineCount > 0)
+            put("slcanFileIncluded", log.slcanLineCount > 0)
         })
 
         root.put("dtcScan", dtcScanJson(dtcScan))
@@ -906,7 +911,10 @@ internal fun logLimitsText(l: DiagnosticLogger.LogLimits, knockDropped: Int, li:
     if (l.fpsPointsDropped > 0) add("  ${l.fpsPointsDropped} older FPS sample(s) rolled off")
     if (l.probeSessionsDropped > 0) add("  ${l.probeSessionsDropped} older DID probe session(s) rolled off")
     if (l.inventoryFramesNotListed > 0) add("  ${l.inventoryFramesNotListed} frame(s) of IDs past the inventory limit: FRAME INVENTORY is not every ID")
-    if (l.slcanCapReached) add("  SLCAN log cap reached: ${l.slcanLinesDropped} later line(s) are not in the raw log")
+    if (l.slcanOldestLinesDropped > 0) add("  SLCAN log size cap reached: the oldest ${l.slcanOldestLinesDropped} line(s) are not in the raw log, which starts at " +
+        "${"%.3f".format(Locale.ROOT, l.slcanStartsAtMs.coerceAtLeast(0L) / 1000.0)} s")
+    if (l.slcanLowSpaceLines > 0) add("  Phone storage was low: ${l.slcanLowSpaceLines} line(s) are not in the raw log")
+    if (l.slcanHeldLinesDropped > 0) add("  ${l.slcanHeldLinesDropped} older request line(s) from before the first received frame are not in the raw log")
     if (l.slcanWriteFailed) add("  SLCAN log write failed: lines may be missing from the raw log")
     if (knockDropped > 0) add("  $knockDropped older session knock event(s) rolled off: drive_knock_session holds the newest only")
     if (l.eventLog.queueDropped > 0) add("  ${l.eventLog.queueDropped} event log line(s) dropped while its writer was behind: gaps in seq mark them")
@@ -929,9 +937,15 @@ internal fun logLimitsJson(l: DiagnosticLogger.LogLimits, knockDropped: Int): JS
     put("fpsPointsDropped", l.fpsPointsDropped)
     put("probeSessionsDropped", l.probeSessionsDropped)
     put("inventoryFramesNotListed", l.inventoryFramesNotListed)
-    put("slcanCapReached", l.slcanCapReached)
-    put("slcanLinesDropped", l.slcanLinesDropped)          // #209, additive: received frames and request lines alike
+    // The line cap of earlier builds (later lines missing) is gone: its two keys stay, at that meaning, as false and 0
+    put("slcanCapReached", false)
+    put("slcanLinesDropped", 0)
     put("slcanWriteFailed", l.slcanWriteFailed)
+    // #767, additive: what the compressed raw log does not hold
+    put("slcanOldestLinesDropped", l.slcanOldestLinesDropped)                // dropped from its beginning at the size cap
+    if (l.slcanOldestLinesDropped > 0) put("slcanStartsAtMs", l.slcanStartsAtMs.coerceAtLeast(0L))
+    put("slcanLowStorageLines", l.slcanLowSpaceLines)                        // not written while phone storage was low
+    put("slcanRequestLinesNotKept", l.slcanHeldLinesDropped)                 // older request lines from before the first frame
     put("vinFramesMaskedPage", l.vinFramesMaskedPage)
     put("vinFramesMaskedContent", l.vinFramesMaskedContent)
     put("tpmsFramesMaskedPage", l.tpmsFramesMaskedPage)        // #562, additive
