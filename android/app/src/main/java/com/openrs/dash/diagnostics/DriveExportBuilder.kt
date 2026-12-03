@@ -75,6 +75,8 @@ internal object DriveExportBuilder {
     /** TIP actual / desired, kPa absolute: the recorder writes 0.0 when no fresh decode is at the point. */
     private fun receivedAbsKpa(kpa: Double): Double? = kpa.takeIf { it > 0.0 }
 
+    private const val MPS_TO_KPH = 3.6
+
     /** [v] in [pattern] (Locale.ROOT), or an empty field when there is no reading. */
     private fun field(v: Double?, pattern: String): String = v?.let { pattern.format(Locale.ROOT, it) } ?: ""
 
@@ -117,7 +119,9 @@ internal object DriveExportBuilder {
                     appendLine("    <trkseg>")
                 }
                 appendLine("""      <trkpt lat="${pt.lat}" lon="${pt.lng}">""")
-                // No <ele> (#524): a point records no altitude, and GPX's ele is optional — 0 was made up
+                // <ele> is a height above sea level in GPX: written only from the sea level height the phone gave
+                // (#814). The WGS84 height is its own element below; no <ele> otherwise (#524: 0 was made up)
+                pt.gpsMslAltitudeM?.let { appendLine("        <ele>${"%.1f".format(Locale.ROOT, it)}</ele>") }
                 appendLine("        <time>${isoFmt.format(Date(pt.timestamp))}</time>")
                 appendLine("        <extensions>")
                 gpxReading("speed", pt.speedReadingKph())          // none when no current speed (#515)
@@ -138,6 +142,11 @@ internal object DriveExportBuilder {
                 gpxReading("brakePressure", pt.brakeReading())
                 gpxReading("steeringAngle", pt.steeringReading())
                 appendLine("          <openrs:driveMode>${pt.driveMode}</openrs:driveMode>")
+                // What the GPS fix said (#814): no element where the fix had none, or for a point recorded before
+                gpxReading("gpsAltitudeWgs84M", pt.gpsAltitudeM)
+                pt.gpsSpeedMps?.let { appendLine("          <openrs:gpsSpeedKph>${"%.2f".format(Locale.ROOT, it * MPS_TO_KPH)}</openrs:gpsSpeedKph>") }
+                gpxReading("gpsBearingDeg", pt.gpsBearingDeg)
+                gpxReading("gpsAccuracyM", pt.gpsAccuracyM)
                 appendLine("        </extensions>")
                 appendLine("      </trkpt>")
                 prevTimestamp = pt.timestamp
@@ -177,7 +186,8 @@ internal object DriveExportBuilder {
      * Drive telemetry CSV. [hasGps] false writes empty lat / lng (the knock CSV's convention). The format line names the
      * drive's [oilPtuMapping] (#229) — `not_recorded` unless the drive was saved with one; the row count is unchanged.
      * A reading not yet received at the point is an empty field (#523): the temperatures, fuel, tyre pressures and
-     * temperatures, TIP actual / desired and WGDC.
+     * temperatures, TIP actual / desired and WGDC. The last five columns are what the GPS fix said (#814): empty
+     * where the fix had none, for a point recorded before they were kept, and on a drive without GPS.
      */
     fun buildCsv(points: List<DrivePointEntity>, hasGps: Boolean = true, oilPtuMapping: String? = null): String = buildString {
         appendLine("# openrs_csv_v2 oil_ptu_mapping=${oilPtuMappingValue(oilPtuMapping)}")
@@ -193,7 +203,10 @@ internal object DriveExportBuilder {
             "boost_source,baro_kpa," +
             // #271: PCM 0xF40B MAP, kPa absolute, beside TIP; empty when no fresh decode at the point (or before v15);
             // saturated = 1 at the byte's 255 ceiling (at least 255 kPa, not a measurement)
-            "map_f40b_kpa_abs,map_f40b_saturated"
+            "map_f40b_kpa_abs,map_f40b_saturated," +
+            // #814: the fix's own altitude (above the WGS84 ellipsoid; above sea level where the phone gave one), speed
+            // over ground, direction of travel and horizontal accuracy radius
+            "gps_alt_wgs84_m,gps_alt_msl_m,gps_speed_kph,gps_bearing_deg,gps_accuracy_m"
         )
         points.forEach { pt ->
             appendLine(
@@ -234,7 +247,12 @@ internal object DriveExportBuilder {
                 "${pt.boostSource ?: ""}," +
                 "${pt.baroKpa?.let { "%.1f".format(Locale.ROOT, it) } ?: ""}," +
                 "${pt.mapKpa?.let { "%.0f".format(Locale.ROOT, it) } ?: ""}," +
-                (pt.mapKpa?.let { if (com.openrs.dash.data.MapF40b.isSaturated(it)) "1" else "0" } ?: "")
+                (pt.mapKpa?.let { if (com.openrs.dash.data.MapF40b.isSaturated(it)) "1" else "0" } ?: "") + "," +
+                "${field(pt.gpsAltitudeM.takeIf { hasGps }, "%.1f")}," +
+                "${field(pt.gpsMslAltitudeM.takeIf { hasGps }, "%.1f")}," +
+                "${field(pt.gpsSpeedMps.takeIf { hasGps }?.let { it * MPS_TO_KPH }, "%.2f")}," +
+                "${field(pt.gpsBearingDeg.takeIf { hasGps }, "%.1f")}," +
+                field(pt.gpsAccuracyM.takeIf { hasGps }, "%.1f")
             )
         }
     }

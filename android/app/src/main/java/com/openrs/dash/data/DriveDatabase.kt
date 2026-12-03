@@ -121,7 +121,14 @@ data class DrivePointEntity(
     val mapKpa: Double? = null,
     // ── Car values with no current reading at this point (v16, #722): [PointGap] bits; null = recorded before v16, when a
     //    held value was stored as if current (never backfilled). A value whose bit is set is not a reading ──
-    val noReading: Int? = null
+    val noReading: Int? = null,
+    // ── What the GPS fix said beside its position (v18, #814, the owner's decision): each value only when the fix carried
+    //    it; null = the fix had none, or recorded before v18 (never backfilled, never 0). See [GpsFixDetail] ──
+    val gpsAltitudeM: Double? = null,        // above the WGS84 ellipsoid (Location.getAltitude): not a height above sea level
+    val gpsMslAltitudeM: Double? = null,     // above mean sea level, where the phone gives one (Android 14 and later)
+    val gpsSpeedMps: Double? = null,         // the fix's own speed over ground, m/s: not the car's 0x130 speed
+    val gpsBearingDeg: Double? = null,       // direction of travel, degrees from true north, 0 to 360
+    val gpsAccuracyM: Double? = null         // horizontal accuracy radius, metres (68 % confidence, as Android states it)
 ) {
     companion object {
         /**
@@ -129,6 +136,30 @@ data class DrivePointEntity(
          * ([DriveState.freshSpeedKph]). Points recorded before #515 always hold a value. Read through [speedReadingKph].
          */
         const val NO_SPEED = -1.0
+    }
+}
+
+/**
+ * What a GPS fix says beside its position, for a drive point (v18, #814): altitude, speed, bearing and accuracy.
+ * A [Location]'s getters return 0 for a value the fix does not carry, so each is read only behind its `has…()` and is
+ * null otherwise; a value that is not a finite number is none too. The altitude Android gives is a height above the
+ * WGS84 ellipsoid, which differs from the height above sea level by tens of metres depending on the place: the sea
+ * level height is kept beside it where the phone works one out (Android 14 and later), and nothing converts one into
+ * the other. Whether a phone's fused location fills the sea level height has not been checked on a device.
+ */
+class GpsFixDetail(
+    val altitudeM: Double?, val mslAltitudeM: Double?, val speedMps: Double?, val bearingDeg: Double?, val accuracyM: Double?,
+) {
+    companion object {
+        private fun finite(v: Double): Double? = v.takeIf { it.isFinite() }
+
+        fun of(fix: android.location.Location) = GpsFixDetail(
+            altitudeM = if (fix.hasAltitude()) finite(fix.altitude) else null,
+            mslAltitudeM = if (android.os.Build.VERSION.SDK_INT >= 34 && fix.hasMslAltitude()) finite(fix.mslAltitudeMeters) else null,
+            speedMps = if (fix.hasSpeed()) finite(fix.speed.toDouble()) else null,
+            bearingDeg = if (fix.hasBearing()) finite(fix.bearing.toDouble()) else null,
+            accuracyM = if (fix.hasAccuracy()) finite(fix.accuracy.toDouble()) else null,
+        )
     }
 }
 
@@ -598,7 +629,7 @@ interface DriveDao {
         DriveBookmarkEntity::class,
         KnockEventEntity::class
     ],
-    version = 17,
+    version = 18,
     exportSchema = false
 )
 abstract class DriveDatabase : RoomDatabase() {
@@ -912,6 +943,28 @@ abstract class DriveDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v18 (#814): what the GPS fix said beside its position, per drive point, nullable: an older point reads null
+         * (not recorded), never 0.
+         */
+        internal val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                for (column in listOf("gpsAltitudeM", "gpsMslAltitudeM", "gpsSpeedMps", "gpsBearingDeg", "gpsAccuracyM"))
+                    db.execSQL("ALTER TABLE drive_points ADD COLUMN $column REAL")
+            }
+        }
+
+        /**
+         * Every migration the app's database is opened with, in order. A new one goes here: a version raised without its
+         * migration in this list stops the app at its first start after the update (`GpsFixDetailStorageTest` upgrades
+         * an old database through this list).
+         */
+        internal val MIGRATIONS: Array<Migration> get() = arrayOf(
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+            MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
+            MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18,
+        )
+
         /** Old TIP scale (raw / 903.81) → correct (raw / 128). */
         internal const val TIP_RESCALE = 903.81 / 128.0
 
@@ -922,7 +975,7 @@ abstract class DriveDatabase : RoomDatabase() {
                     DriveDatabase::class.java,
                     "openrs_sessions.db"      // same DB file — migration adds new tables
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
+                    .addMigrations(*MIGRATIONS)
                     .build()
                     .also { INSTANCE = it }
             }

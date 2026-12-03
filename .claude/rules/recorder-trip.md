@@ -84,3 +84,18 @@ paths:
   recorder test whose points should hold these values builds its state with `carValuesCurrent()`. Not covered: the fuel
   level, drive mode and temperatures of a point (their own rules), a bookmark's speed and RPM, and the lap timer's
   TOO_SLOW gate, which still reads the held speed. Sapphire must accept an empty `rpm` before such an export reaches it
+- **A point's GPS detail is what its fix said, or none (#814, the owner's decision)** — beside the position a point
+  stores the fix's altitude, speed, bearing and horizontal accuracy (`drive_points.gps…`, v18, nullable; null = the fix
+  had none, or recorded before, never backfilled and never 0), read only through `GpsFixDetail.of`, which takes each value
+  behind the fix's own `has…()` (a `Location` getter returns 0 for a value the fix lacks).
+  - `gpsAltitudeM` is Android's height above the WGS84 ellipsoid, not above sea level; the two differ by tens of metres
+    depending on the place. `gpsMslAltitudeM` is the sea level height the phone itself works out (Android 14 and later).
+    Never convert one into the other, and write GPX `<ele>` (a sea level height) only from `gpsMslAltitudeM`.
+  - `gpsSpeedMps` is the fix's speed over ground. It is not the car's speed: a reader of a point's speed still goes
+    through `speedReadingKph()` (#515), and nothing fills a missing car speed from GPS.
+  - Exports: the drive CSV's last five columns (`gps_alt_wgs84_m`, `gps_alt_msl_m`, `gps_speed_kph`, `gps_bearing_deg`,
+    `gps_accuracy_m`) and GPX `openrs:gps…` elements, empty or absent where there is no value. The RaceChrono and
+    TrackAddict files do not carry them.
+  - A new Room migration goes into `DriveDatabase.MIGRATIONS`, the list the app opens its database with
+    (`GpsFixDetailStorageTest` upgrades an old database through it).
+  - Not checked on a phone: whether fused location fills the sea level height, and how often a fix lacks a value.
