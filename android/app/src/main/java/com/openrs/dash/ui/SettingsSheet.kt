@@ -79,6 +79,7 @@ import androidx.compose.ui.window.DialogProperties
 private enum class SettingsCategory(val label: String, val blurb: String) {
     DISPLAY("DISPLAY", "Theme · shift light · overlay"),
     UNITS("UNITS", "Speed · temp · pressure"),
+    CAR("CAR", "Auto start-stop"),
     THERMAL("THERMAL", "Profiles · warm-up · limits"),
     CONNECTION("CONNECTION", "Adapter · WiFi · Bluetooth"),
     DRIVES("DRIVES", "Auto-record · storage"),
@@ -423,6 +424,18 @@ fun SettingsDialog(
                         }
                     }
                 }
+            }
+        },
+        NavSection(SettingsCategory.CAR, "AUTO START-STOP", listOf("start", "stop", "car")) {
+            SettingsSection("AUTO START-STOP") {
+                val vs by com.openrs.dash.OpenRSDashApp.instance.vehicleState.collectAsState()
+                val ssOn = ModeStageRules.startStopOn(if (vs.isConnected) vs.startStop.latched else null)
+                SettingsRow(label = "Auto start-stop") {
+                    SegmentedPicker(listOf("ON", "OFF"), when (ssOn) { true -> "ON"; false -> "OFF"; else -> "" }, {})
+                }
+                Text(when (ssOn) { true -> "Car reports on."; false -> "Car reports off."; else -> "Waiting for the car." } +
+                    " The adapter keeps your choice and sets it at the start of every drive. Sent to the car right away, not on SAVE.",
+                    fontSize = 11.sp, color = Dim, fontFamily = ShareTechMono, lineHeight = 15.sp)
             }
         },
         NavSection(

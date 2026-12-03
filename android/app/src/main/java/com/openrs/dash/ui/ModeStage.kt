@@ -398,6 +398,7 @@ internal fun ModeStage(
                                 InstrumentMeta("Waiting for the car’s ESC report (CAN 0x1C0) — buttons off until it arrives", color = Mid)
                             }
                             Spacer(Modifier.height(10.dp))
+                            if (startStopDesign != 4) {
                             // The car's report while 0x2D8 keeps arriving; a held value reads as unknown (#748)
                             val latched = if (connected) com.openrs.dash.data.StartStop.reported(vs, wallClockMs(500L, wallClock)) else null
                             val ssEnabled = { !busy && ModeStageRules.startStopChipEnabled(latched, canTap, firmwareApi != null && startStopSupported) }
@@ -527,6 +528,7 @@ internal fun ModeStage(
                             Spacer(Modifier.height(2.dp))
                             InstrumentMeta(ModeStageRules.START_STOP_TUNE_NOTE)
                                 }
+                            }
                             }
                             Spacer(Modifier.height(12.dp))
                             SectionRule(icon = false, title = "MODE SETS",
@@ -695,6 +697,8 @@ private val ButtonShape = RoundedCornerShape(10.dp)
 
 /** Throwaway: which START-STOP design the stage draws (0 = today). */
 internal var startStopDesign = 0
+/** Throwaway: start-stop's new home (0 none, 1 RS FEATURES tile, 2 ADAPTER card, 3 Settings). */
+internal var startStopHome = 0
 
 /** Four mode buttons: one tap each. The selected one carries its mode colour; a thin line under each names its colour. */
 @Composable

@@ -182,7 +182,7 @@ class Item16V2Shots(private val fontScale: Float) {
     }
 
     @Test fun all() {
-        for (d in 0..3) {
+        for (d in listOf(0, 4)) {
             com.openrs.dash.ui.startStopDesign = d
             shoot("d${d}_waiting", demo(DriveMode.SPORT, EscStatus.ON))
             shoot("d${d}_off", reported(true))

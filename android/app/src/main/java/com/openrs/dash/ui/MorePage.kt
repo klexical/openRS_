@@ -145,6 +145,34 @@ import kotlinx.coroutines.launch
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
+                if (startStopHome == 1) {
+                    val ssOn = ModeStageRules.startStopOn(vs.startStop.latched)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .background(Surf3, RoundedCornerShape(10.dp))
+                            .border(CardBorder, Brd, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            UIText("Auto Start-Stop", 13.sp, Mid)
+                            Spacer(Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val (g, txt, col) = when (ssOn) {
+                                    true -> Triple("●", "ON", Frost); false -> Triple("○", "OFF", Mid); else -> Triple("…", "WAITING", Dim)
+                                }
+                                MonoLabel(g, 12.sp, if (col == Frost) accent else col, FontWeight.Bold)
+                                Spacer(Modifier.width(6.dp))
+                                MonoLabel(txt, 12.sp, textColor(col), FontWeight.Bold, 0.3.sp)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            UIText("Your choice is kept for every drive", 11.sp, Dim)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        SegmentedPicker(listOf("ON", "OFF"), when (ssOn) { true -> "ON"; false -> "OFF"; else -> "" }, {})
+                    }
+                }
             }
         }
 
@@ -163,10 +191,10 @@ import kotlinx.coroutines.launch
             Spacer(Modifier.height(8.dp))
             // Information, not success / alarm: only the check mark keeps Ok.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isFw) {
+                if (isFw || startStopHome == 2) {
                     MonoLabel("✓", 13.sp, Ok, FontWeight.Bold)
                     Spacer(Modifier.width(8.dp))
-                    MonoLabel("$fwLabel detected", 11.sp, Frost, letterSpacing = 0.2.sp)
+                    MonoLabel("${if (startStopHome == 2) "USB v1.63" else fwLabel} detected", 11.sp, Frost, letterSpacing = 0.2.sp)
                 } else {
                     MonoLabel("Flash openrs-fw to unlock CAN write, LC, Auto Start-Stop & more.",
                         11.sp, Mid, letterSpacing = 0.2.sp)
@@ -181,6 +209,22 @@ import kotlinx.coroutines.launch
             val via = if (prefs.connectionMethod == "BLUETOOTH") "Bluetooth" else "Wi-Fi"
             val port = devStatus?.takeIf { it.obdPortVoltage > 0 }?.let { " · OBD port %.1f V".format(it.obdPortVoltage) } ?: ""
             UIText("Set to $via$port", 12.sp, Dim)
+            if (startStopHome == 2) {
+                val ssOn = ModeStageRules.startStopOn(if (vs.isConnected) vs.startStop.latched else null)
+                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Brd))
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        UIText("Auto start-stop", 14.sp, Frost, FontWeight.SemiBold)
+                        Spacer(Modifier.height(2.dp))
+                        UIText(when (ssOn) { true -> "Car reports on"; false -> "Car reports off"; else -> "Waiting for the car" } +
+                            " · the adapter sets your choice at every drive start", 11.sp, Dim)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    SegmentedPicker(listOf("ON", "OFF"), when (ssOn) { true -> "ON"; false -> "OFF"; else -> "" }, {})
+                }
+            }
         }
     }
 
