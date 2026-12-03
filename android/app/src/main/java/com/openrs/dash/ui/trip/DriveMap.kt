@@ -291,11 +291,24 @@ fun DriveMap(
  * The five colours a route is drawn in, read once per build (#520): each theme getter re-reads the theme mode, and in
  * AUTO the clock, so reading them per point cost one clock read per point.
  */
-internal data class RoutePalette(val accent: Color, val ok: Color, val warn: Color, val orange: Color, val dim: Color) {
+internal data class RoutePalette(
+    val accent: Color, val ok: Color, val warn: Color, val orange: Color, val dim: Color,
+    /** The theme's ink: the one hue of the plain scales (lateral G, F/R Δ), in [PLAIN_SCALE_ALPHAS] steps. */
+    val ink: Color = com.openrs.dash.ui.Frost,
+) {
+    /** Step [i] (0 = least) of a plain scale: one neutral hue, more opaque for more — no healthy / warning colours. */
+    fun plain(i: Int): Color = ink.copy(alpha = PLAIN_SCALE_ALPHAS[i.coerceIn(0, PLAIN_SCALE_ALPHAS.lastIndex)])
+
     companion object {
-        fun current() = RoutePalette(Accent, Ok, Warn, Orange, com.openrs.dash.ui.Dim)
+        fun current() = RoutePalette(Accent, Ok, Warn, Orange, com.openrs.dash.ui.Dim, com.openrs.dash.ui.Frost)
     }
 }
+
+/**
+ * Opacity steps of the plain scales. Lateral G and the front / rear wheel-speed difference have no published band that
+ * makes a value healthy or a warning (owner decision, UI review item 33), so they are drawn as "more" or "less" only.
+ */
+internal val PLAIN_SCALE_ALPHAS = listOf(0.3f, 0.55f, 0.8f, 1f)
 
 /** One polyline: [key] is its first point's time (made unique), so a polyline keeps its node while its points stay. */
 internal data class ColorSegment(val key: Long, val latLngs: List<LatLng>, val color: Color)
@@ -406,12 +419,13 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
         point.throttlePct < 75  -> c.warn     // yellow — moderate
         else                    -> c.orange   // orange — full send
     }
+    // A plain scale: no band of lateral G is healthy or a warning (no source), so one hue, more opaque for more
     ColorMode.LATERAL_G -> when {
         point.lateralGReading() == null -> c.dim
-        kotlin.math.abs(point.lateralG) < 0.3 -> c.accent  // cyan — straight
-        kotlin.math.abs(point.lateralG) < 0.6 -> c.ok      // green — gentle
-        kotlin.math.abs(point.lateralG) < 0.9 -> c.warn    // yellow — spirited
-        else                                  -> c.orange   // orange — high-G
+        kotlin.math.abs(point.lateralG) < 0.3 -> c.plain(0)
+        kotlin.math.abs(point.lateralG) < 0.6 -> c.plain(1)
+        kotlin.math.abs(point.lateralG) < 0.9 -> c.plain(2)
+        else                                  -> c.plain(3)
     }
     ColorMode.OIL_TEMP -> when {
         point.oilTempC <= -90 -> c.dim     // no oil temperature at the point (−99): Dim, as every other mode (#749)
@@ -425,10 +439,11 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
         val rearAvg = (point.wheelSpeedRL + point.wheelSpeedRR) / 2.0
         val delta = kotlin.math.abs(rearAvg - frontAvg)
         when {
-            delta < 0.5 -> c.accent   // cyan
-            delta < 2.0 -> c.ok       // green
-            delta < 4.0 -> c.warn     // yellow
-            else        -> c.orange   // orange
+            // A plain scale: what a given difference means has no source, so no band is healthy or a warning
+            delta < 0.5 -> c.plain(0)
+            delta < 2.0 -> c.plain(1)
+            delta < 4.0 -> c.plain(2)
+            else        -> c.plain(3)
         }
     }
     ColorMode.DYNAMICS -> if (point.lateralGReading() == null || (point.brakeReading() == null && point.longitudinalGReading() == null)) c.dim else {
@@ -464,15 +479,19 @@ internal fun colorLegend(mode: ColorMode, prefs: UserPrefs): List<Pair<String, C
         listOf("Vac" to Accent, "<$a" to Ok, "$a–$b" to Warn, "$b+" to Orange)
     }
     ColorMode.THROTTLE -> listOf("<25%" to Accent, "25-50" to Ok, "50-75" to Warn, "75+" to Orange)
-    ColorMode.LATERAL_G -> listOf("<0.3g" to Accent, "0.3-0.6" to Ok, "0.6-0.9" to Warn, "0.9+" to Orange)
+    ColorMode.LATERAL_G -> RoutePalette.current().let { c ->
+        listOf("<0.3g" to c.plain(0), "0.3-0.6" to c.plain(1), "0.6-0.9" to c.plain(2), "0.9+" to c.plain(3))
+    }
     ColorMode.OIL_TEMP -> {
         val (a, b) = listOf(90.0, 110.0).map { prefs.displayTemp(it) }
         listOf("<$a" to Ok, "$a–$b" to Warn, "$b+" to Orange)
     }
     ColorMode.AXLE_DELTA -> {
         val (a, b, c) = listOf(0.5, 2.0, 4.0).map { prefs.speedDelta(it).value }
-        listOf("<$a" to Accent, "$a–$b" to Ok, "$b–$c" to Warn, "$c+" to Orange)
+        val p = RoutePalette.current()
+        listOf("<$a" to p.plain(0), "$a–$b" to p.plain(1), "$b–$c" to p.plain(2), "$c+" to p.plain(3))
     }
+
     ColorMode.DYNAMICS -> listOf("Cruise" to Accent, "Corner" to Ok, "Hard" to Warn, "Brake" to Orange)
 }
 

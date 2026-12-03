@@ -1,0 +1,1 @@
+- **Drive actions menu** — Every drive card in TRIP's history has a visible "⋯" menu with summary, export, rename, replay, compare, the tags and delete; tapping, swiping and long-pressing the card still work as shortcuts. The drive being recorded cannot be deleted from its card. ([#772](https://github.com/klexical/openRS_/issues/772))

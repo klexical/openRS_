@@ -109,7 +109,7 @@ data class VehicleState(
     val wheelRotRR: Int = 0,
     val avgFrontWheelSpeedKph: Double = 0.0,
 
-    // ── AWD / GKN Twinster (CAN Sniffed / Mode 22 polled) ───────────────────
+    // ── AWD (CAN Sniffed / Mode 22 polled) ──────────────────────────────────
     val awdLeftTorque: Double = 0.0,
     val awdRightTorque: Double = 0.0,
     val rduTempC: Double = -99.0,   // AWD module Mode 22 PID 0x1E8A; −99 = not yet polled
@@ -263,13 +263,8 @@ data class VehicleState(
     // No front/rear split (#226): the rear-unit torque fields (0x2C0) and 0x070 engine torque sit at different, partly
     // unknown points of the drivetrain — their ratio is not a physical split. Withdrawn until a reference is established.
 
-    /** Left / right share of the rear torque fields; "—" when none is reported: a split nobody measured is not shown (#752). */
-    val rearLeftRightBias: String get() {
-        val total = totalRearTorque
-        if (total <= 0) return "—"
-        val l = ((awdLeftTorque / total) * 100).toInt()
-        return "$l/${100 - l}"
-    }
+    // No left / right share either: "REAR L/R" read as a torque split nobody has confirmed, so the owner had it removed
+    // (UI review item 33). The left and right torques are shown as they are, in Nm.
 
     /**
      * Gear estimated from RPM ÷ vehicle speed.
