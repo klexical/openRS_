@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationCallback
@@ -40,6 +39,7 @@ import com.openrs.dash.data.FixVerdict
 import com.openrs.dash.data.LapEntity
 import com.openrs.dash.data.LapFix
 import com.openrs.dash.data.LapSessionEntity
+import com.openrs.dash.data.CarPosition
 import com.openrs.dash.data.CommandResult
 import com.openrs.dash.data.DrivePhase
 import com.openrs.dash.data.LapTimer
@@ -861,7 +861,7 @@ class DriveRecorder(
                 // Paused / disconnected fixes returned above (and broke the track); a point still finishing after STOP
                 // is not fed, and one that slips past this check is refused by the timer (drive closed at STOP).
                 if (isActive) lapTimer?.let { timer ->
-                    val ageMs = fixAgeMs(location, now)
+                    val ageMs = CarPosition.ageMs(location, now)
                     val bearing = if (location.hasBearing()) location.bearing else null
                     val report = timer.onFix(driveId, LapFix(
                         lat = location.latitude, lng = location.longitude,
@@ -1098,11 +1098,11 @@ class DriveRecorder(
     suspend fun getLastKnownLocation(): Location? = locations.last()
 
     /**
-     * The recording drive's own last fix, if it is at most [LapTimer.MAX_FIX_AGE_MS] old at [nowMs] (#311): the only
-     * position a note or the start/finish line may be placed at. Null before the drive's first fix, after STOP, when
-     * not recording, and during a GPS gap (the last fix is then not where the car is).
+     * The position a note, the start/finish line or a knock event may be placed at now: [CarPosition.placeable] for the
+     * recording drive (#311, #320). Null before the drive's first fix, after STOP, when not recording, and during a GPS
+     * gap (the last fix is then not where the car is).
      */
-    fun freshFix(nowMs: Long = clock()): Location? = currentFix(_driveState.value, nowMs)
+    fun freshFix(nowMs: Long = clock()): Location? = CarPosition.placeable(_driveState.value, nowMs)
 
     @SuppressLint("MissingPermission")
     private suspend fun fusedLastLocation(): Location? =
@@ -1427,19 +1427,6 @@ class DriveRecorder(
     companion object {
         private const val TAG = "DriveRecorder"
 
-        /**
-         * [state]'s own last fix while it records, if it is at most [LapTimer.MAX_FIX_AGE_MS] old at [nowMs]; null otherwise
-         * (#311). The one rule for a position shown or placed as current: notes, the start/finish line, TRIP's live dot
-         * and its ALT / HDG / accuracy readout (#318).
-         */
-        internal fun currentFix(state: DriveState, nowMs: Long): Location? =
-            if (!state.isRecording) null
-            else state.currentLocation?.takeIf { fixAgeMs(it, nowMs) <= LapTimer.MAX_FIX_AGE_MS }
-
-        /** How old a fix is at [nowMs] — on the monotonic clock when the fix carries it, else the wall clock. */
-        internal fun fixAgeMs(location: Location, nowMs: Long): Long =
-            if (location.elapsedRealtimeNanos > 0L) (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000L
-            else nowMs - location.time
         private const val LAP_TAG = "LapTimer"
 
         /** Street name, else locality, else admin area of the first result; null when there is none. */

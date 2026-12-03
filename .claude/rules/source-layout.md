@@ -109,6 +109,8 @@ data/
   DashLayout.kt           — Custom dashboard layout: DashCell grid, AVAILABLE_FIELDS catalog; JSON via AppSettings
   BoostRule.kt            — BoostSource / BoostReading / BoostRule (policy rc7-boost-v3) / BoostSession / StoredBoost
                             (#207): the one boost rule for every consumer + what a recorded value is; see the boostKpa gotcha
+  CarPosition.kt          — "Where is the car now" (#320): the one rule for a position placed (notes, S/F line, knock) or shown
+                            (TRIP's dot / readout), a fix's age (2 s limit; the lap timer's guard uses it) and the idle fetch
   ChargeTarget.kt         — PCM 0x0304, the charging target (#365): the reply's stamps (+ RUNNING_TAG when decoded with the
                             engine running) and `showable` — the one rule for DRIVE's CHG cell and the Custom Dashboard
   DriveDatabase.kt        — Room DB v17: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,

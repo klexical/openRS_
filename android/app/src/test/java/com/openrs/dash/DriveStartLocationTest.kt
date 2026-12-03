@@ -5,6 +5,7 @@ import android.app.Application
 import android.location.Location
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.openrs.dash.data.CarPosition.IdleFix
 import com.openrs.dash.data.DriveDatabase
 import com.openrs.dash.data.KnockSessionLog
 import com.openrs.dash.data.VehicleState
@@ -202,9 +203,9 @@ class DriveStartLocationTest {
         Thread.sleep(2)
         firstDriveThenStop()
         startDrive()
-        assertNull(com.openrs.dash.ui.trip.tripDot(rec.driveState.value, idle, idleFetchedAt))
+        assertNull(com.openrs.dash.ui.trip.tripDot(rec.driveState.value, IdleFix(idle, idleFetchedAt)))
         fix(30.0, 40.0)
-        assertEquals(30.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, idle, idleFetchedAt)!!.latitude, 0.0)
+        assertEquals(30.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, IdleFix(idle, idleFetchedAt))!!.latitude, 0.0)
     }
 
     @Test fun `after STOP TRIP draws no dot from before the drive - an idle fetch made after the drive started is drawn`() {
@@ -212,17 +213,17 @@ class DriveStartLocationTest {
         Thread.sleep(2)
         firstDriveThenStop()
         val state = rec.driveState.value
-        assertNull("the drive's last fix is not drawn as current", com.openrs.dash.ui.trip.tripDot(state, null, 0L))
-        assertNull("an idle fetch from before the drive is not drawn", com.openrs.dash.ui.trip.tripDot(state, loc(1.0), before))
+        assertNull("the drive's last fix is not drawn as current", com.openrs.dash.ui.trip.tripDot(state, null))
+        assertNull("an idle fetch from before the drive is not drawn", com.openrs.dash.ui.trip.tripDot(state, IdleFix(loc(1.0), before)))
         val fetchedNow = System.currentTimeMillis()
-        assertEquals(2.0, com.openrs.dash.ui.trip.tripDot(state, loc(2.0), fetchedNow)!!.latitude, 0.0)
+        assertEquals(2.0, com.openrs.dash.ui.trip.tripDot(state, IdleFix(loc(2.0), fetchedNow))!!.latitude, 0.0)
     }
 
     @Test fun `an idle fetch asked for in the drive's start millisecond is not drawn - only one asked for later is`() {
         firstDriveThenStop()
         val state = rec.driveState.value
-        assertNull("a tie is not after the start", com.openrs.dash.ui.trip.tripDot(state, loc(1.0), state.startTime))
-        assertEquals(1.0, com.openrs.dash.ui.trip.tripDot(state, loc(1.0), state.startTime + 1)!!.latitude, 0.0)
+        assertNull("a tie is not after the start", com.openrs.dash.ui.trip.tripDot(state, IdleFix(loc(1.0), state.startTime)))
+        assertEquals(1.0, com.openrs.dash.ui.trip.tripDot(state, IdleFix(loc(1.0), state.startTime + 1))!!.latitude, 0.0)
     }
 
     @Test fun `an idle fetch still in flight when a drive starts is not drawn after that drive's STOP`() {
@@ -234,8 +235,8 @@ class DriveStartLocationTest {
         check(waitUntil { gps.held == null }) { "the idle fetch did not ask" }   // the platform call is waiting
         firstDriveThenStop()                                                 // a drive starts and stops meanwhile
         reply.complete(loc(1.0))                                     // the reply is the pre-drive position
-        val (idle, stamp) = runBlocking { withTimeout(5_000) { fetch.await() } }!!
-        assertNull(com.openrs.dash.ui.trip.tripDot(rec.driveState.value, idle, stamp))
+        val idle = runBlocking { withTimeout(5_000) { fetch.await() } }!!
+        assertNull(com.openrs.dash.ui.trip.tripDot(rec.driveState.value, idle))
     }
 
     // ── #318: a GPS gap while recording — no dot and "—" in the readout until a fresh fix ───────────────────────────
@@ -243,7 +244,7 @@ class DriveStartLocationTest {
     @Test fun `in a GPS gap TRIP draws no dot - the drive's last fix older than the 2 s limit is not where the car is`() {
         startDrive()
         fix(30.0, 40.0, ageMs = 2_100)
-        assertNull(com.openrs.dash.ui.trip.tripDot(rec.driveState.value, loc(1.0), System.currentTimeMillis()))
+        assertNull(com.openrs.dash.ui.trip.tripDot(rec.driveState.value, IdleFix(loc(1.0), System.currentTimeMillis())))
     }
 
     @Test fun `in a GPS gap the altitude and heading readout has nothing to show`() {
@@ -258,18 +259,18 @@ class DriveStartLocationTest {
         fix(30.0, 40.0, ageMs = 2_100)
         fix(31.0, 41.0, altitudeM = 21.0)
         val now = System.currentTimeMillis()
-        assertEquals(31.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, null, 0L, now)!!.latitude, 0.0)
+        assertEquals(31.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, null, now)!!.latitude, 0.0)
         assertEquals("21 m", com.openrs.dash.ui.trip.fixReadout(rec.driveState.value, 60.0, com.openrs.dash.ui.UserPrefs(altitudeUnit = "M"), now)!!.alt)
     }
 
     @Test fun `control - a fix 1,5 s old is still current`() {
         startDrive()
         fix(30.0, 40.0, ageMs = 1_500)
-        assertEquals(30.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, null, 0L, System.currentTimeMillis())!!.latitude, 0.0)
+        assertEquals(30.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, null, System.currentTimeMillis())!!.latitude, 0.0)
     }
 
     @Test fun `before any drive TRIP draws the idle fetch`() {
-        assertEquals(1.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, loc(1.0), System.currentTimeMillis())!!.latitude, 0.0)
+        assertEquals(1.0, com.openrs.dash.ui.trip.tripDot(rec.driveState.value, IdleFix(loc(1.0), System.currentTimeMillis()))!!.latitude, 0.0)
     }
 
     // ── Session knock log (the real CanDataService merge) ────────────────────────────────────────────────────────

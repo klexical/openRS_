@@ -20,21 +20,21 @@ import org.robolectric.RobolectricTestRunner
 class TripPreviewFixTest {
     @Test fun `trippreview recording - TRIP draws the preview's dot`() {
         val s = TripPreview.driveState(paused = false)
-        assertNotNull("no dot in trippreview=recording", tripDot(s, null, 0L, System.currentTimeMillis()))
+        assertNotNull("no dot in trippreview=recording", tripDot(s, null, System.currentTimeMillis()))
     }
 
     @Test fun `trippreview paused - TRIP draws the preview's dot`() {
         val s = TripPreview.driveState(paused = true)
-        assertNotNull("no dot in trippreview=paused", tripDot(s, null, 0L, System.currentTimeMillis()))
+        assertNotNull("no dot in trippreview=paused", tripDot(s, null, System.currentTimeMillis()))
     }
 
     @Test fun `the remembered preview, 5 s later - re-stamped on TRIP's clock it still shows its dot and readout`() {
         val t0 = 1_800_000_000_000L
         val remembered = TripPreview.driveState(paused = false, now = t0)
         val later = t0 + 5_000L
-        assertNull("the rule itself: a 5 s old fix is not current", tripDot(remembered, null, 0L, later))
+        assertNull("the rule itself: a 5 s old fix is not current", tripDot(remembered, null, later))
         val shown = TripPreview.withCurrentFix(remembered, later)
-        assertNotNull(tripDot(shown, null, 0L, later))
+        assertNotNull(tripDot(shown, null, later))
         assertEquals("21 m", fixReadout(shown, 60.0, com.openrs.dash.ui.UserPrefs(altitudeUnit = "M"), later)!!.alt)
     }
 }

@@ -348,8 +348,7 @@ private fun TripPageContent(
     }
 
     // Idle location (one-shot centering when not recording)
-    var idleLocation by remember { mutableStateOf<android.location.Location?>(null) }
-    var idleFetchedAtMs by remember { mutableLongStateOf(0L) }      // app wall clock when idleLocation was fetched
+    var idleFix by remember { mutableStateOf<com.openrs.dash.data.CarPosition.IdleFix?>(null) }
 
     // One location fetch each time TRIP comes into view idle (#311): TRIP stays composed for the activity's life, so a
     // fetch keyed on the permission alone ran once, and after a STOP the dot never came back. Not on STOP itself
@@ -357,7 +356,7 @@ private fun TripPageContent(
     LaunchedEffect(hasLocationPerm, visible) {
         if (hasLocationPerm && visible && !driveState.isRecording) {
             try {
-                idleFetch(recorder)?.let { (loc, askedAt) -> idleLocation = loc; idleFetchedAtMs = askedAt }
+                idleFetch(recorder)?.let { idleFix = it }
             } catch (_: Exception) {}
         }
     }
@@ -483,7 +482,7 @@ private fun TripPageContent(
             // The 1 s tick (a fix ages out of the dot, #318) runs only while TRIP is seen and a drive records: off screen
             // and idle the dot needs no clock (recorder-trip rule: TRIP's endless work gates on visible)
             val fixClockMs = if (visible && driveState.isRecording) com.openrs.dash.ui.wallClockMs() else System.currentTimeMillis()
-            val dot = tripDot(driveState, idleLocation, idleFetchedAtMs, fixClockMs)
+            val dot = tripDot(driveState, idleFix, fixClockMs)
             val currentLat = dot?.latitude
             val currentLng = dot?.longitude
 
@@ -1990,50 +1989,34 @@ internal fun onStartTapped(
 internal fun onSetStartFinish(recorder: com.openrs.dash.service.DriveRecorder, cue: SfCue, nowMs: Long): Boolean =
     recorder.setStartFinishHere().also { placed -> if (!placed) cue.onRefused(nowMs) }
 
-/**
- * One idle fetch for TRIP's dot: the platform's last-known fix and the moment it was ASKED for (#311). The stamp is
- * taken before the call, so a drive that starts while the call is in flight makes this fix older than that drive, and
- * [tripDot] does not draw it after the drive's STOP.
- */
+/** One idle fetch for TRIP's dot: [com.openrs.dash.data.CarPosition.idleFetch] over the recorder's last-known fix. */
 internal suspend fun idleFetch(
     recorder: com.openrs.dash.service.DriveRecorder, nowMs: () -> Long = System::currentTimeMillis,
-): Pair<android.location.Location, Long>? {
-    val askedAt = nowMs()
-    val loc = recorder.getLastKnownLocation() ?: return null
-    return loc to askedAt
-}
+): com.openrs.dash.data.CarPosition.IdleFix? =
+    com.openrs.dash.data.CarPosition.idleFetch({ recorder.getLastKnownLocation() }, nowMs)
 
 /** TRIP's live altitude and heading; null = nothing to show (the reading's placeholder). */
 internal data class FixReadout(val alt: String?, val hdg: String?)
 
 /**
  * The readout while [state] records ([speedKph]: the car's, heading only above 5 km/h). Only a current fix is shown
- * (DriveRecorder.currentFix, at most 2 s old): in a GPS gap, and before the drive's first fix, both are null until a
+ * (CarPosition.placeable, at most 2 s old): in a GPS gap, and before the drive's first fix, both are null until a
  * fresh fix arrives (#318, the owner's "hide"). The fix's accuracy is not shown (#802, the owner: it means nothing to a
  * driver).
  */
 internal fun fixReadout(state: DriveState, speedKph: Double, p: UserPrefs, nowMs: Long): FixReadout? {
     if (!state.isRecording) return null
-    val fix = com.openrs.dash.service.DriveRecorder.currentFix(state, nowMs) ?: return FixReadout(null, null)
+    val fix = com.openrs.dash.data.CarPosition.shown(state, null, nowMs) ?: return FixReadout(null, null)
     // Altitude in the altitude unit (#464); the fix gives metres
     val alt = if (fix.hasAltitude()) p.altitudeM(fix.altitude).text else null
     val hdg = if (fix.hasBearing() && speedKph > 5) "${fix.bearing.toInt()}°" else null
     return FixReadout(alt, hdg)
 }
 
-/**
- * The position TRIP's live map draws its dot at (#311, owner's option a). While recording: only the drive's own fix while
- * it is current (at most 2 s old, #318), so no dot until its first one or in a GPS gap. Otherwise: the one-shot idle fetch, but only if TRIP fetched it ([idleFetchedAtMs],
- * app wall clock) after the last drive started; a fetch from before that drive is not where the car is. STOP clears
- * the drive's position, so with TRIP left open there is no dot after STOP until TRIP is opened idle again.
- */
+/** The position TRIP's live map draws its dot at: [com.openrs.dash.data.CarPosition.shown] (#311, #318, #320). */
 internal fun tripDot(
-    state: DriveState, idle: android.location.Location?, idleFetchedAtMs: Long, nowMs: Long = System.currentTimeMillis(),
-): android.location.Location? =
-    if (state.isRecording) com.openrs.dash.service.DriveRecorder.currentFix(state, nowMs)
-    // Strictly after: a fetch asked for in the drive's start millisecond cannot be shown to be after it, and the safe
-    // answer is no dot (a pre-drive position drawn as current is what #311 removes)
-    else idle?.takeIf { idleFetchedAtMs > state.startTime }
+    state: DriveState, idle: com.openrs.dash.data.CarPosition.IdleFix?, nowMs: Long = System.currentTimeMillis(),
+): android.location.Location? = com.openrs.dash.data.CarPosition.shown(state, idle, nowMs)
 
 /**
  * TRIP's wheel-speed panel: (label, shown value, slip in km/h) per cell. Slip shows in the speed unit (#464); its
