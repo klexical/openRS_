@@ -699,6 +699,9 @@ private val ButtonShape = RoundedCornerShape(10.dp)
 internal var startStopDesign = 0
 /** Throwaway: start-stop's new home (0 none, 1 RS FEATURES tile, 2 ADAPTER card, 3 Settings). */
 internal var startStopHome = 0
+/** Throwaway: auto-stops seen and standstills counted with the switch on, on this car (null = nothing counted yet). */
+internal var ssEvidence: Pair<Int, Int>? = null
+internal var ssSheetOpen = false
 
 /** Four mode buttons: one tap each. The selected one carries its mode colour; a thin line under each names its colour. */
 @Composable

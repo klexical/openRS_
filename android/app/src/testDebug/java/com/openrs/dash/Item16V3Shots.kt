@@ -356,17 +356,19 @@ class Item16V3Shots(private val fontScale: Float) {
 
     private fun car(off: Boolean?) = driving.copy(startStop = com.openrs.dash.data.StartStop(latched = off))
 
-    @Test fun homes() {
-        for ((tag, off) in listOf("off" to true, "waiting" to null)) {
-            val vs = car(off)
-            com.openrs.dash.ui.startStopHome = 1
-            shoot("h1_$tag", vs) { Frame(4, vs) { GaragePage(debugLines = emptyList(), vs = vs, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) } }
-            com.openrs.dash.ui.startStopHome = 2
-            shoot("h2_$tag", vs) { Frame(4, vs) { GaragePage(debugLines = emptyList(), vs = vs, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) } }
-            com.openrs.dash.ui.startStopHome = 3
-            shoot("h3_$tag", vs, before = { clickText("CAR") }) { Frame(0, vs) { SettingsDialog(onDismiss = {}, versionLabel = pinnedVersion) } }
+    @Test fun tiles() {
+        data class Case(val tag: String, val off: Boolean?, val ev: Pair<Int, Int>?)
+        val cases = listOf(Case("waiting", null, null), Case("off", true, null), Case("tuned", false, 0 to 14), Case("proven", false, 3 to 14))
+        for (home in listOf(4, 5)) for (c in cases) {
+            val vs = car(c.off)
+            com.openrs.dash.ui.startStopHome = home; com.openrs.dash.ui.ssEvidence = c.ev; com.openrs.dash.ui.ssSheetOpen = false
+            shoot("t${home}_${c.tag}", vs) { Frame(4, vs) { GaragePage(debugLines = emptyList(), vs = vs, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) } }
+            if (home == 5 && c.tag == "tuned") {
+                com.openrs.dash.ui.ssSheetOpen = true
+                shoot("t5_sheet_tuned", vs, paged = false) { Frame(4, vs) { GaragePage(debugLines = emptyList(), vs = vs, p = UserPrefs(), snackbarHostState = remember { SnackbarHostState() }) } }
+            }
         }
-        com.openrs.dash.ui.startStopHome = 0
+        com.openrs.dash.ui.startStopHome = 0; com.openrs.dash.ui.ssEvidence = null; com.openrs.dash.ui.ssSheetOpen = false
     }
 
     private val pinnedVersion = com.openrs.dash.update.BuildInfo.settingsLabel("2.2.7-nightly.20261123", 99, "debug", "0000000", dirty = false)
