@@ -102,6 +102,7 @@ class LaunchControlDisplayTest {
      * same JVM, in this class or another, did not recompose after a state write (QA's harness note on F3).
      */
     private fun close(controller: org.robolectric.android.controller.ActivityController<ComponentActivity>) {
+        com.openrs.dash.testing.awaitIoAnswers()
         controller.pause().stop().destroy()
         idleFrames(8)
     }

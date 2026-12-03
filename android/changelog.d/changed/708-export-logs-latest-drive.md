@@ -1,0 +1,1 @@
+- **Export logs adds your most recent drive** — with no drive being recorded, GARAGE's export now carries the most recent saved drive (its track, telemetry and summary) and the card's row names it; a drive being recorded still takes its place. Demo mode adds none. (addresses [#708](https://github.com/klexical/openRS_/issues/708))

@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
@@ -115,7 +116,7 @@ class ModeStageControlTest {
             val snack = remember { SnackbarHostState() }
             Box(Modifier.fillMaxSize()) {
                 ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack,
-                    startStopSupported = startStopFirmware, onClose = { closes++ })
+                    startStopSupported = startStopFirmware, onClose = { closes++ }, wallClock = { wallMs })
             }
         }
         idleFrames(400)
@@ -230,7 +231,30 @@ class ModeStageControlTest {
         node(a, tag).config[SemanticsActions.OnClick].action!!.invoke()
         idleFrames(200)
     }
-    private fun withStartStop(latched: Boolean?) = car(DriveMode.NORMAL, EscStatus.ON).copy(startStop = StartStop(latched = latched))
+    /** The stage's wall clock: fixed, so a 0x2D8 frame stamped at it stays fresh however long the render takes. */
+    private var wallMs = 1_700_000_000_000L
+    /** The car after one 0x2D8 frame through the production decode and stamping; null = no 0x2D8 on this connection. */
+    private fun withStartStop(latched: Boolean?): VehicleState {
+        val base = car(DriveMode.NORMAL, EscStatus.ON)
+        if (latched == null) return base
+        val decoded = CanDecoder.decode(0x2D8, byteArrayOf(if (latched) 0x80.toByte() else 0x00, 0), base)!!
+        return CanDecoder.stampFresh(0x2D8, base, decoded, wallMs)
+    }
+
+    @Test fun `0x2D8 stopped with the link up - the held state is unknown, buttons off, nothing sends (#748)`() {
+        val r = Recorder()
+        val a = open(withStartStop(latched = true), r)
+        assertFalse(disabled(a, "startStopButton_ON"))
+        assertTrue("the car's report is shown while it arrives", hasText(root(a), "Car reports start-stop off"))
+        wallMs += StartStop.FRESH_MS + 100L          // no 0x2D8 frame since
+        live = live.copy(rpm = 900.0)                // any other frame recomposes the stage
+        idleFrames(40)
+        assertTrue(disabled(a, "startStopButton_ON"))
+        assertTrue(disabled(a, "startStopButton_OFF"))
+        assertFalse("a held report is not shown as the car's", hasText(root(a), "Car reports start-stop off"))
+        press(a, "startStopButton_ON", 60)
+        assertEquals(emptyList<Boolean>(), r.startStop)
+    }
 
     @Test fun `start-stop on - one tap on OFF sends off`() {
         val r = Recorder()
@@ -282,5 +306,50 @@ class ModeStageControlTest {
         val a = open(withStartStop(latched = false).copy(isConnected = false), r)
         assertTrue(disabled(a, "startStopButton_OFF"))
         assertTrue(disabled(a, "startStopButton_ON"))
+    }
+
+    // ── #252: the event log holds what the driver asked and what came of it ───────────────────────────────────────────
+
+    private fun withEventLog(block: (EventLogHarness) -> Unit) {
+        val h = EventLogHarness()
+        h.start()
+        try { block(h) } finally { h.close() }
+    }
+
+    @Test fun `a mode tap is in the event log with its command, and closing the stage mid-wait reads abandoned`() = withEventLog { h ->
+        val a = open(car(DriveMode.SPORT, EscStatus.ON), com.openrs.dash.can.LoggedCommandSender(Recorder()))
+        press(a, "modeButton_TRACK", 60)
+        val sent = h.events()
+        assertEquals(listOf("ui", "cmd.sent", "cmd.reply"), sent.map { it.getString("k") })
+        assertEquals(listOf("driveMode", "driveMode", "driveMode"), sent.map { it.getString("what") })
+        assertEquals("Track", sent[0].getString("target")); assertEquals("Track", sent[1].getString("target"))
+        assertEquals("the command names the tap it answers", sent[0].getLong("tap"), sent[1].getLong("tap"))
+        assertTrue(sent[2].getBoolean("ok"))
+        // The stage goes away during the wait for the car: no verdict is given (owner's rule), and the log says so
+        activities.forEach { it.pause().stop().destroy() }
+        activities.clear()
+        repeat(8) { idle(16) }
+        val result = h.events().last()
+        assertEquals("cmd.result", result.getString("k")); assertEquals("abandoned", result.getString("outcome"))
+        assertEquals(sent[0].getLong("tap"), result.getLong("tap")); assertEquals(sent[1].getLong("id"), result.getLong("id"))
+    }
+
+    @Test fun `a start-stop tap that changes nothing in the car is in the event log as already`() = withEventLog { h ->
+        val a = open(withStartStop(latched = true), com.openrs.dash.can.LoggedCommandSender(Recorder()))
+        tap(a, "startStopButton_OFF")
+        val events = h.events()
+        assertEquals(listOf("ui", "cmd.sent", "cmd.reply", "cmd.result"), events.map { it.getString("k") })
+        assertEquals(listOf("startStop", "startStop", "startStop", "startStop"), events.map { it.getString("what") })
+        assertEquals("off", events[0].getString("target")); assertEquals("already", events[3].getString("outcome"))
+        assertEquals(events[1].getLong("id"), events[3].getLong("id"))
+    }
+
+    @Test fun `an ESC request the app refuses is in the event log with no command`() = withEventLog { h ->
+        val a = open(car(DriveMode.NORMAL, EscStatus.OFF), com.openrs.dash.can.LoggedCommandSender(Recorder()))
+        OpenRSDashApp.instance.liveTelemetry.showForTest(car(DriveMode.NORMAL, EscStatus.UNKNOWN))   // the car's report is gone by the send
+        tap(a, "escButton_ON")
+        val events = h.events()
+        assertEquals("nothing was sent", listOf("ui", "cmd.result"), events.map { it.getString("k") })
+        assertEquals("refused", events[1].getString("outcome")); assertFalse(events[1].has("id"))
     }
 }
