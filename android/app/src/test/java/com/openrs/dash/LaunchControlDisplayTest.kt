@@ -212,8 +212,23 @@ class LaunchControlDisplayTest {
             val g = garage { live.copy(assEnabled = ass, rduEnabled = true) }
             assertTrue("FEATURES on screen (assEnabled = $ass): $g", "Launch Control" in g && "Rear Drive Unit" in g)
             assertEquals("no Auto Start-Stop row (assEnabled = $ass): $g", 0, g.count { it == "Auto Start-Stop" })
-            assertTrue("the firmware banner keeps its wording: $g",
-                "Flash openrs-fw to unlock CAN write, LC, Auto Start-Stop & more." in g)
+            assertTrue("the firmware banner keeps the owner's wording: $g",
+                "Adapter firmware adds drive mode, ESC, launch control and start-stop control from the app." in g)
+        }
+    }
+
+    /**
+     * Owner's decision (UI review item 33): no "Engine Sound" (0x727) or "Pull Drift Comp" (PSCM 0xFD07) tile, whatever
+     * the probes report, because what either reads on the RS is unconfirmed; and no "CAN write … & more" promise on the
+     * ADAPTER card.
+     */
+    @Test fun `GARAGE shows no unconfirmed module tiles and no firmware promise`() {
+        for (on in listOf(true, false, null)) {
+            val g = garage { live.copy(fengEnabled = on, pdcEnabled = on, rduEnabled = true) }
+            assertTrue("FEATURES on screen ($on): $g", "Rear Drive Unit" in g && "Launch Control" in g)
+            assertTrue("no Engine Sound tile ($on): $g", g.none { it.contains("Engine Sound") })
+            assertTrue("no Pull Drift Comp tile ($on): $g", g.none { it.contains("Pull Drift") })
+            assertTrue("no firmware promise ($on): $g", g.none { it.contains("CAN write") || it.contains("& more") })
         }
     }
 

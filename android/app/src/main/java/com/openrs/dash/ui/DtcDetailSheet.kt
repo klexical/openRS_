@@ -183,7 +183,7 @@ fun DtcDetailSheet(
                     val dateFmt = java.text.SimpleDateFormat("MMM dd, HH:mm", java.util.Locale.getDefault())
                     // Show up to 10 most recent occurrences
                     for (entry in history.take(10)) {
-                        val statusLabel = try { DtcStatus.valueOf(entry.status).label } catch (_: Exception) { entry.status }
+                        val statusLabel = dtcSavedStatusLine(entry)
                         val sc = when (entry.status) {
                             "ACTIVE" -> Orange; "PENDING" -> Warn; "PERMANENT" -> Orange; else -> Dim
                         }

@@ -57,9 +57,9 @@ import com.openrs.dash.ui.anim.cardGlow
 // ═══════════════════════════════════════════════════════════════════════════
 // INSTRUMENT PANEL — design-pass building blocks (DRIVE + THERMAL)
 // ═══════════════════════════════════════════════════════════════════════════
-// Colour rule: readings render in ink; the paint accent marks live / brand elements (sparklines,
-// pedal fill, selected chips); Warn and Orange appear only when a reading crosses an existing
-// threshold. A dashboard that is amber at rest can't make a real warning stand out.
+// Colour rule: readings render in ink; data marks (sparklines, bar fills, pedal fill) take the neutral DataMark; the
+// paint accent marks brand / control elements only (selected chips, buttons); Warn and Orange appear only when a reading
+// crosses an existing threshold. A dashboard that is amber at rest can't make a real warning stand out.
 
 /** Threshold state of one reading. COLD / STALE / NONE are informational, never alarms. */
 enum class Level { NORMAL, COLD, WARN, CRIT, STALE, NONE }
@@ -73,6 +73,17 @@ fun levelColor(level: Level): Color = when (level) {
     Level.WARN   -> Warn
     Level.CRIT   -> Orange
     Level.STALE, Level.NONE -> Dim
+}
+
+/**
+ * A ThresholdBar's fill: amber / orange past a limit, the neutral [DataMarkMid] inside the limits (never the paint, so a
+ * Race Red or Deep Orange paint can't look like an alert), faint [Mid] while cold, nothing without a reading.
+ */
+fun thresholdFillColor(level: Level): Color = when (level) {
+    Level.WARN, Level.CRIT -> levelColor(level)
+    Level.NORMAL -> DataMarkMid
+    Level.COLD -> Mid.copy(alpha = 0.55f)
+    else -> Color.Transparent
 }
 
 /** Worst alert across readings (CRIT > WARN > anything else → NORMAL). */
@@ -194,13 +205,12 @@ fun Modifier.instrumentSurface(level: Level = Level.NORMAL, radius: Dp = Tokens.
     peak: String? = null,
     peakHoldValue: String? = null,
     spark: List<Float>? = null,
-    sparkColor: Color = accentMid(),
+    sparkColor: Color = DataMarkMid,
     level: Level = Level.NORMAL,
     /** Optional symbol before the caption (sheet family) and its treatment. */
     icon: RsIcon? = null,
     iconTone: IconTone = level.iconTone(),
 ) {
-    val accent = LocalThemeAccent.current
     var hold by remember { mutableStateOf(false) }
     LaunchedEffect(hold) { if (hold) { kotlinx.coroutines.delay(3000); hold = false } }
     val haptic = LocalHapticFeedback.current
@@ -214,7 +224,7 @@ fun Modifier.instrumentSurface(level: Level = Level.NORMAL, radius: Dp = Tokens.
             .instrumentSurface(level, Tokens.HeroRadius)
             .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
-        HeroCaption(if (hold) "PEAK" else label, if (hold) accent else Dim, unit, icon, iconTone)
+        HeroCaption(if (hold) "PEAK" else label, if (hold) Frost else Dim, unit, icon, iconTone)
         Box(Modifier.fillMaxWidth().height(valueBox), contentAlignment = Alignment.BottomCenter) {
             // Never taller than its box: at font 2.0 the phone's size made the digits taller than the 46 dp box, which cut
             // them ("24.5", "4339" at 360 dp). Below that the size is the phone's, as before.
@@ -384,12 +394,7 @@ internal fun alertChipInk(level: Level, day: Boolean): Color =
     peakC: Double? = null,
 ) {
     val max = critC * 1.15
-    val fill = when (level) {
-        Level.WARN, Level.CRIT -> levelColor(level)
-        Level.NORMAL -> accentMid()
-        Level.COLD -> Mid.copy(alpha = 0.55f)
-        else -> Color.Transparent
-    }
+    val fill = thresholdFillColor(level)
     val track = Surf3
     val day = isDayModeNow()
     val cautionZone = Warn.copy(alpha = if (day) 0.20f else 0.12f)
@@ -568,7 +573,7 @@ internal data class Readout(
                                     Spacer(Modifier.height(3.dp))
                                     com.openrs.dash.ui.anim.Sparkline(
                                         data = r.spark,
-                                        lineColor = if (r.color == Color.Unspecified || r.color == Frost) accentMid() else r.color,
+                                        lineColor = if (r.color == Color.Unspecified || r.color == Frost) DataMarkMid else r.color,
                                         modifier = Modifier.fillMaxWidth().padding(end = 10.dp).height(16.dp),
                                         strokeWidth = 1.dp, fillAlpha = 0.12f
                                     )

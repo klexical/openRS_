@@ -73,7 +73,7 @@ fun SteeringBar(
     isConnected: Boolean = true,
     review: Boolean = false,
 ) {
-    val accent = LocalThemeAccent.current
+    val accent = com.openrs.dash.ui.DataMark   // a data mark: neutral, never the paint (UI review item 10)
     val dim = Dim
     val ink = Frost
     val scale = steeringBarScale(maxOf(largestLeftDeg, largestRightDeg, abs(angleDeg)))
