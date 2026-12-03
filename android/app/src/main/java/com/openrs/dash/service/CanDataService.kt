@@ -150,8 +150,9 @@ class CanDataService : Service() {
         )
 
         // Create the appropriate firmware command sender
-        adapterFirmwareApi = if (connMethod == "BLUETOOTH") BleFirmwareApi(conn)
-                             else WiFiFirmwareApi(this, host)
+        // Every command goes through the event log's wrapper (#252): no caller reaches the adapter around it
+        adapterFirmwareApi = com.openrs.dash.can.LoggedCommandSender(
+            if (connMethod == "BLUETOOTH") BleFirmwareApi(conn) else WiFiFirmwareApi(this, host))
 
         return conn
     }
@@ -776,6 +777,13 @@ class CanDataService : Service() {
             transport = transportLabel,
             prefs  = UserPrefsStore.prefs.value,
             logDir = java.io.File(filesDir, "diagnostics"),
+            eventHeader = com.openrs.dash.diagnostics.EventLog.Header(
+                utcOffsetMin = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000,
+                app = com.openrs.dash.BuildConfig.VERSION_NAME + " (" + com.openrs.dash.BuildConfig.VERSION_CODE + ")",
+                adapter = profile, link = if (isBle) "Bluetooth" else if (adapterType == "MEATPI_PRO") "TCP" else "WebSocket",
+                android = android.os.Build.VERSION.SDK_INT,
+                phone = com.openrs.dash.diagnostics.LogText.sanitize(android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL, 60),
+            ),
             adapterStatusReason = if (isBle) com.openrs.dash.diagnostics.AdapterStatusRecord.BLUETOOTH
                                   else com.openrs.dash.diagnostics.AdapterStatusRecord.NO_REQUEST,
         )

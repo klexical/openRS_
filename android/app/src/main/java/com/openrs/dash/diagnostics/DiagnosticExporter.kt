@@ -132,6 +132,10 @@ object DiagnosticExporter {
                     entries += name to inferType(name)
                 }
 
+                // Event log (#252): this session's and the kept earlier ones. A position stays only on a line written
+                // during the drive whose route this ZIP holds
+                entries += addEventLog(dir, zip, ts, keepPositionMs = driveSnapshot?.first?.let(::driveSpanMs))
+
                 // Active drive (when a drive is being recorded at export time).
                 // Sapphire's import expects drive_*.csv / drive_*.gpx filenames.
                 if (driveSnapshot != null) {
@@ -284,6 +288,9 @@ object DiagnosticExporter {
 
                     addCrashFiles(ctx, zip)
                     addProbeFiles(zip)
+                    // Event log (#252): positions only in a ZIP that holds this drive's route too, and only this drive's
+                    val route = ExportComponent.DRIVE_GPX in components || ExportComponent.DRIVE_CSV in components
+                    entries += addEventLog(dir, zip, ts, keepPositionMs = if (route) driveSpanMs(drive) else null)
                 }
 
                 // SLCAN log (separate toggle from diagnostics — can be large)
@@ -460,7 +467,16 @@ object DiagnosticExporter {
      */
     suspend fun share(ctx: Context): Boolean {
         val driveSnapshot = try {
-            com.openrs.dash.OpenRSDashApp.instance.driveRecorder.snapshotActiveDrive()
+            val app = com.openrs.dash.OpenRSDashApp.instance
+            driveForExport(
+                recording = app.driveState.value.isRecording,
+                demo = com.openrs.dash.demo.DemoMode.isActive,
+                active = { app.driveRecorder.snapshotActiveDrive() },
+                latestSaved = {
+                    val dao = app.driveDb.driveDao()
+                    dao.latestFinishedDrive()?.let { it to dao.getPoints(it.id) }
+                },
+            )
         } catch (_: Exception) { null }
 
         val uri = export(ctx, driveSnapshot) ?: run {
@@ -470,7 +486,7 @@ object DiagnosticExporter {
         val slcanLines = DiagnosticLogger.slcanLineCount
         val slcanNote  = if (slcanLines > 0) "\n• slcan_log_*.log   — raw CAN frames and the app's requests ($slcanLines lines, read by can-utils' canplayer)" else ""
         val driveNote  = if (driveSnapshot != null)
-            "\n• drive_*.csv / .gpx / _summary  — active drive recording (Sapphire-compatible)" else ""
+            "\n• drive_*.csv / .gpx / _summary  — the drive being recorded, or the most recent saved drive (Sapphire-compatible)" else ""
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -481,6 +497,22 @@ object DiagnosticExporter {
         }
         startChooser(ctx, intent, "Share openRS_ Diagnostics")
         return true
+    }
+
+    /**
+     * The drive a GARAGE export carries (#708, the owner's choice): the drive being recorded, else the most recent saved
+     * one. A recording whose snapshot fails is never replaced by an older drive (the card says "being recorded"), and a
+     * demo session adds no saved drive: real drive data stays out of an export of simulated readings.
+     */
+    internal suspend fun driveForExport(
+        recording: Boolean,
+        demo: Boolean,
+        active: suspend () -> Pair<DriveEntity, List<DrivePointEntity>>?,
+        latestSaved: suspend () -> Pair<DriveEntity, List<DrivePointEntity>>?,
+    ): Pair<DriveEntity, List<DrivePointEntity>>? = when {
+        recording -> active()
+        demo -> null
+        else -> latestSaved()
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
@@ -543,16 +575,55 @@ object DiagnosticExporter {
         o.put("sourceDirty", BuildConfig.SOURCE_DIRTY)
         o.put("buildType", BuildConfig.BUILD_TYPE)
         // #373: the platform the export was written on, and nothing else about the phone. Android's background, Wi-Fi and
-        // Bluetooth rules change per release, so a report reads against these two values. Never add the manufacturer,
+        // Bluetooth rules change per release, so a report reads against these two values. Never add here the manufacturer,
         // model, device, product, brand or fingerprint, nor any other build identifier (the build ID, the incremental
         // build number, the security patch level, hardware, board, serial, radio or chip names): with the version they
-        // start to narrow down one phone.
+        // start to narrow down one phone. The one other mention of the phone in an export is the event log's session
+        // header, which names its maker and model by the owner's decision (#252).
         o.put("androidRelease", Build.VERSION.RELEASE)
         o.put("androidApiLevel", Build.VERSION.SDK_INT)
     }
 
     /** The summary header's platform line (#373), from the same two values as [putBuildIdentity]. */
     internal fun platformText(): String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+
+    /**
+     * The event log's kept sessions (#252), oldest first, as `events_<ts>_s<n>.jsonl`, and `events_index_<ts>.json`, which
+     * says for each its start, length and the gap since the one before. Each file is streamed ([EventLog.copy]). Nothing is
+     * added in demo mode: the kept sessions are a real car's, and a demo export holds simulated data only. Returns the
+     * manifest's entries. [keepPositionMs]: the clock span of the drive whose route the ZIP holds; a line outside it,
+     * in any session, loses its position (null = every line does).
+     */
+    private fun addEventLog(diagnosticsDir: File, zip: ZipOutputStream, ts: String, keepPositionMs: LongRange?): List<Pair<String, String>> {
+        if (com.openrs.dash.demo.DemoMode.isActive) return emptyList()
+        val listed = EventLog.sessionsForExport(diagnosticsDir)
+        if (listed.isEmpty()) return emptyList()
+        val nameOf = { s: EventLog.SessionFile -> "events_${ts}_s${s.number}.jsonl" }
+        val added = ArrayList<Pair<String, String>>(listed.size + 1)
+        val sessions = ArrayList<EventLog.SessionFile>(listed.size)
+        for (s in listed) {
+            // Opened before its entry: a file pruned since the listing (a session started meanwhile) is left out
+            val input = EventLog.open(s) ?: continue
+            input.use {
+                zip.putNextEntry(ZipEntry(nameOf(s)))
+                EventLog.copy(s, it, zip, keepPositionMs)
+                zip.closeEntry()
+            }
+            sessions += s
+            added += nameOf(s) to inferType(nameOf(s))
+        }
+        if (sessions.isEmpty()) return emptyList()
+        val index = "events_index_$ts.json"
+        zip.putNextEntry(ZipEntry(index))
+        zip.write(EventLog.indexJson(sessions, nameOf).toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+        added += index to inferType(index)
+        return added
+    }
+
+    /** A drive's span on the clock, start to end; a drive still being recorded has no end yet. */
+    internal fun driveSpanMs(drive: DriveEntity): LongRange =
+        drive.startTime..(drive.endTime.takeIf { it > 0L } ?: Long.MAX_VALUE)
 
     /** Build manifest.json listing all files in the ZIP with typed metadata. */
     private fun buildManifest(files: List<Pair<String, String>>): String {
@@ -581,6 +652,8 @@ object DiagnosticExporter {
         name.startsWith("diagnostic_summary_") -> "diagnostic_summary"
         name.startsWith("diagnostic_detail_") -> "diagnostic_detail"
         name.startsWith("slcan_log_") -> "slcan_log"
+        name.startsWith("events_index_") -> "events_index"
+        name.startsWith("events_") -> "events"
         name.startsWith("drive_profile_") -> "drive_profile"
         name.startsWith("drive_summary_") -> "drive_summary"
         // Batch export names (drive_<id>_<ts>_profile.json / _summary.txt) — were "unknown" through rc.6

@@ -1,6 +1,7 @@
 package com.openrs.dash.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import com.openrs.dash.ui.units.distance
 import com.openrs.dash.ui.units.temp
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -252,9 +253,15 @@ import kotlin.math.roundToInt
         // One read of the session's scan record for both cards: the export row and the CAR headline say the same thing,
         // also on a page composed after the scan (another tab visited, or the scan made on connect)
         val scanRecord by DiagnosticLogger.dtcScans.record.collectAsState()
+        val unitPrefs by UserPrefsStore.prefs.collectAsState()
+        val latestDrive by remember { com.openrs.dash.OpenRSDashApp.instance.driveDb.driveDao().observeLatestFinishedDrive() }
+            .collectAsState(initial = null)
+        val latestDriveLabel = latestDrive?.takeIf { !com.openrs.dash.demo.DemoMode.isActive }
+            ?.let { "${it.name ?: "Drive"} · ${unitPrefs.distance(it.distanceKm).text}" }
         val contents = ExportLogContents.of(
             connected = vs.isConnected, sessionMs = sessionMs, logLines = DiagnosticLogger.slcanLineCount,
             scan = scanRecord, scanning = dtcScanning, driveRecording = driveState.isRecording,
+            latestDrive = latestDriveLabel,
             crashCount = crashCount, validationIssues = issueCount,
         )
         ExportLogsCard(
@@ -431,7 +438,7 @@ import kotlin.math.roundToInt
                                 dtcClearing && com.openrs.dash.demo.DemoMode.isActive ->
                                     "Demo: clearing simulated fault codes — nothing is sent to the car..."
                                 dtcClearing -> "Sending UDS 0x14 to all modules — do not disconnect..."
-                                else        -> "Reads active, pending, and permanent fault codes from all modules."
+                                else        -> DTC_SCAN_HINT
                             },
                             9.sp, Dim, modifier = Modifier.padding(bottom = 6.dp)
                         )
@@ -698,9 +705,7 @@ import kotlin.math.roundToInt
                             "Demo mode: clears the simulated fault list only. Nothing is sent to the car.\n\n" +
                             "Each simulated module ($modules) acknowledges, as the real ECUs would."
                         else
-                            "This sends UDS Service 0x14 to all ${com.openrs.dash.diagnostics.DtcScanner.MODULES.size} " +
-                            "ECU modules ($modules) to clear stored, pending, and permanent DTCs.\n\n" +
-                            "Cleared codes may return if the underlying condition persists.",
+                            dtcClearBody(com.openrs.dash.diagnostics.DtcScanner.MODULES.size, modules),
                         fontFamily = ShareTechMono, fontSize = 11.sp
                     )
                 },
@@ -1053,6 +1058,32 @@ import kotlin.math.roundToInt
 }
 
 /**
+ * DIAG's line under the scan button and the clear dialog's text. They name the statuses the scan shows
+ * ([com.openrs.dash.data.DtcStatus]), never "permanent": a permanent code is one a clear cannot remove, and this scan
+ * does not read that class (#745).
+ */
+internal const val DTC_SCAN_HINT = "Reads active, pending, and history fault codes from all modules."
+
+/** The status line of a fault code's row: its status, and the lamp tag when the module asks for a warning lamp. */
+internal fun dtcStatusLine(dtc: DtcResult): String =
+    if (dtc.warningLamp) "${dtc.status.label} · $DTC_WARNING_LAMP_TAG" else dtc.status.label
+
+/** Status bit 7 (warningIndicatorRequested) as shown: the owner's wording (#745). */
+internal const val DTC_WARNING_LAMP_TAG = "Warning lamp on"
+
+/** The detail sheet's sentence for [DTC_WARNING_LAMP_TAG]. */
+internal const val DTC_WARNING_LAMP_TEXT = "The module asks for a warning lamp for this code."
+
+/** A fault code's explanation in its detail sheet: its status, then the lamp sentence when the module asks for one. */
+internal fun dtcExplanation(dtc: DtcResult): String =
+    if (dtc.warningLamp) "${dtc.status.explanation}\n$DTC_WARNING_LAMP_TEXT" else dtc.status.explanation
+
+internal fun dtcClearBody(moduleCount: Int, modules: String): String =
+    "This sends UDS Service 0x14 to all $moduleCount " +
+    "ECU modules ($modules) to clear active, pending, and history DTCs.\n\n" +
+    "Cleared codes may return if the underlying condition persists."
+
+/**
  * DIAG's ENGINE readout (#328): 0x360 byte 7, which follows the engine on the captured car: 0x02 with the engine off, top
  * bit set while it runs. Any other value is shown raw and marked unidentified. Byte 0, which the old labels read, is not an
  * engine status (0xC0 with the engine off, 0xC0 / 0xC4 while running).
@@ -1188,7 +1219,7 @@ private fun DtcRow(
                     }
                 }
             }
-            MonoLabel(dtc.status.label, 8.sp, statusColor.copy(0.7f))
+            MonoLabel(dtcStatusLine(dtc), 8.sp, statusColor.copy(0.7f))
         }
     }
 }
