@@ -17,6 +17,9 @@ import com.openrs.dash.ui.thresholdFillColor
 import com.openrs.dash.ui.trip.ColorMode
 import com.openrs.dash.ui.trip.PLAIN_SCALE_ALPHAS
 import com.openrs.dash.ui.trip.colorLegend
+import com.openrs.dash.ui.trip.NO_READING_LEGEND
+import com.openrs.dash.ui.trip.buildRouteOverlay
+import com.openrs.dash.ui.trip.RoutePalette
 import com.openrs.dash.ui.trip.pointColor
 import com.openrs.dash.ui.UserPrefs
 import androidx.compose.ui.graphics.Color
@@ -78,13 +81,34 @@ class DataMarkColourTest {
                 assertNeutral("$mode AWD delta $delta", pointColor(p, ColorMode.AXLE_DELTA))
             }
             for (m in listOf(ColorMode.LATERAL_G, ColorMode.AXLE_DELTA)) {
-                val legend = colorLegend(m, UserPrefs())
+                val full = colorLegend(m, UserPrefs())
+                assertEquals("the key names the stretch with no reading last", NO_READING_LEGEND, full.last().first)
+                val legend = full.dropLast(1)
                 assertEquals(PLAIN_SCALE_ALPHAS.size, legend.size)
                 legend.forEach { (label, c) -> assertNeutral("$mode $m legend $label", c) }
                 legend.zip(PLAIN_SCALE_ALPHAS).forEach { (e, a) ->
                     assertEquals("one hue, more opaque for more: ${e.first}", a, e.second.alpha, 0.01f)
                 }
             }
+        }
+    }
+
+    @Test fun `on the plain scales a stretch with no reading is drawn dashed and thin, never as a step of the scale`() {
+        // Fable review of #782: Dim sat between the ink steps, so a stretch with no lateral G read as a moderate value
+        for (mode in modes) {
+            setThemeMode(mode)
+            val palette = RoutePalette.current()
+            fun pt(i: Int, g: Double?) = DrivePointEntity(driveId = 1, timestamp = i * 1_000L, lat = 51.0 + i * 1e-4, lng = 0.0,
+                lateralG = g ?: 0.0, noReading = if (g == null) com.openrs.dash.data.PointGap.LAT_G else 0)
+            val noG = DrivePointEntity(driveId = 1, timestamp = 0L, lat = 0.0, lng = 0.0, noReading = com.openrs.dash.data.PointGap.LAT_G)
+            val shown = com.openrs.dash.ui.trip.pointColor(noG, ColorMode.LATERAL_G)
+            val pts = listOf(pt(0, 0.4), pt(1, 0.4), pt(2, null), pt(3, null), pt(4, 0.4), pt(5, 0.4))
+            val segs = buildRouteOverlay(pts, ColorMode.LATERAL_G, palette).segments
+            assertTrue("$mode $segs", segs.any { it.noReading })
+            segs.forEach { assertEquals("$mode ${it.color}", it.color == palette.dim, it.noReading) }
+            val speed = buildRouteOverlay(pts, ColorMode.SPEED, palette).segments
+            assertTrue("other modes keep their own no-reading colour (#749)", speed.none { it.noReading })
+            assertEquals(palette.dim, shown)
         }
     }
 }

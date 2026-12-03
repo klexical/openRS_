@@ -159,6 +159,7 @@ fun DriveMap(
     // recomposes on every fix and dot tick; rebuilding allocated a LatLng per point and walked every point each time.
     val overlay = rememberRouteOverlay(points, colorMode, oilLimits)
     val roundCap = remember { RoundCap() }
+    val noReadingPattern = remember { listOf(Dash(18f), Gap(14f)) }
 
     GoogleMap(
         modifier = modifier.fillMaxSize(),
@@ -174,7 +175,8 @@ fun DriveMap(
                 Polyline(
                     points = seg.latLngs,
                     color = seg.color,
-                    width = 10f,
+                    width = if (seg.noReading) 5f else 10f,
+                    pattern = if (seg.noReading) noReadingPattern else null,
                     jointType = JointType.ROUND,
                     startCap = roundCap,
                     endCap = roundCap
@@ -314,7 +316,20 @@ internal data class RoutePalette(
 internal val PLAIN_SCALE_ALPHAS = listOf(0.3f, 0.55f, 0.8f, 1f)
 
 /** One polyline: [key] is its first point's time (made unique), so a polyline keeps its node while its points stay. */
-internal data class ColorSegment(val key: Long, val latLngs: List<LatLng>, val color: Color)
+internal data class ColorSegment(
+    val key: Long, val latLngs: List<LatLng>, val color: Color,
+    /** No reading on a plain scale: drawn thin and dashed, off the scale, so it never reads as a low value. */
+    val noReading: Boolean = false,
+)
+
+/**
+ * The plain scales are steps of one neutral ink, so a point with no reading cannot take a colour of its own there
+ * (Dim sits between the steps): it is drawn as a thin dashed line instead, and the legend says so ([NO_READING_LEGEND]).
+ */
+internal val PLAIN_SCALE_MODES = setOf(ColorMode.LATERAL_G, ColorMode.AXLE_DELTA)
+
+/** The plain scales' legend entry for a stretch with no reading; TRIP draws it as a dash, not a dot. */
+internal const val NO_READING_LEGEND = "No reading"
 
 /** A pause marker at the last point before a gap of more than 5 s; [key] is that point's time (made unique). */
 internal data class PauseMark(val key: Long, val position: LatLng, val snippet: String)
@@ -375,6 +390,9 @@ internal fun buildRouteOverlay(
     val pauses = mutableListOf<PauseMark>()
     // BOOST colours one measurement only — the drive peak's source (#207); other sources' points are drawn Dim
     val boostSource = if (mode == ColorMode.BOOST) com.openrs.dash.data.StoredBoost.primarySource(points) else null
+    val plain = mode in PLAIN_SCALE_MODES
+    fun seg(key: Long, latLngs: List<LatLng>, color: Color) =
+        ColorSegment(key, latLngs, color, noReading = plain && color == palette.dim)
     var lastSegKey = Long.MIN_VALUE
     var lastPauseKey = Long.MIN_VALUE
     fun segKey(ts: Long): Long = (if (ts > lastSegKey) ts else lastSegKey + 1).also { lastSegKey = it }
@@ -402,7 +420,7 @@ internal fun buildRouteOverlay(
             // segment would collide with — that re-sent every later polyline when the live window slid by a point
             currentColor = color
         } else if (color != currentColor || gap) {
-            segments += ColorSegment(currentKey, currentLatLngs, currentColor)
+            segments += seg(currentKey, currentLatLngs, currentColor)
             currentColor = color
             val start = if (gap) p else prev   // overlap for seamless join
             currentKey = segKey(start.timestamp)
@@ -411,7 +429,7 @@ internal fun buildRouteOverlay(
         currentLatLngs += LatLng(p.lat, p.lng)
     }
     if (currentLatLngs.size >= 2) {
-        segments += ColorSegment(currentKey, currentLatLngs, currentColor)
+        segments += seg(currentKey, currentLatLngs, currentColor)
     }
     return RouteOverlay(segments, pauses)
 }
@@ -520,7 +538,8 @@ internal fun colorLegend(mode: ColorMode, prefs: UserPrefs, oilLimits: MapOilLim
     }
     ColorMode.THROTTLE -> listOf("<25%" to Accent, "25-50" to Ok, "50-75" to Warn, "75+" to Orange)
     ColorMode.LATERAL_G -> RoutePalette.current().let { c ->
-        listOf("<0.3g" to c.plain(0), "0.3-0.6" to c.plain(1), "0.6-0.9" to c.plain(2), "0.9+" to c.plain(3))
+        listOf("<0.3g" to c.plain(0), "0.3-0.6" to c.plain(1), "0.6-0.9" to c.plain(2), "0.9+" to c.plain(3),
+            NO_READING_LEGEND to c.dim)
     }
     ColorMode.OIL_TEMP -> {
         val ink = com.openrs.dash.ui.Frost
@@ -538,7 +557,8 @@ internal fun colorLegend(mode: ColorMode, prefs: UserPrefs, oilLimits: MapOilLim
     ColorMode.AXLE_DELTA -> {
         val (a, b, c) = listOf(0.5, 2.0, 4.0).map { prefs.speedDelta(it).value }
         val p = RoutePalette.current()
-        listOf("<$a" to p.plain(0), "$a–$b" to p.plain(1), "$b–$c" to p.plain(2), "$c+" to p.plain(3))
+        listOf("<$a" to p.plain(0), "$a–$b" to p.plain(1), "$b–$c" to p.plain(2), "$c+" to p.plain(3),
+            NO_READING_LEGEND to p.dim)
     }
 
     ColorMode.DYNAMICS -> listOf("Cruise" to Accent, "Corner" to Ok, "Hard" to Warn, "Brake" to Orange)
