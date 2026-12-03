@@ -37,6 +37,32 @@ import com.openrs.dash.ui.*
 internal var tripMapDesign = 0
 /** PROTOTYPE: the design's picker (sheet / menu) starts open, for its picture. */
 internal var tripMapPickerOpen = false
+/** PROTOTYPE: the trip stats on the map. 0 = today's card, 1 = in the REC chip, 2 = a short card, 3 = a strip. */
+internal var tripStatsDesign = 0
+
+internal val TRIP_STRIP_HEIGHT = 40.dp
+
+/** Stats design 3: the trip's figures as one captioned strip along the map's bottom edge. */
+@Composable
+internal fun TripStrip(cells: List<Pair<String, String>>, gpsColor: Color?, modifier: Modifier = Modifier) {
+    CompositionLocalProvider(androidx.compose.material3.LocalTextStyle provides
+        androidx.compose.material3.LocalTextStyle.current.copy(lineHeight = MAP_OVERLAY_LINE_HEIGHT)) {
+    Column(modifier.fillMaxWidth().background(Surf.copy(alpha = 0.92f))) {
+        HorizontalDivider(color = Brd, thickness = Tokens.CardBorder)
+        Row(Modifier.fillMaxWidth().height(TRIP_STRIP_HEIGHT).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            cells.forEach { (caption, value) ->
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    MonoLabel(caption, 8.sp, Dim, letterSpacing = 0.5.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (caption == "GPS" && gpsColor != null) Box(Modifier.size(5.dp).clip(CircleShape).background(gpsColor))
+                        MonoText(value, 12.sp, Frost, FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+    }
 
 /** Everything a design's controls read and do; built once in TripPage from the same state today's controls use. */
 internal class MapUi(

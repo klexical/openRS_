@@ -513,6 +513,15 @@ private fun TripPageContent(
                 (if (driveState.currentWeather != null) 48.dp else 0.dp)
             val chipSize = if (compactMap) 36.dp else 40.dp
             val ink = actionInk(accent)   // DAY: darker paint for text on the light chips; NIGHT: the paint
+            // PROTOTYPE: the trip figures (distance, time, average) for the stats designs
+            val tripFigures: Triple<String, String, String>? = if (driveState.isRecording)
+                Triple(prefs.distance(driveState.cumulativeDistanceKm).text,
+                    driveState.elapsedMs.let { if (it > 0) formatDuration(it) else ACTIVE_LABEL }, prefs.speed(driveState.avgSpeedKph).text)
+            else if (selectedDriveId != null) Triple(prefs.distance(selectedDrive?.distanceKm ?: 0.0).text,
+                selectedDrive?.let { driveDurationLabel(it) } ?: "—", prefs.speed(selectedDrive?.avgSpeedKph ?: 0.0).text)
+            else null
+            val gpsFix = fixReadout(driveState, vehicleState.speedKph, prefs, fixClockMs)
+            val gpsColor = gpsFix?.accuracyM?.let { acc -> when { acc < 5f -> Ok; acc < 15f -> Warn; else -> Orange } }
             // PROTOTYPE (UI review item 22): the candidate designs read the same state through MapUi
             val protoNote = remember(recorder) { NoteFormState(recorder::markNow, recorder::addBookmark) }
             var protoNoteShown by remember { mutableStateOf(false) }
@@ -543,7 +552,8 @@ private fun TripPageContent(
                 hasRoute = mapPoints.isNotEmpty(), legendTitle = legendTitle, prefs = prefs,
             )
             protoUi[0] = ui
-            MapOverlayLayout(Modifier.matchParentSize(), controls = {
+            val stripPad = if (tripStatsDesign == 3 && tripFigures != null) TRIP_STRIP_HEIGHT else 0.dp
+            MapOverlayLayout(Modifier.matchParentSize().padding(bottom = stripPad), controls = {
             if (tripMapDesign == 1) Design1Controls(ui)
             else if (tripMapDesign == 3) Design3Rail(ui)
             else if (tripMapDesign == 0)
@@ -697,6 +707,14 @@ private fun TripPageContent(
                             .background(Orange.copy(alpha = recAlpha))
                     )
                     MonoText("REC", 10.sp, Orange, FontWeight.Bold)
+                    if (tripStatsDesign == 1 && tripFigures != null) {
+                        MonoText("${tripFigures.second}  \u00B7  ${tripFigures.first}", 11.sp, Frost, FontWeight.Bold)
+                        if (gpsFix != null) {
+                            MonoText("\u00B7", 11.sp, Dim)
+                            if (gpsColor != null) Box(Modifier.size(5.dp).clip(CircleShape).background(gpsColor))
+                            MonoLabel(gpsFix.accuracy, 9.sp, Dim)
+                        }
+                    }
                 }
             }
 
@@ -715,9 +733,17 @@ private fun TripPageContent(
                         ?.let(::chipLines) ?: ("PAUSED" to null)
                     MonoText("\u2759\u2759 $first", 10.sp, Frost, FontWeight.Bold)
                     if (reason != null) MonoText(reason, 8.sp, Frost, FontWeight.Bold)
+                    if (tripStatsDesign == 1 && tripFigures != null)
+                        MonoText("${tripFigures.second}  \u00B7  ${tripFigures.first}", 11.sp, Frost, FontWeight.Bold)
                 }
             }
 
+            if (tripStatsDesign == 1 && !driveState.isRecording && tripFigures != null) {
+                Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp).clip(RoundedCornerShape(6.dp))
+                    .background(Surf.copy(alpha = 0.85f)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                    MonoText("${tripFigures.first}  \u00B7  ${tripFigures.second}  \u00B7  AVG ${tripFigures.third}", 11.sp, Frost, FontWeight.Bold)
+                }
+            }
             }
             }, bottom = {
             val statsAndLegend: @Composable (@Composable () -> Unit) -> Unit = { c ->
@@ -727,7 +753,7 @@ private fun TripPageContent(
             statsAndLegend {
             // ── Route stats overlay (bottom-start) ──────────────────
             val showStats = driveState.isRecording || selectedDriveId != null
-            if (showStats) {
+            if (showStats && tripStatsDesign != 1 && tripStatsDesign != 3) {
                 val statDist: Double
                 val statDuration: String
                 val statAvgSpd: Double
@@ -761,7 +787,7 @@ private fun TripPageContent(
                         MonoText("AVG $avgSpd", 10.sp, Dim)
 
                         // 1.1 — DTE + boost (live recording only)
-                        if (driveState.isRecording) {
+                        if (driveState.isRecording && tripStatsDesign == 0) {
                             // Boost bands (8 / 16 psi) weren't limits — read it in ink like the live panel. TIP gauge (#207).
                             // The 1 s freshness tick runs only while TRIP is seen (#629): off screen its inputs are held, so it
                             // would only re-run this page's composition every second behind whatever tab is shown
@@ -775,8 +801,8 @@ private fun TripPageContent(
                         // 1.4 — Altitude + heading (live only)
                         if (driveState.isRecording) {
                             fixReadout(driveState, vehicleState.speedKph, prefs, fixClockMs)?.let { r ->
-                                r.alt?.let { MonoText(it, 10.sp, Dim) }
-                                r.hdg?.let { MonoText(it, 10.sp, Dim) }
+                                if (tripStatsDesign == 0) r.alt?.let { MonoText(it, 10.sp, Dim) }
+                                if (tripStatsDesign == 0) r.hdg?.let { MonoText(it, 10.sp, Dim) }
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -833,7 +859,11 @@ private fun TripPageContent(
             }
             }
             })
-            if (tripMapDesign == 1) Design1Actions(ui, Modifier.align(Alignment.BottomEnd))
+            if (tripMapDesign == 1) Design1Actions(ui, Modifier.align(Alignment.BottomEnd).padding(bottom = stripPad))
+            if (tripStatsDesign == 3 && tripFigures != null) TripStrip(
+                listOf("DISTANCE" to tripFigures.first, "TIME" to tripFigures.second, "AVG" to tripFigures.third) +
+                    (gpsFix?.let { listOf("GPS" to it.accuracy) } ?: emptyList()),
+                gpsColor, Modifier.align(Alignment.BottomCenter))
             }
             }
         }
@@ -1208,7 +1238,16 @@ private fun LiveHud(
                     ),
                     listOf(clt, oil, amb, fuel),
                     listOf(rdu, ptu, used, econ),
-                ),
+                ) + (if (tripStatsDesign != 0 && driveState.isRecording) {
+                    val fx = fixReadout(driveState, vehicleState.speedKph, prefs, boostClockMs)
+                    listOf(listOf(
+                        Readout("AVG SPEED", prefs.speed(driveState.avgSpeedKph).text),
+                        Readout("RANGE", dteText(driveState.distanceToEmptyKm, prefs).removePrefix("DTE "),
+                            color = if (driveState.distanceToEmptyKm > 0 && driveState.distanceToEmptyKm < 30) Warn else Color.Unspecified),
+                        Readout("ALTITUDE", fx?.alt?.removePrefix("ALT ") ?: ph),
+                        Readout("HEADING", fx?.hdg?.removePrefix("HDG ") ?: ph),
+                    ))
+                } else emptyList()),
                 level = panelLevel,
                 dense = true,
                 footer = {

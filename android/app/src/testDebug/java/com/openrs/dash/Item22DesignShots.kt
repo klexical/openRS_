@@ -35,6 +35,7 @@ import com.openrs.dash.ui.legibleAccent
 import com.openrs.dash.ui.trip.TripPage
 import com.openrs.dash.ui.trip.tripMapDesign
 import com.openrs.dash.ui.trip.tripMapPickerOpen
+import com.openrs.dash.ui.trip.tripStatsDesign
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import org.junit.After
@@ -58,13 +59,14 @@ import java.util.TimeZone
 @Config(qualifiers = "w360dp-h720dp-xxhdpi", application = OpenRSDashApp::class)
 class Item22DesignShots {
     @After fun tearDown() {
-        TripPreview.set(null); tripMapDesign = 0; tripMapPickerOpen = false
+        TripPreview.set(null); tripMapDesign = 0; tripMapPickerOpen = false; tripStatsDesign = 0
         OpenRSDashApp.instance.liveTelemetry.showForTest(VehicleState())
         RuntimeEnvironment.setFontScale(1f); UserPrefsStore.resetForTest(); idle(8)
     }
     private fun idle(frames: Int) = repeat(frames) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)) }
 
-    private fun shot(design: Int, font: Float, mode: TripPreview.Mode?, open: Boolean, name: String) {
+    private fun shot(design: Int, font: Float, mode: TripPreview.Mode?, open: Boolean, name: String, q: String = "w360dp-h720dp-xxhdpi") {
+        RuntimeEnvironment.setQualifiers(q)
         TimeZone.setDefault(TimeZone.getTimeZone("UTC")); Locale.setDefault(Locale.US)
         RuntimeEnvironment.setFontScale(font); UserPrefsStore.resetForTest()
         val vs = DemoSimulator.apply(VehicleState(), DemoScenario.DRIVING, 9_500, DriveMode.SPORT, EscStatus.fromInt(0),
@@ -103,12 +105,16 @@ class Item22DesignShots {
         }
     }
 
-    @Test fun shots() {
+    @Test fun stats() {
         shot(0, 1.0f, TripPreview.Mode.RECORDING, false, "warmup")
-        for (font in listOf(1.0f, 2.0f)) for (d in 0..3) {
-            shot(d, font, TripPreview.Mode.RECORDING, false, "rec")
-            if (d != 0) shot(d, font, TripPreview.Mode.RECORDING, true, "open")
+        for (st in 0..3) {
+            tripStatsDesign = st
+            for (font in listOf(1.0f, 2.0f)) {
+                shot(1, font, TripPreview.Mode.RECORDING, false, "stats${st}_rec")
+                shot(1, font, TripPreview.Mode.PAUSED, false, "stats${st}_paused")
+            }
+            shot(1, 1.0f, TripPreview.Mode.SELECTED, false, "stats${st}_sel")
+            if (st == 0 || st == 1) shot(1, 1.0f, TripPreview.Mode.RECORDING, false, "stats${st}_tall", "w411dp-h914dp-xxhdpi")
         }
-        for (d in 0..3) shot(d, 1.0f, TripPreview.Mode.SELECTED, false, "sel")
     }
 }
