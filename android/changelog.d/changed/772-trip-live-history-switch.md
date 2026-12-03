@@ -1,0 +1,1 @@
+- **Saved drives while connected** — TRIP's lower panel has a LIVE | HISTORY switch while the app is connected or recording, so a drive just saved can be opened (summary, replay, export) without disconnecting. It opens on LIVE at each connection and each drive start or end. ([#772](https://github.com/klexical/openRS_/issues/772))
