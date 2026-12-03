@@ -152,7 +152,9 @@ class ModeStageScreenshotTest(private val fontScale: Float) {
                 repeat((afterTapMs / 16).toInt()) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)) }
             }
             idle(4)
-            captureScreenRoboImage("src/testDebug/screenshots/mode_stage_${name}_$font.png", options)
+            val golden = "src/testDebug/screenshots/mode_stage_${name}_$font.png"
+            captureScreenRoboImage(golden, options)
+            GoldenLedger.written(golden)
             TextFitAudit.assertNone("mode_stage_$name", fontScale, TextFitAudit.audit(TextFitAudit.windows()))
         } finally {
             controller.pause().stop().destroy()

@@ -270,6 +270,35 @@ tasks.withType<Test>().configureEach {
 }
 
 /**
+ * Q240: the privacy scan passes a plain PNG in `src/testDebug/screenshots/` without a reviewer's OK, trusting that a
+ * screenshot test renders it from demo data. A full `testDebugUnitTest` run fails when that folder holds a file no
+ * screenshot test compared or recorded in the run (`GoldenLedger`, in `src/testDebug/`). A run with `--tests` draws only
+ * some goldens, so it skips the check. The folder is an input, so a file added there reruns the tests rather than
+ * taking a cached result that never checked it.
+ */
+val goldensFolder: File = file("src/testDebug/screenshots")
+val goldensWritten: File = layout.buildDirectory.dir("tmp/goldens-written").get().asFile
+val testsFiltered = gradle.startParameter.taskRequests.any { r -> r.args.any { it == "--tests" || it.startsWith("--tests=") } }
+tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+    inputs.dir(goldensFolder).withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("goldens")
+    doFirst { goldensWritten.deleteRecursively() }
+    doLast {
+        if (testsFiltered) {
+            logger.lifecycle("Q240 orphan-golden check skipped: a --tests run does not draw every golden")
+            return@doLast
+        }
+        val written = goldensWritten.list().orEmpty().toSet()
+        val orphans = goldensFolder.list().orEmpty().filter { it !in written }.sorted()
+        check(orphans.isEmpty()) {
+            "Q240: src/testDebug/screenshots/ holds ${orphans.size} file(s) no screenshot test compared or recorded " +
+                "in this run: ${orphans.joinToString()}. Delete a golden no test draws any more; a picture from " +
+                "anywhere else does not belong in that folder."
+        }
+        logger.lifecycle("Q240 orphan-golden check: ${written.size} golden(s) drawn, none orphaned")
+    }
+}
+
+/**
  * #618: when the test plugin `ComposeMainDispatcherRepair` finds Compose's main dispatcher stalled at a test's start, it
  * writes one line to that test's stderr. Gradle does not print test output, and CI keeps the reports only for a failed
  * run, so on a green run nobody saw a repair or which test left the work behind. This copies the line to the build log
