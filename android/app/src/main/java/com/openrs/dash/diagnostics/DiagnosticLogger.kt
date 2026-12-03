@@ -597,6 +597,9 @@ object DiagnosticLogger {
                         "# Session started: ${System.currentTimeMillis()} ms epoch",
                         // The request form sits inside the Format line: a header line starting "# TX " would read as a request (#209)
                         "# Format: (relative_seconds) can0 ID#DATA; the app's requests: # TX (relative_seconds) can0 ID#DATA <result>",
+                        "# A frame's time is when its line was read from the link; a request's is taken before its write",
+                        "# Lines are in the order they were logged, not in time order: order by the time",
+                        "# A frame refused as shorter than its ID's decoder reads: # RX (relative_seconds) can0 ID#DATA $RX_REFUSED_SHORT",
                         "# Read by can-utils' canplayer and log2asc, which skip the # lines",
                         "# VIN-bearing frames keep ID, length, time and mux; their data bytes read 00",
                         "# TPMS sensor IDs (BCM DIDs 0x280B, 0x280F-0x2812, and a known ID in any frame) and 0x398's last six bytes read 00 too",
@@ -845,13 +848,20 @@ object DiagnosticLogger {
     /** The raw log keeps candump's fields, so a masked byte reads 00. */
     private fun ByteArray.maskedCompactHex(bits: Int) = copyOf().also { c -> for (i in c.indices) if (bits and (1 shl i) != 0) c[i] = 0 }.toCompactHex()
 
-    /** Returns the frame's data as the raw log holds it: compact hex, a masked byte reading 00. */
+    /**
+     * Returns the frame's data as the raw log holds it: compact hex, a masked byte reading 00.
+     * [atRelMs] is the frame's time in the raw log, the trace and the inventory's samples: the session time its line was
+     * read from the link ([sessionRelMs] there, #767). The frame reaches this call later, through the connection's
+     * buffer and the readings' update, and "now" would be the time it was logged. Defaults to now for a caller that
+     * logs as it reads.
+     */
     fun logFrame(
         canId: Int,
         rawData: ByteArray,
         newState: VehicleState,
         decoded: String,
-        issue: String?
+        issue: String?,
+        atRelMs: Long = relativeMs(),
     ): String {
         // Pre-compute hex + SLCAN line outside lock — no allocations under contention
         if (newState.vin.isNotEmpty()) knownVin = newState.vin.toByteArray(Charsets.US_ASCII)
@@ -860,7 +870,7 @@ object DiagnosticLogger {
         val rawHex     = if (vin != 0) rawData.maskedSpacedHex(vin) else rawData.toSpacedHex()
         val compactHex = if (vin != 0) rawData.maskedCompactHex(vin) else rawData.toCompactHex()
         val idHex      = "0x%03X".format(canId)
-        val relMs      = relativeMs()
+        val relMs      = atRelMs.coerceAtLeast(0L)
         val slcanLine  = buildSlcanLine(relMs, canId, compactHex)
 
         synchronized(lock) {
@@ -902,12 +912,12 @@ object DiagnosticLogger {
      * Called for CAN IDs with no decoder (unknown/unimplemented).
      * Updates inventory count and writes SLCAN line; no decode trace entry.
      */
-    fun logUnknownFrame(canId: Int, rawData: ByteArray) {
+    fun logUnknownFrame(canId: Int, rawData: ByteArray, atRelMs: Long = relativeMs()) {   // [atRelMs]: see [logFrame]
         // Pre-compute hex + SLCAN line outside lock
         val vin        = vinBytes(canId, rawData)
         val rawHex     = if (vin != 0) rawData.maskedSpacedHex(vin) else rawData.toSpacedHex()
         val compactHex = if (vin != 0) rawData.maskedCompactHex(vin) else rawData.toCompactHex()
-        val relMs      = relativeMs()
+        val relMs      = atRelMs.coerceAtLeast(0L)
         val slcanLine  = buildSlcanLine(relMs, canId, compactHex)
 
         synchronized(lock) {
@@ -936,15 +946,31 @@ object DiagnosticLogger {
      * OBD responses (0x7E8, 0x72E, 0x70B, etc.) are consumed before reaching
      * processCanFrame, so this ensures they still appear in the SLCAN export.
      */
-    fun logObdFrame(canId: Int, rawData: ByteArray) {
+    fun logObdFrame(canId: Int, rawData: ByteArray, atRelMs: Long = relativeMs()) {       // [atRelMs]: see [logFrame]
         val vin        = vinBytes(canId, rawData)
         val compactHex = if (vin != 0) rawData.maskedCompactHex(vin) else rawData.toCompactHex()
-        val relMs      = relativeMs()
+        val relMs      = atRelMs.coerceAtLeast(0L)
         val slcanLine  = buildSlcanLine(relMs, canId, compactHex)
         synchronized(lock) {
             replyCount.reply(canId, rawData, relMs)   // #514: every module reply passes here once
             writePreformattedSlcanLine(relMs, slcanLine, received = true)
         }
+    }
+
+    /** What a refused short frame's line ends with ([logRefusedShortFrame]). */
+    const val RX_REFUSED_SHORT = "refusedShort"
+
+    /**
+     * A well-formed frame the frame loop refused as shorter than its ID's decoder reads (#551): one `# RX` comment line in
+     * the raw log with its bytes, so a reader can tell a spliced line from a frame the car sent short (#767). It was
+     * counted with the refused frame lines and is in no inventory, trace or decode. A comment, so candump's readers
+     * skip it; the bytes go through the same masks as a frame's. [atRelMs]: when its line was read.
+     */
+    fun logRefusedShortFrame(canId: Int, rawData: ByteArray, atRelMs: Long) {
+        val vin = vinBytes(canId, rawData)
+        val relMs = atRelMs.coerceAtLeast(0L)
+        val body = buildSlcanLine(relMs, canId, if (vin != 0) rawData.maskedCompactHex(vin) else rawData.toCompactHex()).trimEnd('\n')
+        synchronized(lock) { writePreformattedSlcanLine(relMs, "# RX $body $RX_REFUSED_SHORT\n", received = false) }
     }
 
     /** The session clock now, for a request's line: taken BEFORE its write (#209, QA's T1), as the ledger stamps it. */
