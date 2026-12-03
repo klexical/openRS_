@@ -130,15 +130,17 @@ fun DriveSummarySheet(
                 val durationMs = if (drive.endTime > 0) drive.endTime - drive.startTime else 0L
                 val dist = prefs.distance(drive.distanceKm).text
                 val econ = (if (drive.distanceKm > 0.1 && drive.fuelUsedL > 0)
-                    prefs.economy(drive.fuelUsedL / drive.distanceKm * 100.0)?.text else null) ?: "— ${prefs.economyUnitText}"
+                    prefs.economy(drive.fuelUsedL / drive.distanceKm * 100.0)?.value else null) ?: "—"
                 // #207: the peak's own source; no reading → "—"; drives from before sources were stored → as recorded
                 val peak = com.openrs.dash.data.StoredBoost.drivePeak(drive)
                 val boostText = peak.psiOrNull?.let { psi -> prefs.boostPsi(psi).text } ?: "— ${prefs.boostUnitText}"
                 ReadoutGrid(
                     rows = listOf(
                         listOf(Readout("DURATION", formatDurationCompact(durationMs)), Readout("DISTANCE", dist),
-                            Readout("FUEL", if (drive.fuelUsedL > 0) prefs.fuelVolume(drive.fuelUsedL).text else "— ${prefs.fuelUnitText}"),
-                            Readout("ECONOMY", econ)),
+                            // The unit on its own line under the value, as DRIVE's ECONOMY (#787)
+                            Readout("FUEL", if (drive.fuelUsedL > 0) prefs.fuelVolume(drive.fuelUsedL).value else "—",
+                                unit = prefs.fuelUnitText),
+                            Readout("ECONOMY", econ, unit = prefs.economyUnitText)),
                         listOf(Readout("TOP SPEED", prefs.speed(drive.maxSpeedKph).text),
                             Readout("PEAK RPM", "${drive.peakRpm}"),
                             Readout("PEAK ${peak.label}", boostText,
@@ -510,7 +512,6 @@ private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPre
     val trend = com.openrs.dash.data.StoredBoost.peakTrend(recentDrives)
     val thisPeak = trend?.first
     val boostPeaks = trend?.second.orEmpty().map { boostIn(it).toFloat() }
-    val aggrScores = recentDrives.map { it.aggressionScore.toFloat() }
     val fuelEcon = recentDrives.map { d -> prefs.economyIn(d.avgFuelL100km).toFloat() }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -522,9 +523,6 @@ private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPre
             val fmt = "%.${prefs.boostDecimals}f"
             val label = if (thisPeak is com.openrs.dash.data.StoredBoost.Legacy) "PEAK BOOST (SRC N/R)" else "PEAK ${thisPeak.label}"
             TrendRow(label, boostPeaks, DataMarkMid, "${fmt.format(boostPeaks.last())} $boostUnit")
-        }
-        if (aggrScores.any { it > 0f }) {
-            TrendRow("SCORE", aggrScores, DataMarkMid, "%.0f".format(aggrScores.last()))
         }
         if (fuelEcon.any { it > 0f }) {
             TrendRow("ECONOMY", fuelEcon, DataMarkMid,

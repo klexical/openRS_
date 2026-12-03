@@ -79,7 +79,7 @@ internal class ReplayRun(
     init {
         scope.backgroundScope.launch {
             connection.connectHybrid({ obd -> state.value = ObdMerge.merge(state.value, obd) }, { state.value })
-                .collect { (id, data) -> session.onCanFrame(id, data, 0.0) }
+                .collect { frame -> session.onCanFrame(frame.id, frame.data, 0.0, frame.atRelMs) }
         }
     }
 

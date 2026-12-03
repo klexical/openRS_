@@ -61,15 +61,6 @@ object ModeStageRules {
     /** Ford's default for [system] in [mode]; null for a mode Ford's chart does not list. */
     fun fordSetting(mode: DriveMode, system: FordSystem): String? = FORD_SETS[mode]?.get(system)
 
-    /** Ford's "use" line for the mode, from the same 2015 chart. */
-    fun fordUse(mode: DriveMode): String? = when (mode) {
-        DriveMode.NORMAL -> "ON-ROAD DRIVING"
-        DriveMode.SPORT  -> "SPIRITED ON-ROAD DRIVING"
-        DriveMode.TRACK  -> "TRACK USE ONLY · HIGH-PERFORMANCE DRIVING"
-        DriveMode.DRIFT  -> "TRACK USE ONLY · CONTROLLED OVERSTEER DRIFTS"
-        else             -> null
-    }
-
     /**
      * Ford's owner's manual supplement: in Track and Drift, traction control is disabled except its electronic
      * differential function. Shown beside the "Mode sets" heading for those two modes, and only while the car's live ESC

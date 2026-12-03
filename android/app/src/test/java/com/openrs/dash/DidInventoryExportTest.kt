@@ -1,5 +1,6 @@
 package com.openrs.dash
 
+import com.openrs.dash.diagnostics.EXPORT_SCHEMA_VERSION
 import com.openrs.dash.can.SlcanConnection
 import com.openrs.dash.can.SlcanTransport
 import com.openrs.dash.data.ObdMerge
@@ -36,7 +37,7 @@ class DidInventoryExportTest {
     private class Ecu(private val scope: CoroutineScope, private val silent: Set<String> = emptySet()) : SlcanTransport {
         private val lines = Channel<String>(Channel.UNLIMITED)
         val writes = mutableListOf<String>()
-        override suspend fun open() { scope.launch { lines.send("t09080000C1FF617D0000") } }   // the handshake takes this line
+        override suspend fun open() { scope.launch { lines.send("t09080000C1FF617D0000") } }   // ends the handshake; a 0x090 frame
         override suspend fun readLine(): String? = lines.receive()
         override suspend fun writeLine(frame: String) {
             writes += frame
@@ -85,7 +86,7 @@ class DidInventoryExportTest {
 
         assertTrue("the truncated BCM single frame is counted", json.getJSONObject("linkIntegrity").getInt("isoTpRefused") >= 1)
         assertEquals(0, json.getJSONObject("didInventory").getInt("overflow"))
-        assertEquals("additive: the schema version is unchanged", 1, json.getInt("exportSchemaVersion"))
+        assertEquals("additive: the schema version is unchanged", EXPORT_SCHEMA_VERSION, json.getInt("exportSchemaVersion"))
 
         val text = DiagnosticReportBuilder.buildSummaryText("t")
         assertTrue(text, text.contains("─── DID INVENTORY"))

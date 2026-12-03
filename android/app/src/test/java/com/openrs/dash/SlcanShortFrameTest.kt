@@ -33,12 +33,13 @@ import org.junit.Test
  * decoder (a module reply, an unknown ID) still parses and passes on.
  *
  * Production path: SlcanConnection → LinkSession over a line transport, then the export builders. JVM, virtual time.
- * SYNTHETIC lines only. A connection's first line goes to the SLCAN handshake, so each run opens with [SACRIFICE].
+ * SYNTHETIC lines only. A connection's first well-formed frame ends the SLCAN handshake and is passed on like any other
+ * (#767): each run opens with [SACRIFICE], a full 0x090 frame, so the frames under test are never the first.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SlcanShortFrameTest {
     private companion object {
-        const val SACRIFICE = "t09080000C1FF617D0000"       // taken by the handshake, never decoded
+        const val SACRIFICE = "t09080000C1FF617D0000"       // ends the handshake, then passed on: the first of every run's frames
         const val OIL_70 = "t0F88005A000000000082"          // byte 7 0x82 − 60 = oil 70
         const val OIL_115 = "t0F8800BE0000000000AF"         // oil 115
         /** The tail of a 0x0F8 line spliced onto the head of another: DLC digit 1, one byte left, so the length fits. */
@@ -75,7 +76,7 @@ class SlcanShortFrameTest {
     @Test fun `a spliced one-byte frame on an 8-byte ID is refused, counted and in the export's refused-line count`() = runTest {
         val run = Run(this, listOf(SACRIFICE, OIL_70, SPLICED_0F8, OIL_115))
         assertEquals("the good frames around it decode", 115.0, run.state.value.oilTempC, 0.0)
-        assertEquals("never passed on", listOf(0x0F8 to 8, 0x0F8 to 8), run.frames)
+        assertEquals("never passed on", listOf(0x090 to 8, 0x0F8 to 8, 0x0F8 to 8), run.frames)
         val li = DiagnosticLogger.linkIntegrity
         assertEquals(1, li.refusedFrameLines)
         assertEquals(1, li.refusedShortFrames)
@@ -99,13 +100,13 @@ class SlcanShortFrameTest {
         val run = Run(this, listOf(SACRIFICE) + lines, stepMs = 5L)
         assertEquals(lines.size / 2, DiagnosticLogger.linkIntegrity.refusedShortFrames)
         assertEquals(lines.size / 2, DiagnosticLogger.linkIntegrity.refusedFrameLines)
-        assertEquals("each ID's full-length frame passes", lines.size / 2, run.frames.size)
+        assertEquals("each ID's full-length frame passes, after the run's first frame", 1 + lines.size / 2, run.frames.size)
     }
 
     @Test fun `short frames on IDs with no decoder still parse and pass on - module replies, unknown IDs, 0x300`() = runTest {
         val lines = listOf("t7E83036203", "t72E110", "t1233ABCDEF", "t1230", "t3001FF")
         val run = Run(this, listOf(SACRIFICE) + lines)
-        assertEquals("broadcasts pass on", listOf(0x123 to 3, 0x123 to 0, 0x300 to 1), run.frames)
+        assertEquals("broadcasts pass on", listOf(0x090 to 8, 0x123 to 3, 0x123 to 0, 0x300 to 1), run.frames)
         for (l in lines) assertNotNull(l, SlcanParser.parse(l))           // module replies parse, then take the OBD path
         assertEquals(0, DiagnosticLogger.linkIntegrity.refusedFrameLines)
         assertEquals(0, DiagnosticLogger.linkIntegrity.refusedShortFrames)

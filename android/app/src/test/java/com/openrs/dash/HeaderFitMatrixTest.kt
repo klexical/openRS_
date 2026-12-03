@@ -82,10 +82,11 @@ class HeaderFitMatrixTest {
 
     /** [cogTaps]: how many of the two taps (width − 22 dp, width − 42 dp, on line 1) opened Settings. */
     private class Shot(val bmp: Bitmap, val d: Float, val heightDp: Float, val tags: Map<String, Rect>, val cogTaps: Int,
-                       val recText: String? = null)
+                       val recText: String? = null, val linkText: String? = null)
 
     private fun render(esc: EscStatus, rec: Rec, fontScale: Float, theme: ThemeMode, link: LinkUi = LinkUi.LIVE,
-                       mode: DriveMode = DriveMode.NORMAL, updating: Boolean = false): Shot {
+                       mode: DriveMode = DriveMode.NORMAL, updating: Boolean = false,
+                       prefs: UserPrefs = UserPrefs()): Shot {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         setThemeMode(theme)
@@ -102,7 +103,7 @@ class HeaderFitMatrixTest {
             val base = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) {
                 Box(Modifier.fillMaxWidth()) {
-                    AppHeader(vs = vs, prefs = UserPrefs(), onSettings = { settings++ }, onConnect = {}, onDisconnect = {},
+                    AppHeader(vs = vs, prefs = prefs, onSettings = { settings++ }, onConnect = {}, onDisconnect = {},
                         onReconnect = {}, link = link, driveState = drive)
                 }
             }
@@ -120,11 +121,15 @@ class HeaderFitMatrixTest {
         full.recycle()
         val tags = HashMap<String, Rect>()
         var recText: String? = null
+        var linkText: String? = null
+        fun texts(n: SemanticsNode): List<String> =
+            (n.config.getOrNull(SemanticsProperties.Text)?.map { it.text } ?: emptyList()) + n.children.flatMap { texts(it) }
         fun walk(n: SemanticsNode) {
             if (!n.layoutInfo.isPlaced) return   // what is on screen: SubcomposeLayout keeps measured-only copies composed
             n.config.getOrNull(SemanticsProperties.TestTag)?.let { tags[it] = n.boundsInRoot }
             if (n.config.getOrNull(SemanticsProperties.TestTag) == "headerRecLabel")
                 recText = n.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
+            if (n.config.getOrNull(SemanticsProperties.TestTag) == "headerLink") linkText = texts(n).joinToString("")
             n.children.forEach { walk(it) }
         }
         walk((compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
@@ -140,7 +145,7 @@ class HeaderFitMatrixTest {
         controller.pause().stop().destroy()
         // ... and drain the looper: work left queued at exit stops later Compose tests in this JVM from recomposing (QA F3)
         repeat(8) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)) }
-        return Shot(bmp, d, h / d, tags, settings, recText)
+        return Shot(bmp, d, h / d, tags, settings, recText, linkText)
     }
 
     private fun hue(p: Int): FloatArray = FloatArray(3).also { AColor.colorToHSV(p, it) }
@@ -192,8 +197,9 @@ class HeaderFitMatrixTest {
     }
 
     @Config(qualifiers = "w360dp-h720dp-xxhdpi")
-    @Test fun `360 dp — one line at font 1_0 and 1_15, two lines at 1_3 and 2_0`() =
-        matrix(360, mapOf(1.0f to false, 1.15f to false, 1.3f to true, 2.0f to true))
+    // #787: the link pill's 11 sp text (was 9 sp) moves 360 dp / font 1.15 to two lines
+    @Test fun `360 dp — one line at font 1_0, two lines at 1_15, 1_3 and 2_0`() =
+        matrix(360, mapOf(1.0f to false, 1.15f to true, 1.3f to true, 2.0f to true))
 
     @Config(qualifiers = "w411dp-h914dp-xxhdpi")
     @Test fun `411 dp — one line at font 1_0 and 1_3, two lines at 2_0`() =
@@ -233,9 +239,42 @@ class HeaderFitMatrixTest {
 
     @Config(qualifiers = "w360dp-h720dp-xxhdpi")
     @Test fun `360 dp switch points - link state and drive mode don't change the line count`() =
-        linkModeSweep(360, mapOf(1.15f to false, 1.3f to true))
+        linkModeSweep(360, mapOf(1.0f to false, 1.15f to true))
 
     @Config(qualifiers = "w411dp-h914dp-xxhdpi")
     @Test fun `411 dp switch points - link state and drive mode don't change the line count`() =
         linkModeSweep(411, mapOf(1.3f to false, 2.0f to true))
+
+    // ── #787: the connection type on the link pill, only where the header keeps its line count ──
+
+    @Config(qualifiers = "w411dp-h914dp-xxhdpi")
+    @Test fun `411 dp, font 1_0 - the link pill names the connection type, and the header stays one line`() {
+        for ((method, type) in listOf("WIFI" to "WiFi", "BLUETOOTH" to "BT")) for (link in listOf(LinkUi.LIVE, LinkUi.CONNECTING, LinkUi.RECONNECTING)) {
+            val s = render(EscStatus.PARTIAL, Rec.ACTIVE, 1.0f, ThemeMode.NIGHT, link = link,
+                prefs = UserPrefs(connectionMethod = method))
+            assertEquals("[$method $link] link pill", "${link.pill} \u00B7 $type", s.linkText)
+            assertEquals("[$method $link] header lines", 44f, s.heightDp, 0.5f)
+        }
+        val off = render(EscStatus.PARTIAL, Rec.OFF, 1.0f, ThemeMode.NIGHT, link = LinkUi.OFFLINE)
+        assertEquals("OFF carries no type", "OFF", off.linkText)
+        val upd = render(EscStatus.PARTIAL, Rec.OFF, 1.0f, ThemeMode.NIGHT, updating = true)
+        assertEquals("UPD carries no type", "UPD", upd.linkText)
+    }
+
+    @Config(qualifiers = "w360dp-h720dp-xxhdpi")
+    @Test fun `360 dp, font 1_0 - the type is dropped so the header keeps one line`() {
+        val s = render(EscStatus.PARTIAL, Rec.ACTIVE, 1.0f, ThemeMode.NIGHT, link = LinkUi.RECONNECTING,
+            prefs = UserPrefs(connectionMethod = "WIFI"))
+        assertEquals("RCN", s.linkText)
+        assertEquals(44f, s.heightDp, 0.5f)
+    }
+
+    @Config(qualifiers = "w360dp-h720dp-xxhdpi")
+    @Test fun `360 dp, font 2_0 - two lines, and the type only if the REC dot keeps its room on line 1`() {
+        val s = render(EscStatus.PARTIAL, Rec.ACTIVE, 2.0f, ThemeMode.NIGHT, link = LinkUi.LIVE,
+            prefs = UserPrefs(connectionMethod = "BLUETOOTH"))
+        assertEquals(88f, s.heightDp, 0.5f)
+        assertNotNull("REC dot", s.tags["headerRecDot"])
+        println("#787 360 dp font 2.0 link pill: ${s.linkText}")
+    }
 }
