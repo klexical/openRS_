@@ -1094,8 +1094,7 @@ private fun LiveHud(
             val fuel = Readout("FUEL", if (hasFuel) "%.0f%%".format(vehicleState.fuelLevelPct) else ph,
                 color = if (fuelLow && live) Warn else Color.Unspecified,
                 sub = if (hasFuel && !live) "STALE" else null)
-            // Unavailable → "—" with its unit (same rule as DRIVE ECONOMY), not a computed 0.
-            // The unit on its own line under the value, as DRIVE's ECONOMY (#787)
+            // Unavailable → "—", not a computed 0; the unit on its own line under the value, as DRIVE's ECONOMY (#787)
             val used = Readout("FUEL USED", if (driveState.fuelUsedL > 0) prefs.fuelVolume(driveState.fuelUsedL).value else "—",
                 unit = prefs.fuelUnitText)
             val econ = Readout("ECONOMY", prefs.economy(driveState.avgFuelL100km)?.value ?: "—", unit = prefs.economyUnitText)
