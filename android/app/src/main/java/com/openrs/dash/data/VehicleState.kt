@@ -263,9 +263,10 @@ data class VehicleState(
     // No front/rear split (#226): the rear-unit torque fields (0x2C0) and 0x070 engine torque sit at different, partly
     // unknown points of the drivetrain — their ratio is not a physical split. Withdrawn until a reference is established.
 
+    /** Left / right share of the rear torque fields; "—" when none is reported: a split nobody measured is not shown (#752). */
     val rearLeftRightBias: String get() {
         val total = totalRearTorque
-        if (total <= 0) return "50/50"
+        if (total <= 0) return "—"
         val l = ((awdLeftTorque / total) * 100).toInt()
         return "$l/${100 - l}"
     }

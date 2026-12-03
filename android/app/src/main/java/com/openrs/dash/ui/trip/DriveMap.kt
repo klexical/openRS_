@@ -1,6 +1,7 @@
 package com.openrs.dash.ui.trip
 
 import com.openrs.dash.ui.units.speed
+import com.openrs.dash.ui.units.speedDelta
 import com.openrs.dash.ui.units.speedUnitText
 import com.openrs.dash.ui.units.boostUnitText
 import com.openrs.dash.ui.units.boostPsi
@@ -43,14 +44,19 @@ import androidx.compose.ui.geometry.Offset
 // DriveMap — Google Maps Compose wrapper with telemetry polyline overlay
 // ═══════════════════════════════════════════════════════════════════════════
 
-enum class ColorMode(val label: String) {
+/**
+ * What the route is coloured by. [label] is the control's short text; [spoken] is its name for a screen reader.
+ * [AXLE_DELTA] is the difference between the rear and the front wheel speeds, named for what it measures: a wheel-speed
+ * difference is not a torque figure and says nothing by itself about the rear drive unit (#749).
+ */
+enum class ColorMode(val label: String, val spoken: String = label) {
     SPEED("SPD"),
     DRIVE_MODE("MODE"),
     BOOST("BOOST"),
     THROTTLE("THRTL"),
     LATERAL_G("G-LAT"),
     OIL_TEMP("TEMP"),
-    AWD("AWD"),
+    AXLE_DELTA("F/R Δ", "rear vs front wheel speed"),
     DYNAMICS("BRAKE")
 }
 
@@ -383,7 +389,8 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
         DriveMode.SPORT.label  -> c.warn     // yellow
         DriveMode.TRACK.label  -> c.ok       // green
         DriveMode.DRIFT.label  -> c.orange   // orange
-        else                   -> c.accent   // cyan — Normal
+        DriveMode.NORMAL.label -> c.accent   // cyan
+        else                   -> c.dim      // not known at the point ("--", #516): never drawn as Normal (#749)
     }
     // #207: no reading, or a reading from another source than the one coloured → Dim; legacy points as recorded
     ColorMode.BOOST -> when (val b = com.openrs.dash.data.StoredBoost.point(point)) {
@@ -407,25 +414,27 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
         else                                  -> c.orange   // orange — high-G
     }
     ColorMode.OIL_TEMP -> when {
-        point.oilTempC < 0   -> c.accent   // cyan — cold / no data
-        point.oilTempC < 90  -> c.ok       // green — warming
+        point.oilTempC <= -90 -> c.dim     // no oil temperature at the point (−99): Dim, as every other mode (#749)
+        point.oilTempC < 90  -> c.ok       // green — warming; a reading below zero is a reading
         point.oilTempC < 110 -> c.warn     // yellow — operating
         else                 -> c.orange   // orange — hot
     }
-    ColorMode.AWD -> if (!point.hasWheelSpeeds()) c.dim else {
-        // Rear-vs-front wheel speed delta: proxy for GKN Twinster engagement
+    ColorMode.AXLE_DELTA -> if (!point.hasWheelSpeeds()) c.dim else {
+        // The rear axle's mean wheel speed against the front's, in km/h as stored. Nothing here is a torque figure
         val frontAvg = (point.wheelSpeedFL + point.wheelSpeedFR) / 2.0
         val rearAvg = (point.wheelSpeedRL + point.wheelSpeedRR) / 2.0
         val delta = kotlin.math.abs(rearAvg - frontAvg)
         when {
-            delta < 0.5 -> c.accent   // cyan — minimal rear drive
-            delta < 2.0 -> c.ok       // green — light vectoring
-            delta < 4.0 -> c.warn     // yellow — active vectoring
-            else        -> c.orange   // orange — heavy torque transfer
+            delta < 0.5 -> c.accent   // cyan
+            delta < 2.0 -> c.ok       // green
+            delta < 4.0 -> c.warn     // yellow
+            else        -> c.orange   // orange
         }
     }
     ColorMode.DYNAMICS -> if (point.lateralGReading() == null || (point.brakeReading() == null && point.longitudinalGReading() == null)) c.dim else {
-        // Composite: brake zones (red/orange) vs cornering (yellow) vs cruise (green)
+        // Composite: brake zones (red/orange) vs cornering (yellow) vs cruise (green).
+        // Negative longitudinal g is read as slowing. On one car's recorded drive it was negative while the car slowed
+        // with the throttle lifted; it is not checked under braking and the sign has no named source (#689)
         val braking = (point.brakeReading() ?: 0.0) > 50 || (point.longitudinalGReading() ?: 0.0) < -0.2
         val cornering = kotlin.math.abs(point.lateralG) > 0.3
         when {
@@ -460,7 +469,10 @@ internal fun colorLegend(mode: ColorMode, prefs: UserPrefs): List<Pair<String, C
         val (a, b) = listOf(90.0, 110.0).map { prefs.displayTemp(it) }
         listOf("<$a" to Ok, "$a–$b" to Warn, "$b+" to Orange)
     }
-    ColorMode.AWD -> listOf("<0.5" to Accent, "0.5-2" to Ok, "2-4" to Warn, "4+" to Orange)
+    ColorMode.AXLE_DELTA -> {
+        val (a, b, c) = listOf(0.5, 2.0, 4.0).map { prefs.speedDelta(it).value }
+        listOf("<$a" to Accent, "$a–$b" to Ok, "$b–$c" to Warn, "$c+" to Orange)
+    }
     ColorMode.DYNAMICS -> listOf("Cruise" to Accent, "Corner" to Ok, "Hard" to Warn, "Brake" to Orange)
 }
 
@@ -478,6 +490,7 @@ private fun boostBand(psi: Double, c: RoutePalette): Color = when {
 internal fun legendLabel(mode: ColorMode, points: List<DrivePointEntity>, oilPtuMapping: String? = null): String {
     if (mode == ColorMode.OIL_TEMP && !com.openrs.dash.data.OilPtuMapping.isCurrent(oilPtuMapping))
         return "${mode.label} · MAP N/R"
+    if (mode == ColorMode.AXLE_DELTA) return mode.spoken.uppercase()   // the legend says what is measured (#749)
     if (mode != ColorMode.BOOST) return mode.label
     com.openrs.dash.data.StoredBoost.primarySource(points)?.let { return it.label }
     return if (points.any { it.boostSource == null }) "BOOST · SRC N/R" else mode.label
@@ -488,6 +501,7 @@ internal fun legendUnit(mode: ColorMode, prefs: UserPrefs): String = when (mode)
     ColorMode.SPEED -> prefs.speedUnitText
     ColorMode.BOOST -> prefs.boostUnitText
     ColorMode.OIL_TEMP -> prefs.tempLabel
+    ColorMode.AXLE_DELTA -> prefs.speedUnitText
     else -> ""
 }
 
