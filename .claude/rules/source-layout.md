@@ -132,6 +132,11 @@ data/
                             frame (returns a finished perf run; the service saves it), an OBD reply (+ the drive's GPS fix),
                             demo ticks. Resets: newConnection (every reading, #600) / userReset / resetPeaks / demoReplay / demoExit.
                             No Room, GPS or recorder; wall clock passed in; tells ThermalReadinessSession through Thermal
+  AutoStopWatch.kt        — Engine auto-stop watch (#799): pure, one per connection, fed by LinkSession from 0x090 / 0x130 /
+                            0x2D8; a stop = a standstill ≥ 5 s with the switch reported on, an auto-stop = the engine read
+                            stopped ≥ 1 s then running inside one. Not checked on a car where start-stop runs
+  AutoStopRecord.kt       — The watch's totals across sessions (two numbers in prefs, read on first use) for GARAGE's tile +
+                            its `ss.stop` / `ss.autostop` event-log lines and SS_STOP / SS_AUTOSTOP session events; nothing in demo
   FuelEconomy.kt          — Real-time fuel economy: 60s rolling window, instant/avg, distance-to-empty
   FuelUsed.kt             — Fuel used from the gauge (#336): a figure only after a drop of 4 steps (0.4 % each); a start on
                             the 100 % clamp moves to the first reading below it; the drive's figure and DRIVE's cell share it.
