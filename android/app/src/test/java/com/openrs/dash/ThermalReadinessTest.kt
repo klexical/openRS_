@@ -264,6 +264,17 @@ class ThermalReadinessTest {
         assertEquals("TEMP CRITICAL", both.state.headline)
     }
 
+    /** Names after the first read mid-sentence: ordinary words lower-case, acronyms keep their capitals ("pTU" was the bug). */
+    @Test
+    fun `several readings past a limit keep PTU and RDU in capitals mid-sentence`() {
+        // A fresh engine per case: a reading that drops back would otherwise add its recovery hold to the line
+        fun reason(vs: VehicleState) = ThermalReadinessEngine().evaluate(vs, street, now, sec * 1000L).reason(celsius)
+        assertEquals("Oil and PTU above critical limit", reason(car(oil = 135.0, ptu = 115.0)))
+        assertEquals("Oil and RDU above critical limit", reason(car(oil = 135.0, rdu = 105.0)))
+        assertEquals("Oil, coolant and PTU above warning limit", reason(car(oil = 125.0, coolant = 108.0, ptu = 100.0)))
+        assertEquals("Oil and left clutch above warning limit", reason(car(oil = 125.0, clutchL = 95.0, clutchR = 60.0)))
+    }
+
     @Test
     fun `clutch recovery is held like the other heat states`() {
         eval(car(clutchL = 122.0, clutchR = 60.0))
