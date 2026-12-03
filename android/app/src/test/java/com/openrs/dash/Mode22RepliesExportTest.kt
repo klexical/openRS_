@@ -1,5 +1,6 @@
 package com.openrs.dash
 
+import com.openrs.dash.diagnostics.EXPORT_SCHEMA_VERSION
 import com.openrs.dash.can.SlcanConnection
 import com.openrs.dash.can.SlcanTransport
 import com.openrs.dash.can.WriteOutcome
@@ -106,7 +107,7 @@ class Mode22RepliesExportTest {
         assertTrue("a run of misses is named", module(json, "PCM").getInt("longestMissRun") >= 1)
         assertTrue("KR2 always answers (a rejection in its own write's time), so it is never the DID named as missed",
             module(json, "PCM").getString("longestMissRunDid") != "03ED")
-        assertEquals("additive: the schema version is unchanged", 1, json.getInt("exportSchemaVersion"))
+        assertEquals("additive: the schema version is unchanged", EXPORT_SCHEMA_VERSION, json.getInt("exportSchemaVersion"))
 
         val pcm = module(json, "PCM")
         val text = DiagnosticReportBuilder.buildSummaryText("t")
