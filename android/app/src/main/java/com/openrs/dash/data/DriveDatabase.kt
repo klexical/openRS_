@@ -303,7 +303,7 @@ data class LapEntity(
 )
 
 // ═══════════════════════════════════════════════════════════════════════════
-// PERFORMANCE RUNS — persisted 0-60 / 0-100 timer results
+// PERFORMANCE RUNS — persisted acceleration timer results (0-60 / 0-100 mph, 0-100 / 100-200 km/h, #469)
 // ═══════════════════════════════════════════════════════════════════════════
 
 @Entity(tableName = "perf_runs")
@@ -317,8 +317,31 @@ data class PerfRunEntity(
     val peakBoostPsi: Double = 0.0,
     val launchRpm: Double = 0.0,
     val densityAltFt: Double? = null,
-    val ambientTempC: Double = -99.0
-)
+    val ambientTempC: Double = -99.0,
+    /** v19 (#469): 0-100 km/h, ms from the start; null = not reached, or a run saved before v19 (never back-filled). */
+    val zeroTo100KmhMs: Long? = null,
+    /** v19 (#469): 0-200 km/h, ms from the start; 100-200 km/h = this − [zeroTo100KmhMs]. Null as above. */
+    val zeroTo200KmhMs: Long? = null,
+) {
+    /** 100-200 km/h; null unless the run has both km/h marks. */
+    val hundredTo200KmhMs: Long? get() = if (zeroTo100KmhMs != null && zeroTo200KmhMs != null) zeroTo200KmhMs - zeroTo100KmhMs else null
+
+    companion object {
+        /** The row saved for a finished run: the one place a [PerformanceTimer.TimerResult] becomes columns. */
+        fun of(run: PerformanceTimer.TimerResult, driveId: Long?, timestamp: Long, ambientTempC: Double) = PerfRunEntity(
+            driveId = driveId,
+            timestamp = timestamp,
+            zeroTo60Ms = run.zeroTo60Ms,
+            zeroTo100Ms = run.zeroTo100Ms,
+            peakRpm = run.peakRpm,
+            peakBoostPsi = 0.0,   // not stored: perf_runs has no source column (#207); exports omit it
+            launchRpm = run.launchRpm,
+            ambientTempC = ambientTempC,
+            zeroTo100KmhMs = run.zeroTo100KmhMs,
+            zeroTo200KmhMs = run.zeroTo200KmhMs,
+        )
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // DRIVE BOOKMARKS — user-placed markers during recording
@@ -586,6 +609,13 @@ interface DriveDao {
     @Query("SELECT MIN(zeroTo100Ms) FROM perf_runs WHERE zeroTo100Ms > 0")
     fun getPersonalBest100Ms(): Long?
 
+    /** #469: null when no saved run reached 100 km/h (runs saved before v19 have no km/h times). */
+    @Query("SELECT MIN(zeroTo100KmhMs) FROM perf_runs WHERE zeroTo100KmhMs > 0")
+    fun getPersonalBest100KmhMs(): Long?
+
+    @Query("SELECT MIN(zeroTo200KmhMs - zeroTo100KmhMs) FROM perf_runs WHERE zeroTo100KmhMs > 0 AND zeroTo200KmhMs > zeroTo100KmhMs")
+    fun getPersonalBest100To200KmhMs(): Long?
+
     @Query("SELECT * FROM perf_runs WHERE zeroTo60Ms = (SELECT MIN(zeroTo60Ms) FROM perf_runs WHERE zeroTo60Ms > 0) LIMIT 1")
     fun getBestPerfRun60(): PerfRunEntity?
 
@@ -629,7 +659,7 @@ interface DriveDao {
         DriveBookmarkEntity::class,
         KnockEventEntity::class
     ],
-    version = 18,
+    version = 19,
     exportSchema = false
 )
 abstract class DriveDatabase : RoomDatabase() {
@@ -955,6 +985,16 @@ abstract class DriveDatabase : RoomDatabase() {
         }
 
         /**
+         * v19 (#469): every run's km/h marks, nullable — a run saved before reads null (not measured), never back-filled.
+         */
+        internal val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE perf_runs ADD COLUMN zeroTo100KmhMs INTEGER")
+                db.execSQL("ALTER TABLE perf_runs ADD COLUMN zeroTo200KmhMs INTEGER")
+            }
+        }
+
+        /**
          * Every migration the app's database is opened with, in order. A new one goes here: a version raised without its
          * migration in this list stops the app at its first start after the update (`GpsFixDetailStorageTest` upgrades
          * an old database through this list).
@@ -962,7 +1002,7 @@ abstract class DriveDatabase : RoomDatabase() {
         internal val MIGRATIONS: Array<Migration> get() = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
             MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
-            MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18,
+            MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19,
         )
 
         /** Old TIP scale (raw / 903.81) → correct (raw / 128). */

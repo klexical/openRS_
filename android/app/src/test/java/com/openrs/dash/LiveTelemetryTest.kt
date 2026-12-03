@@ -174,13 +174,13 @@ class LiveTelemetryTest {
         assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 70.0) }.finishedRun)
     }
 
-    @Test fun `a finished 0-100 run is returned to the caller with the wall clock's time and the ambient reading`() {
+    @Test fun `a finished run is returned to the caller with the wall clock's time and the ambient reading`() {
         lt.showForTest(VehicleState(isConnected = true, ambientTempC = 18.0))
         assertTrue(PerformanceTimer.arm())
         assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 0.0) }.finishedRun)
         assertNull(lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 4.0) }.finishedRun)   // starts the run (3–5 km/h)
         now += 5_000
-        val run = lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 165.0) }.finishedRun
+        val run = lt.onCanFrame(0x130, 50.0) { it.copy(speedKph = 205.0) }.finishedRun   // 200 km/h ends the run (#469)
         assertNotNull(run)
         assertEquals(now, run!!.atMs)
         assertEquals(18.0, run.ambientTempC, 0.0)

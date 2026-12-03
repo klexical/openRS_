@@ -77,7 +77,7 @@ fun PerfPage(vs: VehicleState, p: UserPrefs, onReset: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(CardGap)
     ) {
         PerformanceTimerCard(vs, p)
-        PersonalBestsCard()
+        PersonalBestsCard(p)
         GForceSection(vs, onReset)
         KnockEventsCard(p)
         FuelTrimDriftCard()
@@ -180,19 +180,23 @@ private fun KnockEventsCard(p: UserPrefs) {
 private data class PersonalBests(
     val best60Ms: Long? = null,
     val best100Ms: Long? = null,
+    val best100KmhMs: Long? = null,
+    val best100To200KmhMs: Long? = null,
     val bestLapMs: Long? = null,
     val totalRuns: Int = 0,
     val totalLaps: Int = 0
 )
 
 @Composable
-private fun PersonalBestsCard() {
+private fun PersonalBestsCard(p: UserPrefs) {
     val dao = OpenRSDashApp.instance.driveDb.driveDao()
     val bests by produceState(PersonalBests()) {
         value = withContext(Dispatchers.IO) {
             PersonalBests(
                 best60Ms = dao.getPersonalBest60Ms(),
                 best100Ms = dao.getPersonalBest100Ms(),
+                best100KmhMs = dao.getPersonalBest100KmhMs(),
+                best100To200KmhMs = dao.getPersonalBest100To200KmhMs(),
                 bestLapMs = dao.getPersonalBestLapMs(),
                 totalRuns = dao.getPerfRunCount(),
                 totalLaps = dao.getTotalLapCount()
@@ -219,8 +223,15 @@ private fun PersonalBestsCard() {
         }
 
         Row(Modifier.fillMaxWidth()) {
-            bests.best60Ms?.let { ms -> MiniReadout("0-60 MPH", formatTimerMs(ms), Modifier.weight(1f), valueColor = accent) }
-            bests.best100Ms?.let { ms -> MiniReadout("0-100 MPH", formatTimerMs(ms), Modifier.weight(1f), valueColor = accent) }
+            // The speed unit's pair (#469); runs saved before km/h times were kept have none
+            if (p.speedUnit == UnitIds.KPH) {
+                // Every saved run may predate the km/h times: then the first mark reads "—" rather than an empty row
+                MiniReadout(TIMER_KMH_FIRST, bests.best100KmhMs?.let { formatTimerMs(it) } ?: "\u2014", Modifier.weight(1f), valueColor = accent)
+                bests.best100To200KmhMs?.let { ms -> MiniReadout(TIMER_KMH_SECOND, formatTimerMs(ms), Modifier.weight(1f), valueColor = accent) }
+            } else {
+                bests.best60Ms?.let { ms -> MiniReadout("0-60 MPH", formatTimerMs(ms), Modifier.weight(1f), valueColor = accent) }
+                bests.best100Ms?.let { ms -> MiniReadout("0-100 MPH", formatTimerMs(ms), Modifier.weight(1f), valueColor = accent) }
+            }
             bests.bestLapMs?.let { ms -> MiniReadout("BEST LAP", formatTimerMs(ms), Modifier.weight(1f), valueColor = accent) }
         }
     }
@@ -236,6 +247,10 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs) {
     val result by PerformanceTimer.result.collectAsState()
     val best60 by PerformanceTimer.best60Ms.collectAsState()
     val best100 by PerformanceTimer.best100Ms.collectAsState()
+    val best100Kmh by PerformanceTimer.best100KmhMs.collectAsState()
+    val best100To200Kmh by PerformanceTimer.best100To200KmhMs.collectAsState()
+    // #469: every run times all four marks; the card shows the speed unit's pair
+    val kmh = p.speedUnit == UnitIds.KPH
     val speedMph by PerformanceTimer.currentSpeedMph.collectAsState()
     val accent = LocalThemeAccent.current
     val haptic = LocalHapticFeedback.current
@@ -259,14 +274,14 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Header row
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            // Both targets are mph (PerformanceTimer: 96.56 / 160.93 km/h) whatever the speed unit
-            InstrumentLabel("0-60 MPH · 0-100 MPH TIMER")
-            Spacer(Modifier.weight(1f))
-            // Session best badge
-            best60?.let { ms -> InstrumentMeta("SESSION BEST ${formatTimerMs(ms)}", color = accent) }
+        // A flow row: at large fonts the session best moves under the title instead of breaking one letter per line
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            InstrumentLabel(timerTitle(kmh))
+            // Session best badge: the unit's first mark
+            (if (kmh) best100Kmh else best60)?.let { ms -> InstrumentMeta("SESSION BEST ${formatTimerMs(ms)}", color = accent) }
         }
-        if (p.speedUnit == UnitIds.KPH) InstrumentMeta("TARGETS IN MPH · 0-97 / 0-161 KM/H")
 
         when (timerState) {
             PerformanceTimer.State.IDLE -> TimerIdleRow(vs.isConnected) {
@@ -275,10 +290,10 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs) {
             PerformanceTimer.State.ARMED -> TimerArmedRow {
                 PerformanceTimer.cancel()
             }
-            PerformanceTimer.State.RUNNING -> TimerRunningRow(elapsed, speedMph, p.speedUnit == UnitIds.KPH) {
-                // Persist the 60-only result to Room — only when this tap finished the run: one that closed by itself
+            PerformanceTimer.State.RUNNING -> TimerRunningRow(elapsed, speedMph, kmh) {
+                // Persist the run finished by hand to Room — only when this tap finished the run: one that closed by itself
                 // a moment earlier is already saved through the frame path (#746)
-                val finishResult = if (PerformanceTimer.finishAt60()) PerformanceTimer.result.value else null
+                val finishResult = if (PerformanceTimer.finishAt60(kmh)) PerformanceTimer.result.value else null
                 // Demo runs stay in memory — never persisted with real perf history.
                 if (finishResult != null && !com.openrs.dash.demo.DemoMode.isActive) {
                     val app = com.openrs.dash.OpenRSDashApp.instance
@@ -286,23 +301,15 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs) {
                     Thread {
                         try {
                             app.driveDb.driveDao().insertPerfRun(
-                                com.openrs.dash.data.PerfRunEntity(
-                                    driveId = driveId,
-                                    timestamp = System.currentTimeMillis(),
-                                    zeroTo60Ms = finishResult.zeroTo60Ms,
-                                    zeroTo100Ms = finishResult.zeroTo100Ms,
-                                    peakRpm = finishResult.peakRpm,
-                                    peakBoostPsi = 0.0,   // not stored: no source column (#207); exports omit it
-                                    launchRpm = finishResult.launchRpm,
-                                    ambientTempC = vs.ambientTempC
-                                )
+                                com.openrs.dash.data.PerfRunEntity.of(finishResult, driveId, System.currentTimeMillis(), vs.ambientTempC)
                             )
                         } catch (_: Exception) {}
                     }.start()
                 }
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
             }
-            PerformanceTimer.State.FINISHED -> TimerResultRow(result, best60, best100, p) {
+            PerformanceTimer.State.FINISHED -> TimerResultRow(result, if (kmh) best100Kmh else best60,
+                if (kmh) best100To200Kmh else best100, p) {
                 if (PerformanceTimer.arm()) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
         }
@@ -382,16 +389,18 @@ private fun TimerRunningRow(elapsedMs: Long, speedMph: Double, showKph: Boolean,
                 color = Frost,
                 style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
             )
-            // MPH first — the targets are mph; km/h users also get their unit
-            InstrumentMeta("%.0f".format(speedMph) + " " + UnitText.MPH +
-                if (showKph) " · " + "%.0f".format(speedMph / UnitFactors.KM_TO_MI) + " " + UnitText.KMH else "")
+            // The speed in the speed unit
+            InstrumentMeta(if (showKph) "%.0f".format(speedMph / UnitFactors.KM_TO_MI) + " " + UnitText.KMH
+                else "%.0f".format(speedMph) + " " + UnitText.MPH)
         }
+        // Takes what the time leaves; at large fonts the label shrinks on one line rather than breaking a word
         Box(
-            Modifier.pressClick(pressedScale = 0.95f) { onFinish60() }
+            Modifier.padding(start = 12.dp).weight(1f, fill = false)
+                .pressClick(pressedScale = 0.95f) { onFinish60() }
                 .background(Surf2, RoundedCornerShape(6.dp))
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            MonoLabel("STOP AT 60 MPH", 10.sp, Frost, letterSpacing = 0.4.sp)
+            FitLabel(if (showKph) "STOP AT 100 KM/H" else "STOP AT 60 MPH", 10.sp, Frost, letterSpacing = 0.4.sp)
         }
     }
 }
@@ -406,7 +415,11 @@ private fun TimerResultRow(
 ) {
     if (result == null) return
     val accent = LocalThemeAccent.current
-    val isBest60 = best60 != null && result.zeroTo60Ms == best60
+    val kmh = p.speedUnit == UnitIds.KPH
+    val (first, second) = timerMarks(result, kmh)
+    val firstMs = first.second
+    val secondMs = second.second
+    val isBest60 = best60 != null && firstMs == best60
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // Primary: 0-60 result
@@ -416,9 +429,9 @@ private fun TimerResultRow(
             verticalAlignment = Alignment.Bottom
         ) {
             Column {
-                InstrumentLabel("0-60 MPH")
+                InstrumentLabel(first.first)
                 Text(
-                    formatTimerMs(result.zeroTo60Ms),
+                    firstMs?.let { formatTimerMs(it) } ?: "\u2014",
                     fontFamily = RajdhaniFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 32.sp,
@@ -426,10 +439,10 @@ private fun TimerResultRow(
                     style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                 )
             }
-            result.zeroTo100Ms?.let { ms ->
+            secondMs?.let { ms ->
                 val isBest100 = best100 != null && ms == best100
                 Column(horizontalAlignment = Alignment.End) {
-                    InstrumentLabel("0-100 MPH")
+                    InstrumentLabel(second.first)
                     Text(
                         formatTimerMs(ms),
                         fontFamily = RajdhaniFamily,
@@ -463,6 +476,20 @@ private fun TimerResultRow(
         }
     }
 }
+
+internal const val TIMER_KMH_FIRST = "0-100 KM/H"
+internal const val TIMER_KMH_SECOND = "100-200 KM/H"
+
+/** The timer card's title: mph keeps its own; km/h names the unit once (#469). */
+internal fun timerTitle(kmh: Boolean) = if (kmh) "0-100 · 100-200 KM/H TIMER" else "0-60 MPH · 0-100 MPH TIMER"
+
+/**
+ * The speed unit's pair of a run (#469), label to time: 0-60 / 0-100 mph, or 0-100 / 100-200 km/h. A mark the run never
+ * reached is null — the first shows "—", the second is left out.
+ */
+internal fun timerMarks(r: PerformanceTimer.TimerResult, kmh: Boolean): Pair<Pair<String, Long?>, Pair<String, Long?>> =
+    if (kmh) (TIMER_KMH_FIRST to r.zeroTo100KmhMs) to (TIMER_KMH_SECOND to r.hundredTo200KmhMs)
+    else ("0-60 MPH" to r.zeroTo60Ms) to ("0-100 MPH" to r.zeroTo100Ms)
 
 private fun formatTimerMs(ms: Long): String {
     val seconds = ms / 1000

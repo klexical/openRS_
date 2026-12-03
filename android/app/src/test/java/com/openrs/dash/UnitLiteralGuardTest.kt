@@ -15,8 +15,8 @@ import java.io.File
  *   a format spec or a template and one space ("%.1f bar", "$v ft"), so the Custom Dashboard "bar" cell style,
  *   "SHORT FT" and "5m ago" stay.
  * - Comments are not read. Allowed: `ui/units/` (the formatter), What's New (release notes), `AppSettings.kt` (stored ids
- *   and preference keys, not display), the vector path data in `BrandArt.kt`, and [ALLOWED] — the PERF 0-60 / 0-100 MPH
- *   timer's names (a name, not a unit setting, #469).
+ *   and preference keys, not display), the vector path data in `BrandArt.kt`, and [ALLOWED] — the PERF timer's marks (0-60 / 0-100 MPH,
+ *   0-100 / 100-200 KM/H: names, not a unit setting, #469).
  */
 class UnitLiteralGuardTest {
 
@@ -69,7 +69,7 @@ class UnitLiteralGuardTest {
 
         /** Literals allowed by content: the PERF timer's names (#469). */
         val ALLOWED = setOf("0-60 MPH", "0-100 MPH", "0-60 MPH · 0-100 MPH TIMER", "STOP AT 60 MPH",
-            "TARGETS IN MPH · 0-97 / 0-161 KM/H")
+            "0-100 KM/H", "100-200 KM/H", "0-100 · 100-200 KM/H TIMER", "STOP AT 100 KM/H")
 
         private const val TEMPLATE = "\u0000"
         private val NUMERIC = """(?:%[-+ 0#,]*\d*(?:\.\d+)?[dfs]|$TEMPLATE|\d)"""

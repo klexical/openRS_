@@ -167,16 +167,7 @@ internal class LinkSession(
         if (canId == CanDecoder.ID_ENGINE_RPM && outcome.decoded) rpmSeen = true
 
         val run = outcome.finishedRun ?: return null
-        return PerfRunEntity(
-            driveId = recorder.activeDriveId,
-            timestamp = run.atMs,
-            zeroTo60Ms = run.result.zeroTo60Ms,
-            zeroTo100Ms = run.result.zeroTo100Ms,
-            peakRpm = run.result.peakRpm,
-            peakBoostPsi = 0.0,   // not stored: perf_runs has no source column (#207); exports omit it
-            launchRpm = run.result.launchRpm,
-            ambientTempC = run.ambientTempC,
-        )
+        return PerfRunEntity.of(run.result, recorder.activeDriveId, run.atMs, run.ambientTempC)
     }
 
     companion object {

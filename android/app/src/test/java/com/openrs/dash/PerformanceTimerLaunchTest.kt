@@ -114,10 +114,11 @@ class PerformanceTimerLaunchTest {
 
         frame(0.0); frame(4.0)
         nowMs += 5_000L; frame(97.0)
-        nowMs += 6_000L
-        val hundred = frame(161.0)
+        nowMs += 6_000L; frame(161.0)
+        nowMs += 4_000L
+        val twoHundred = frame(201.0)                // 200 km/h ends the run (#469)
         PerformanceTimer.arm()
-        assertEquals(11_000L, hundred.finishedRun?.zeroTo100Ms)
+        assertEquals(11_000L, twoHundred.finishedRun?.zeroTo100Ms)
         assertNull("a frame that ends nothing hands nothing over", frame(0.0).finishedRun)
     }
 
@@ -136,6 +137,7 @@ class PerformanceTimerLaunchTest {
         nowMs += 5_200L; frame(97.0)
         nowMs += 300L; frame(95.5)
         nowMs += 6_000L; frame(161.0)
+        nowMs += 4_000L; frame(201.0)
         assertEquals(State.FINISHED, PerformanceTimer.state.value)
         assertEquals(11_500L, PerformanceTimer.result.value?.zeroTo100Ms)
     }

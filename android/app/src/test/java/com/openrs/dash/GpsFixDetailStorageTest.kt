@@ -149,9 +149,9 @@ class GpsFixDetailStorageTest {
             .allowMainThreadQueries().build()
         try {
             val dao = upgraded.driveDao()
-            val drive = dao.getRecentDrives().single()                       // Room validates the v18 schema on open
+            val drive = dao.getRecentDrives().single()                       // Room validates the current schema on open
             val old = dao.getPoints(drive.id).single()
-            assertEquals(18, upgraded.openHelper.readableDatabase.version)
+            assertEquals(19, upgraded.openHelper.readableDatabase.version)
             assertEquals(88.0, old.speedKph, 0.0); assertEquals(51.5, old.lat, 0.0)
             assertEquals("never backfilled, never 0", listOf(null, null, null, null, null),
                 listOf(old.gpsAltitudeM, old.gpsMslAltitudeM, old.gpsSpeedMps, old.gpsBearingDeg, old.gpsAccuracyM))
