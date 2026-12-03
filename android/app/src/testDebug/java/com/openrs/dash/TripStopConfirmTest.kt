@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
  * #772 (UI review item 6, the owner's choice of a confirmation over a hold): STOP sat beside PAUSE and ended and saved the
  * drive on one tap. The production [TripPage] in the debug preview's recording state, whose STOP moves the preview to
  * SUMMARY exactly where the real page calls the recorder's stopDrive(): STOP now only asks. KEEP RECORDING (first, and
- * holding the focus) and Back keep the drive; only STOP & SAVE ends it. Both buttons are at least 56 dp tall.
+ * holding the focus) and Back keep the drive; only STOP & SAVE ends it. Both are 48 dp touch targets, as in the delete dialog.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w360dp-h720dp-xxhdpi", application = OpenRSDashApp::class)
@@ -53,14 +53,15 @@ class TripStopConfirmTest {
         assertEquals(TripPreview.Mode.SUMMARY, TripPreview.mode.value)
     }
 
-    @Test fun `the safe choice comes first, holds the focus, and both buttons are large`() = recording {
+    @Test fun `the safe choice comes first, holds the focus, and both buttons are 48 dp targets`() = recording {
         tap("STOP")
         val dialog = windowWith("KEEP RECORDING")!!
         val keep = clickable(nodes(dialog).first { textOf(it) == "KEEP RECORDING" })!!
         val stop = clickable(nodes(dialog).first { textOf(it) == "STOP & SAVE" })!!
-        assertTrue("KEEP RECORDING is above STOP & SAVE (TalkBack reads it first)", keep.boundsInRoot.top < stop.boundsInRoot.top)
+        val order = nodes(dialog).filter { it.id == keep.id || it.id == stop.id }.map { it.id }
+        assertEquals("KEEP RECORDING comes before STOP & SAVE (TalkBack reads it first)", listOf(keep.id, stop.id), order)
         assertEquals("KEEP RECORDING has the focus", true, keep.config.getOrNull(SemanticsProperties.Focused))
-        for (b in listOf(keep, stop)) assertTrue("buttons at least 56 dp tall: ${b.size.height / density} dp",
-            b.size.height / density >= 55.5f)
+        for (b in listOf(keep, stop)) assertTrue("buttons at least 48 dp tall: ${b.size.height / density} dp",
+            b.size.height / density >= 47.5f)
     }
 }

@@ -56,7 +56,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.toggleableState
@@ -1365,46 +1364,29 @@ internal const val STOP_TRIP_CONFIRM = "STOP & SAVE"
 
 /**
  * Asks before STOP ends the drive (#772, the owner's choice of a confirmation over a hold): STOP sits beside PAUSE and a
- * mis-tap in a moving car ended and saved the drive. Built to be used while moving: two full-width 56 dp buttons, the safe
- * one first (TalkBack reads it first) and holding the focus; Back and a tap outside keep the drive too. Only
- * [STOP_TRIP_CONFIRM] calls [onConfirm].
+ * mis-tap in a moving car ended and saved the drive. The same dialog as the saved-drive delete confirmation
+ * ([DeleteTripDialog], the owner's ask): the keep choice first (TalkBack reads it first) and holding the focus; Back and a
+ * tap outside keep the drive too. Only [STOP_TRIP_CONFIRM] calls [onConfirm].
  */
 @Composable
 internal fun StopTripDialog(paused: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    val accent = LocalThemeAccent.current
     val keepFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(Surf)
-                .border(Tokens.CardBorder, Brd, RoundedCornerShape(16.dp))
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            UIText(STOP_TRIP_TITLE, 20.sp, Frost, FontWeight.Bold,
-                modifier = Modifier.semantics { heading() })
-            UIText(STOP_TRIP_TEXT, 15.sp, Mid)
-            Spacer(Modifier.height(4.dp))
-            val shape = RoundedCornerShape(12.dp)
-            Box(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .focusRequester(keepFocus)
-                    .clip(shape)
-                    .background(accent, shape)
-                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onDismiss() },
-                contentAlignment = Alignment.Center
-            ) { MonoText(if (paused) STOP_TRIP_KEEP_PAUSED else STOP_TRIP_KEEP, 15.sp, Bg, FontWeight.Bold) }
-            Box(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                    .clip(shape)
-                    .background(InstrumentFill, shape)
-                    .border(1.dp, Orange.copy(alpha = borderAlpha(0.7f)), shape)
-                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { onConfirm() },
-                contentAlignment = Alignment.Center
-            ) { MonoText(STOP_TRIP_CONFIRM, 15.sp, textColor(Orange), FontWeight.Bold) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Surf,
+        title = { UIText(STOP_TRIP_TITLE, 16.sp, Frost, FontWeight.Bold) },
+        text = { MonoLabel(STOP_TRIP_TEXT, 11.sp, Mid) },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp).focusRequester(keepFocus)) {
+                MonoLabel(if (paused) STOP_TRIP_KEEP_PAUSED else STOP_TRIP_KEEP, 12.sp, Mid, FontWeight.Bold, 0.5.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.heightIn(min = 48.dp)) {
+                MonoLabel(STOP_TRIP_CONFIRM, 12.sp, Orange, FontWeight.Bold, 0.5.sp)
+            }
         }
-    }
+    )
     LaunchedEffect(Unit) { runCatching { keepFocus.requestFocus() } }
 }
 
