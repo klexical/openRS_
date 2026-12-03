@@ -65,6 +65,7 @@ can/
                             value); DTC operations hold the gate while it is on
   AdapterState.kt         — Disconnected / Connecting / Connected / Reconnecting / Idle / Error (sealed, `label` = fixed
                             names for logs — R8 renames the classes) + LinkPhase (OFF/CONNECTING/CONNECTED/RECONNECTING/FAILED)
+  ReceivedFrame.kt        — one frame the connection passes on: ID, data and the session time its line was read (#767)
   SlcanParser.kt          — SLCAN frame tokenizer ('t'=standard, 'T'=extended); exact DLC × 2 data (+4 only when timestamped)
   SlcanFraming.kt         — per-connection framing mode (plain / timestamped, locked from the first 8 frames) + counters
   Mode22Frames.kt         — `Mode22`: request DID / positive DID / NRC helpers + `RawReply` (Frame / AmbiguousNrc) for probe matching
