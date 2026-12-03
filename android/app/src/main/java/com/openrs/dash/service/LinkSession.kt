@@ -109,26 +109,26 @@ internal class LinkSession(
     /**
      * Applies one frame (caller holds ownership); returns a finished perf run to persist, if any. Decoding and its
      * diagnostic frame log stay here, in the connection's frame path; [telemetry] receives the decoded change
-     * (android/docs/adr/0001-live-telemetry-single-writer.md).
+     * (android/docs/adr/0001-live-telemetry-single-writer.md). The frame is logged once, after the update (#764).
      */
     private fun processCanFrame(canId: Int, data: ByteArray, fps: Double): PerfRunEntity? {
         if (DemoMode.isActive) return null   // late frame after demo took over
         onFrameCounted()
-        // Set inside the update lambda, which can run again when another writer got in first: the event is written once,
-        // after the update, from the run that was applied
+        // Set inside the update lambda, which can run again when another writer got in first: the event and the frame's
+        // diagnostic log are written once, after the update, from the run that was applied (#764)
         var modeChange: String? = null
+        var logAs: VehicleState? = null             // the state the frame is logged with; null = not a frame this app decodes
+        var unchanged = false
         var controlChanges: List<CommandLog.Change> = emptyList()
-        var loggedData = ""
         val outcome = telemetry.onCanFrame(canId, fps) { current ->
             modeChange = null
             controlChanges = emptyList()
             val decoded = CanDecoder.decode(canId, data, current)
             when {
                 decoded === current -> {
-                    // Recognized frame, nothing changed (0x040, 0x300, rejected 0x1A4): log it as known and skip
+                    // Recognized frame, nothing changed (0x040, 0x300, rejected 0x1A4): logged as known, and no
                     // peaks/fps copy + emit (#189/#192). Checked before stamping, which would otherwise make a new copy.
-                    val (desc, issue) = CanDecoder.describeUnchanged(canId, data)
-                    DiagnosticLogger.logFrame(canId, data, current, desc, issue)
+                    logAs = current; unchanged = true
                     current
                 }
                 decoded != null -> {
@@ -137,12 +137,21 @@ internal class LinkSession(
                     val updated = CanDecoder.stampFresh(canId, current, decoded, now)
                     modeChange = DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, now)
                     controlChanges = CommandLog.changes(current, updated)
-                    loggedData = DiagnosticLogger.logFrame(canId, data, updated, CanDecoder.describeDecoded(canId, updated, data),
-                        CanDecoder.validateDecoded(canId, updated))
+                    logAs = updated; unchanged = false
                     updated
                 }
-                else -> { DiagnosticLogger.logUnknownFrame(canId, data); null }
+                else -> { logAs = null; null }
             }
+        }
+
+        val logged = logAs
+        // The frame's bytes as the raw log holds them (masked where the log masks), for the event log's change lines (#252)
+        var loggedData = ""
+        when {
+            logged == null -> DiagnosticLogger.logUnknownFrame(canId, data)
+            unchanged -> CanDecoder.describeUnchanged(canId, data).let { (desc, issue) -> DiagnosticLogger.logFrame(canId, data, logged, desc, issue) }
+            else -> loggedData = DiagnosticLogger.logFrame(canId, data, logged, CanDecoder.describeDecoded(canId, logged, data),
+                CanDecoder.validateDecoded(canId, logged))
         }
 
         // #628: log a mode change the app did not ask for (older firmware changed it at start-up unseen)
