@@ -137,22 +137,23 @@ class DataAndLogsSettingsTest {
         openSection()
         assertTrue(LogSettingsText.SECTION in texts())
         assertTrue(selected("30 days")); assertTrue(selected("1 GB"))
-        until("the usage line") { "Using 3 MB of 1 GB · under 1%" in texts() }
+        until("the usage line") { "3 MB of 1 GB" in texts() }
+        assertTrue("with its per cent beside it", "under 1%" in texts())
         assertTrue(LogSettingsText.COVERS in texts())
         click("2 GB")
-        assertTrue("the limit in the line is the staged one", "Using 3 MB of 2 GB · under 1%" in texts())
+        assertTrue("the limit in the line is the staged one", "3 MB of 2 GB" in texts())
     }
 
     /** Before: the usage line, the note, the question and its buttons stood line on line, and the question read as the note's last sentence. */
     @Test fun `the usage line, the note and the clear question stand apart`() {
         openSection()
-        until("the usage line") { "Using 3 MB of 1 GB · under 1%" in texts() }
+        until("the usage line") { "3 MB of 1 GB" in texts() }
         val gap = 6 * 3                                              // 6 dp at xxhdpi
         fun node(text: String) = nodes(dialogView().semanticsOwner.unmergedRootSemanticsNode)
             .first { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { t -> t.text } == text }
         fun top(text: String) = node(text).positionInRoot.y
         fun bottom(text: String) = node(text).let { it.positionInRoot.y + it.size.height }
-        assertTrue("usage to note", top(LogSettingsText.COVERS) - bottom("Using 3 MB of 1 GB · under 1%") >= gap)
+        assertTrue("usage to note", top(LogSettingsText.COVERS) - bottom("3 MB of 1 GB") >= gap)
         assertTrue("note to button", top(LogSettingsText.CLEAR) - bottom(LogSettingsText.COVERS) >= gap)
         click(LogSettingsText.CLEAR)
         assertTrue("note to question", top(LogSettingsText.CLEAR_CONFIRM) - bottom(LogSettingsText.COVERS) >= gap)
@@ -180,13 +181,14 @@ class DataAndLogsSettingsTest {
     @Test fun `a bar shows how full the limit is, and follows the staged limit`() {
         big("openrs_diag_20260101_000001.zip", 509)                      // with the 3 MB one: 512 MB, half of 1 GB
         openSection()
-        until("the usage line") { "Using 512 MB of 1 GB · 50%" in texts() }
+        until("the usage line") { "512 MB of 1 GB" in texts() }
+        assertTrue("50%" in texts())
         assertEquals(0.5f, barFraction()!!, 1e-3f)
         click("2 GB")
-        assertTrue("Using 512 MB of 2 GB · 25%" in texts())
+        assertTrue("512 MB of 2 GB" in texts() && "25%" in texts())
         assertEquals(0.25f, barFraction()!!, 1e-3f)
         click("500 MB")
-        assertTrue("past the staged limit the line says so", "Using 512 MB of 500 MB · 102%" in texts())
+        assertTrue("past the staged limit the figure says so", "512 MB of 500 MB" in texts() && "102%" in texts())
         assertEquals("and the bar is full", 1f, barFraction()!!, 0f)
     }
 
@@ -277,6 +279,6 @@ class DataAndLogsSettingsTest {
         click(LogSettingsText.CLEAR)
         click(LogSettingsText.CLEAR_YES)
         until("the ZIP is deleted") { !zip.exists() }
-        until("the section says it is done") { LogSettingsText.CLEARED in texts() && "Using 0 MB of 1 GB · 0%" in texts() }
+        until("the section says it is done") { LogSettingsText.CLEARED in texts() && "0 MB of 1 GB" in texts() && "0%" in texts() }
     }
 }

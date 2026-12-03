@@ -27,7 +27,9 @@ import androidx.compose.ui.res.imageResource
 import com.openrs.dash.R
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1832,17 +1834,7 @@ private fun DataAndLogsSection(keepDays: Int, onKeepDays: (Int) -> Unit, limitMb
         }
         // Each text stands apart: line on line, the question read as the note's last sentence
         Spacer(Modifier.height(8.dp))
-        usedBytes?.let { used ->
-            // How full the limit is (the owner's ask): the bar, then the same in words. Amber only past the limit,
-            // which a smaller staged limit can show before SAVE
-            LinearProgressIndicator(
-                progress = { LogSettingsText.fraction(used, limitMb) },
-                modifier = Modifier.fillMaxWidth().height(4.dp),
-                color = if (LogSettingsText.overLimit(used, limitMb)) Warn else LocalThemeAccent.current, trackColor = Brd,
-            )
-            Spacer(Modifier.height(6.dp))
-            SettingsNote(LogSettingsText.using(used, limitMb)); Spacer(Modifier.height(6.dp))
-        }
+        usedBytes?.let { used -> LogUsage(used, limitMb); Spacer(Modifier.height(10.dp)) }
         SettingsNote(LogSettingsText.COVERS)
         Spacer(Modifier.height(12.dp))
         if (!asking) {
@@ -1869,6 +1861,43 @@ private fun DataAndLogsSection(keepDays: Int, onKeepDays: (Int) -> Unit, limitMb
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * How full the storage limit is (#767, the owner's ask and form): a label, then what the saved logs take, the limit
+ * and the per cent on the same line, and a slim bar under them on a dark track, with no frame. The bar and the per
+ * cent take the paint accent, amber from [LogSettingsText.WARN_FROM_PCT] and the critical colour from
+ * [LogSettingsText.CRIT_FROM_PCT], which a staged limit shows before SAVE. A large font puts the figures under the
+ * label. The bar says the same as the words: it is the progress the screen reader announces.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LogUsage(usedBytes: Long, limitMb: Int) {
+    val ink = when (LogSettingsText.level(usedBytes, limitMb)) {
+        Level.CRIT -> Orange
+        Level.WARN -> Warn
+        else -> LocalThemeAccent.current
+    }
+    val alert = LogSettingsText.level(usedBytes, limitMb).isAlert
+    val fraction = LogSettingsText.fraction(usedBytes, limitMb)
+    Column(Modifier.fillMaxWidth()) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(LogSettingsText.USAGE, fontSize = 13.sp, color = Frost, fontFamily = ShareTechMono, lineHeight = 17.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(LogSettingsText.usedOf(usedBytes, limitMb), fontSize = 12.sp, color = Mid, fontFamily = ShareTechMono, lineHeight = 17.sp)
+                Text(LogSettingsText.percent(usedBytes, limitMb), fontSize = 12.sp, color = if (alert) textColor(ink) else Frost,
+                    fontFamily = ShareTechMono, fontWeight = if (alert) FontWeight.Bold else FontWeight.Medium, lineHeight = 17.sp, maxLines = 1, softWrap = false)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier.fillMaxWidth().height(5.dp).background(Brd, RoundedCornerShape(3.dp))
+                .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }
+        ) {
+            // A little use still shows: the fill is never narrower than it is tall
+            if (usedBytes > 0) Box(Modifier.widthIn(min = 5.dp).fillMaxWidth(fraction).height(5.dp).background(ink, RoundedCornerShape(3.dp)))
         }
     }
 }

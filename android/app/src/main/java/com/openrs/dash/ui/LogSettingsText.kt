@@ -1,8 +1,8 @@
 package com.openrs.dash.ui
 
 /**
- * The words of Settings → "Data & logs" (#767). The option labels, "Using X of Y" and the four texts below them are the
- * owner's wording; change one only on the owner's word. Sizes are binary (1 GB = 1024 MB), the same count the storage limit is applied with.
+ * The words of Settings → "Data & logs" (#767). The option labels, the usage row ("Saved logs", "X of Y", the per cent
+ * and the bar's two levels) and the four texts below them are the owner's; change one only on the owner's word. Sizes are binary (1 GB = 1024 MB), the same count the storage limit is applied with.
  */
 internal object LogSettingsText {
     const val SECTION = "DATA & LOGS"
@@ -52,10 +52,24 @@ internal object LogSettingsText {
     fun fraction(usedBytes: Long, limitMb: Int): Float =
         if (limitMb <= 0) 0f else (usedBytes.toDouble() / (limitMb * 1024.0 * 1024)).coerceIn(0.0, 1.0).toFloat()
 
-    fun overLimit(usedBytes: Long, limitMb: Int): Boolean = usedBytes > limitMb * 1024L * 1024
+    /** From here the usage bar is amber, and from [CRIT_FROM_PCT] the critical colour (the owner's levels; not taken from any other product). */
+    const val WARN_FROM_PCT = 75
+    const val CRIT_FROM_PCT = 90
 
-    fun using(usedBytes: Long, limitMb: Int): String =
-        "Using ${size(usedBytes)} of ${limitLabel(limitMb)} · ${percent(usedBytes, limitMb)}"
+    /** The usage bar's state by how full the limit is: NORMAL, WARN from [WARN_FROM_PCT] per cent, CRIT from [CRIT_FROM_PCT]. */
+    fun level(usedBytes: Long, limitMb: Int): Level {
+        val limit = limitMb * 1024L * 1024
+        if (usedBytes <= 0 || limit <= 0) return Level.NORMAL
+        val pct = usedBytes * 100 / limit
+        return when {
+            pct >= CRIT_FROM_PCT -> Level.CRIT
+            pct >= WARN_FROM_PCT -> Level.WARN
+            else -> Level.NORMAL
+        }
+    }
+
+    const val USAGE = "Saved logs"
+    fun usedOf(usedBytes: Long, limitMb: Int): String = "${size(usedBytes)} of ${limitLabel(limitMb)}"
 
     // SAVE with a shorter time or a smaller limit that deletes logs now asks first (the owner's decision)
     const val SAVE_DELETES_TITLE = "Delete saved logs?"

@@ -210,6 +210,6 @@ paths:
     (`SavedLogs.deletedBySaving`, a dry run of the same rules, `LogStorage.wouldRemove`); CANCEL saves nothing. A
     setting that deletes nothing more, or a looser one, saves at once. Any new setting that deletes saved logs when
     stored asks the same way.
-  - The section's words, its help texts, both questions and the usage line with its bar are the owner's
+  - The section's words, its help texts, both questions and the usage row (its label, its form and the bar's amber and critical levels) are the owner's
     (`LogSettingsText`): change one only on the owner's word. Not run on a phone or an emulator (`LogStorageTest`,
     `SavedLogsExportTest`, `DataAndLogsSettingsTest`)
