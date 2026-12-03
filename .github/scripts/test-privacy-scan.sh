@@ -276,6 +276,69 @@ repo; g checkout -q -b feature; put "$ID1.gz" '\x1f\x8b\x08\x00'; commit "a gzip
 run 1 "a compressed file's path that matches the list is withheld" \
   "compressed file (gzip) (a path that matches the list, withheld)"
 
+# ── screenshot-test goldens: plain PNGs in the goldens folder pass without the OK, nothing else does ─────────────────
+GD=android/app/src/testDebug/screenshots
+mkpng() { # mkpng <path> [<how>]: a small RGBA PNG as Roborazzi writes it (IHDR, IDAT, IEND), or one spoiled by <how>
+  mkdir -p "$(dirname "$T/r/$1")"
+  python3 -I - "$T/r/$1" "${2:-plain}" "$ID2" <<'PY'
+import struct, sys, zlib
+out, how, ident = sys.argv[1], sys.argv[2], sys.argv[3].encode()
+w, h = 8, 3
+color, depth, lace = (0, 8, 0) if how == "gray" else ((6, 16, 0) if how == "deep" else (6, 8, 1 if how == "interlace" else 0))
+raw = b"".join(b"\0" + bytes(range(r * 32, r * 32 + 32)) for r in range(h))
+if how == "ident": raw = b"\0" + ident[:32].ljust(32, b"x") + raw[33:]
+if how == "filter": raw = b"\x07" + raw[1:]
+z = zlib.compress(raw, 0 if how == "ident" else 9)
+if how == "ztail": z += b"tail bytes"
+if how == "rows": z = zlib.compress(raw + b"\0" * 33)
+def chunk(t, d, bad=False):
+    c = zlib.crc32(t + d) ^ (1 if bad else 0)
+    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", c)
+p = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, depth, color, 0, 0, lace))
+if how == "text": p += chunk(b"tEXt", b"Comment\0hello")
+if how == "ztxt": p += chunk(b"zTXt", b"Comment\0\0" + zlib.compress(b"hello"))
+if how == "private": p += chunk(b"prVt", b"hello")
+p += chunk(b"IDAT", z[:5]) + chunk(b"IDAT", z[5:], how == "crc") + chunk(b"IEND", b"")
+if how == "after": p += b"after the end"
+open(out, "wb").write(p)
+PY
+  g add -- "$1"
+}
+repo; g checkout -q -b feature; mkpng "$GD/drive_font1_0.png"; mkpng "$GD/trip-2_font2.0.png"; commit "re-record two goldens"
+run 0 "two plain goldens in the goldens folder pass without the OK" "; ok label needed no; " \
+  "; test screenshots passed by rule 2; " "0 finding(s) in all"
+repo; g checkout -q -b feature; mkpng "$GD/drive_font1_0.png"; commit "a golden"; mkpng "$GD/drive_font1_0.png" ztail; commit "a golden changed"
+run 1 "a golden changed again by a later commit is judged commit by commit" "FINDING $(c12): compressed file (PNG) $GD/drive_font1_0.png"
+for how in text ztxt private after crc ztail rows filter gray deep interlace; do
+  repo; g checkout -q -b feature; mkpng "$GD/drive_font1_0.png" "$how"; commit "a golden, $how"
+  run 1 "a golden with $how needs the OK" "FINDING $(c12): compressed file (PNG) $GD/drive_font1_0.png (needs a reviewer's OK" \
+    "; ok label needed yes; " "; test screenshots passed by rule 0; "
+done
+for p in "$GD/sub/drive.png" "${GD}2/drive.png" "x/$GD/drive.png" "android/app/src/test/screenshots/drive.png" \
+    "android/app/src/testDebug/drive.png" "$GD/drive.PNG" "$GD/drive.png.png.gz" "$GD/.png" "$GD/-drive.png" \
+    "$GD/drive png.png" "assets/screenshots/drive.png"; do
+  repo; g checkout -q -b feature; mkpng "$p"; commit "a PNG outside the rule"
+  run 1 "a plain PNG at $p needs the OK" "FINDING $(c12): compressed file (PNG)" "; ok label needed yes; "
+done
+repo; g checkout -q -b feature; mkpng "$GD/drive_font1_0.png" ident; commit "a golden whose pixels spell an identifier"
+run 1 "a golden is still read whole against the list" "FINDING $(c12): binary content $GD/drive_font1_0.png" \
+  "; ok label needed no; "
+repo; g checkout -q -b feature; mkpng "$GD/drive_font1_0.png"; chmod +x "$T/r/$GD/drive_font1_0.png"; g add -- "$GD"
+commit "an executable golden"
+run 1 "a golden that is not a plain file (mode 100755) needs the OK" "FINDING $(c12): compressed file (PNG) $GD/drive_font1_0.png"
+repo; g checkout -q -b feature; mkpng "$GD/drive_font1_0.png"; put "$GD/notes.gz" '\x1f\x8b\x08\x00'; commit "a golden and a gzip"
+run 1 "a golden does not carry another file in the same folder" "FINDING $(c12): compressed file (gzip) $GD/notes.gz" \
+  "; test screenshots passed by rule 1; "
+repo; g checkout -q -b feature; mkpng "$GD/drive_font1_0.png"; commit "a golden"
+BODY='![shot](https://example.com/x.png)' run 1 "a golden does not excuse an image in the PR text" "; ok label needed yes; "
+repo; g checkout -q -b feature; mkpng "$GD/drive_font1_0.png"; commit "a golden"
+(cd "$T/r" && unset GITHUB_EVENT_PATH GITHUB_ACTIONS && PRIVACY_IDENTIFIERS=$LISTV GITLEAKS=$STUB bash "$SCAN" --history "$(sha HEAD)") > "$OUT" 2>&1
+expect 1 "the history scan still lists a golden for a reviewer" $? "files for a reviewer (binary, compressed, ZIP members, embedded images) 1"
+# a tripwire: the goldens rule is one fixed folder; widening it is a change this test makes someone read
+rx="readonly GOLDEN_RE='^android/app/src/testDebug/screenshots/[A-Za-z0-9_][A-Za-z0-9_.-]*\\.png\$'"
+n=$(grep -c -F -x -e "$rx" "$SCAN"); u=$(grep -c 'GOLDEN_RE' "$SCAN")
+: > "$OUT"; [ "$n" = 1 ] && [ "$u" = 3 ]; expect 0 "the goldens folder is the one fixed pattern, named once and used once (found $n, $u)" $?
+
 # ── binary to text, UTF-16, MAC and VIN spellings ──────────────────────────────────────────────────────────────────
 repo; put b.dat 'x\000y\n'; commit "binary on main"; g checkout -q -b feature; put b.dat "now text with $ID1\n"; commit "to text"
 run 1 "a file that turns from binary to text is read whole (git sees binary on either side)" "FINDING $(c12): binary content b.dat"
