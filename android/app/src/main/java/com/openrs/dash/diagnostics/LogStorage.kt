@@ -34,6 +34,10 @@ internal object LogStorage {
 
     /** The user's two limits. [keepMs] null = "Until storage is full". */
     data class Policy(val keepMs: Long?, val limitBytes: Long) {
+        /** This policy can delete something [other] keeps: a shorter time, or a smaller limit. */
+        fun tighterThan(other: Policy): Boolean =
+            (keepMs != null && (other.keepMs == null || keepMs < other.keepMs)) || limitBytes < other.limitBytes
+
         companion object {
             fun of(keepDays: Int, limitMb: Int) = Policy(if (keepDays <= 0) null else keepDays * DAY_MS, limitMb * MIB)
         }
@@ -113,10 +117,19 @@ internal object LogStorage {
      * The same with the running session asked for again before each deletion: a session that starts while a check is
      * under way is in the folder's listing but was not the running one when the check began.
      */
-    fun enforce(dir: File, policy: Policy, nowMs: Long, running: () -> Running): Removed {
+    fun enforce(dir: File, policy: Policy, nowMs: Long, running: () -> Running): Removed = apply(dir, policy, nowMs, running, dryRun = false)
+
+    /**
+     * What [enforce] would delete with [policy] at [nowMs], deleting nothing: the same rules on one reading of the
+     * folder. For the question SAVE asks before a tighter setting deletes logs.
+     */
+    fun wouldRemove(dir: File, policy: Policy, nowMs: Long, running: Running = Running()): Removed =
+        apply(dir, policy, nowMs, { running }, dryRun = true)
+
+    private fun apply(dir: File, policy: Policy, nowMs: Long, running: () -> Running, dryRun: Boolean): Removed {
         var removed = Removed()
         val all = items(dir).toMutableList()
-        fun drop(item: Item) { removed += delete(item); all.remove(item) }
+        fun drop(item: Item) { removed += if (dryRun) Removed(1, item.bytes) else delete(item); all.remove(item) }
         val newestOfKind = listOf(Kind.RAW_LOG, Kind.EVENT_LOG).mapNotNull { k -> all.filter { it.kind == k }.maxByOrNull { it.newestMs }?.path }
 
         if (policy.keepMs != null) {
@@ -143,6 +156,7 @@ internal object LogStorage {
             if (!running().holds(oldest)) drop(oldest)
         }
 
+        if (dryRun) return removed
         // An event log deleted by its own count rule leaves its marker behind
         File(dir, EventLog.DIR).listFiles { f -> f.name.endsWith(".$EXPORTED_MARK") }.orEmpty()
             .filter { m -> !File(m.parentFile, m.nameWithoutExtension + ".jsonl").exists() }.forEach { it.delete() }

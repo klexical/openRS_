@@ -184,6 +184,11 @@ fun SettingsDialog(
     var maxDiagZips     by remember { mutableStateOf(current.maxDiagZips.toString()) }
     var logKeepDays     by remember { mutableStateOf(current.logKeepDays) }
     var logLimitMb      by remember { mutableStateOf(current.logStorageLimitMb) }
+    // #767: SAVE with a shorter "Keep logs for" or a smaller "Storage limit" that deletes logs now asks first.
+    // The size to be deleted and the save itself, held while the question is open
+    var saveDeletes     by remember { mutableStateOf<Pair<Long, () -> Unit>?>(null) }
+    var saveChecking    by remember { mutableStateOf(false) }
+    val saveScope = rememberCoroutineScope()
     var autoRecordDrives by remember { mutableStateOf(current.autoRecordDrives) }
     var autoScanDtcs    by remember { mutableStateOf(current.autoScanDtcs) }
     var maxSavedDrives  by remember { mutableStateOf(current.maxSavedDrives.toString()) }
@@ -1097,6 +1102,10 @@ fun SettingsDialog(
                 )
             }
 
+            saveDeletes?.let { (bytes, commit) ->
+                SaveDeletesLogsDialog(bytes, onConfirm = { saveDeletes = null; commit() }, onDismiss = { saveDeletes = null })
+            }
+
             // ── Action buttons ───────────────────────────────────────────────
             // The version lives in the strip at the top of the body — the footer is only the actions,
             // which leaves the settings more room on short screens.
@@ -1210,7 +1219,9 @@ fun SettingsDialog(
                             maxDrives == null || maxDrives < 1 -> error = "Max drives must be ≥ 1"
                             edgeShiftLight && (shiftRpm == null || shiftRpm !in 1000..9000) -> error = "Shift RPM must be 1000–9000"
                             thermalErrors.isNotEmpty() -> error = "THERMAL: fix the highlighted custom values"
+                            saveChecking -> Unit      // the logs are being read for the question below
                             else -> {
+                              val commit = {
                                 AppSettings.save(ctx, host, p)
                                 bleDraft.commit(save = { a, n -> AppSettings.saveBleDevice(ctx, a, n) },
                                     clear = { AppSettings.clearBleDevice(ctx) })
@@ -1259,6 +1270,24 @@ fun SettingsDialog(
                                 // #767: a shorter "Keep logs for" or a smaller "Storage limit" applies now
                                 com.openrs.dash.diagnostics.SavedLogs.request()
                                 onDismiss()
+                              }
+                              val staged = com.openrs.dash.diagnostics.LogStorage.Policy.of(logKeepDays, logLimitMb)
+                              val saved = com.openrs.dash.diagnostics.LogStorage.Policy.of(current.logKeepDays, current.logStorageLimitMb)
+                              if (!staged.tighterThan(saved)) commit()
+                              else {
+                                  // Only a tighter setting can delete more: how much is read off the main thread, and a
+                                  // read that fails saves without a question, as before
+                                  saveChecking = true
+                                  val appCtx = ctx.applicationContext
+                                  val keep = logKeepDays; val limit = logLimitMb
+                                  saveScope.launch {
+                                      val bytes = withContext(Dispatchers.IO) {
+                                          runCatching { com.openrs.dash.diagnostics.SavedLogs.deletedBySaving(appCtx, keep, limit) }.getOrDefault(0L)
+                                      }
+                                      saveChecking = false
+                                      if (bytes > 0) saveDeletes = bytes to commit else commit()
+                                  }
+                              }
                             }
                         }
                     },
@@ -1803,7 +1832,17 @@ private fun DataAndLogsSection(keepDays: Int, onKeepDays: (Int) -> Unit, limitMb
         }
         // Each text stands apart: line on line, the question read as the note's last sentence
         Spacer(Modifier.height(8.dp))
-        usedBytes?.let { SettingsNote(LogSettingsText.using(it, limitMb)); Spacer(Modifier.height(6.dp)) }
+        usedBytes?.let { used ->
+            // How full the limit is (the owner's ask): the bar, then the same in words. Amber only past the limit,
+            // which a smaller staged limit can show before SAVE
+            LinearProgressIndicator(
+                progress = { LogSettingsText.fraction(used, limitMb) },
+                modifier = Modifier.fillMaxWidth().height(4.dp),
+                color = if (LogSettingsText.overLimit(used, limitMb)) Warn else LocalThemeAccent.current, trackColor = Brd,
+            )
+            Spacer(Modifier.height(6.dp))
+            SettingsNote(LogSettingsText.using(used, limitMb)); Spacer(Modifier.height(6.dp))
+        }
         SettingsNote(LogSettingsText.COVERS)
         Spacer(Modifier.height(12.dp))
         if (!asking) {
@@ -1832,6 +1871,31 @@ private fun DataAndLogsSection(keepDays: Int, onKeepDays: (Int) -> Unit, limitMb
             }
         }
     }
+}
+
+/**
+ * Asks before SAVE stores a "Keep logs for" or "Storage limit" that deletes saved logs now (#767, the owner's decision),
+ * in the form of TRIP's delete question: only DELETE calls [onConfirm]; CANCEL, Back and a tap outside call [onDismiss]
+ * and nothing is saved.
+ */
+@Composable
+private fun SaveDeletesLogsDialog(bytes: Long, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Surf,
+        title = { UIText(LogSettingsText.SAVE_DELETES_TITLE, 16.sp, Frost, FontWeight.Bold) },
+        text = { MonoLabel(LogSettingsText.saveDeletes(bytes), 11.sp, Mid) },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                MonoLabel(LogSettingsText.SAVE_DELETES_NO, 12.sp, Mid, FontWeight.Bold, 0.5.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.heightIn(min = 48.dp)) {
+                MonoLabel(LogSettingsText.SAVE_DELETES_YES, 12.sp, Orange, FontWeight.Bold, 0.5.sp)
+            }
+        },
+    )
 }
 
 /** Explanatory text under a setting — one size and colour for every note (were 9–10 sp). */

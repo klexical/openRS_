@@ -1,8 +1,8 @@
 package com.openrs.dash.ui
 
 /**
- * The words of Settings → "Data & logs" (#767). The option labels and "Using X of Y" are the owner's wording; change
- * one only on the owner's word. Sizes are binary (1 GB = 1024 MB), the same count the storage limit is applied with.
+ * The words of Settings → "Data & logs" (#767). The option labels, "Using X of Y" and the four texts below them are the
+ * owner's wording; change one only on the owner's word. Sizes are binary (1 GB = 1024 MB), the same count the storage limit is applied with.
  */
 internal object LogSettingsText {
     const val SECTION = "DATA & LOGS"
@@ -10,8 +10,8 @@ internal object LogSettingsText {
     const val LIMIT = "Storage limit"
     const val CLEAR = "Clear saved logs"
     const val KEEP_FOREVER = "Until storage is full"
-    const val KEEP_HELP = "Saved logs older than this are deleted. A log that was never exported stays until the " +
-        "storage limit needs its space."
+    const val KEEP_HELP = "Saved logs older than this are deleted. A log that was never put into an export stays " +
+        "until the storage limit needs its space."
     const val LIMIT_HELP = "Past this size the oldest saved logs are deleted, exported ones first. Recording never stops for it."
     const val COVERS = "Logs are the raw logs, event logs, saved export ZIPs, crash files, connection history and " +
         "fault-scan history. Saved drives are never deleted here."
@@ -37,5 +37,31 @@ internal object LogSettingsText {
         }
     }
 
-    fun using(usedBytes: Long, limitMb: Int): String = "Using ${size(usedBytes)} of ${limitLabel(limitMb)}"
+    /**
+     * How much of the limit is used, in whole per cent, rounded down so a figure is never one the logs have not
+     * reached: "30%", "under 1%" for anything above nothing, above 100 while a limit is smaller than what is saved.
+     */
+    fun percent(usedBytes: Long, limitMb: Int): String {
+        val limit = limitMb * 1024L * 1024
+        if (usedBytes <= 0 || limit <= 0) return "0%"
+        val pct = usedBytes * 100 / limit
+        return if (pct < 1) "under 1%" else "$pct%"
+    }
+
+    /** The filled part of the usage bar, 0 to 1: a full bar from the limit up. */
+    fun fraction(usedBytes: Long, limitMb: Int): Float =
+        if (limitMb <= 0) 0f else (usedBytes.toDouble() / (limitMb * 1024.0 * 1024)).coerceIn(0.0, 1.0).toFloat()
+
+    fun overLimit(usedBytes: Long, limitMb: Int): Boolean = usedBytes > limitMb * 1024L * 1024
+
+    fun using(usedBytes: Long, limitMb: Int): String =
+        "Using ${size(usedBytes)} of ${limitLabel(limitMb)} · ${percent(usedBytes, limitMb)}"
+
+    // SAVE with a shorter time or a smaller limit that deletes logs now asks first (the owner's decision)
+    const val SAVE_DELETES_TITLE = "Delete saved logs?"
+    const val SAVE_DELETES_YES = "DELETE"
+    const val SAVE_DELETES_NO = "CANCEL"
+    fun saveDeletes(bytes: Long): String =
+        if (bytes < 1024L * 1024) "Saving these settings deletes under 1 MB of saved logs now."
+        else "Saving these settings deletes about ${size(bytes)} of saved logs now."
 }

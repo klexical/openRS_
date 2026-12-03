@@ -137,22 +137,22 @@ class DataAndLogsSettingsTest {
         openSection()
         assertTrue(LogSettingsText.SECTION in texts())
         assertTrue(selected("30 days")); assertTrue(selected("1 GB"))
-        until("the usage line") { "Using 3 MB of 1 GB" in texts() }
+        until("the usage line") { "Using 3 MB of 1 GB · under 1%" in texts() }
         assertTrue(LogSettingsText.COVERS in texts())
         click("2 GB")
-        assertTrue("the limit in the line is the staged one", "Using 3 MB of 2 GB" in texts())
+        assertTrue("the limit in the line is the staged one", "Using 3 MB of 2 GB · under 1%" in texts())
     }
 
     /** Before: the usage line, the note, the question and its buttons stood line on line, and the question read as the note's last sentence. */
     @Test fun `the usage line, the note and the clear question stand apart`() {
         openSection()
-        until("the usage line") { "Using 3 MB of 1 GB" in texts() }
+        until("the usage line") { "Using 3 MB of 1 GB · under 1%" in texts() }
         val gap = 6 * 3                                              // 6 dp at xxhdpi
         fun node(text: String) = nodes(dialogView().semanticsOwner.unmergedRootSemanticsNode)
             .first { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { t -> t.text } == text }
         fun top(text: String) = node(text).positionInRoot.y
         fun bottom(text: String) = node(text).let { it.positionInRoot.y + it.size.height }
-        assertTrue("usage to note", top(LogSettingsText.COVERS) - bottom("Using 3 MB of 1 GB") >= gap)
+        assertTrue("usage to note", top(LogSettingsText.COVERS) - bottom("Using 3 MB of 1 GB · under 1%") >= gap)
         assertTrue("note to button", top(LogSettingsText.CLEAR) - bottom(LogSettingsText.COVERS) >= gap)
         click(LogSettingsText.CLEAR)
         assertTrue("note to question", top(LogSettingsText.CLEAR_CONFIRM) - bottom(LogSettingsText.COVERS) >= gap)
@@ -165,10 +165,96 @@ class DataAndLogsSettingsTest {
         assertTrue(selected("7 days")); assertFalse(selected("30 days"))
         assertEquals("staged only", AppSettings.DEFAULT_LOG_KEEP_DAYS, UserPrefsStore.prefs.value.logKeepDays)
         click("SAVE")
-        assertEquals(1, dismissed)
+        // A shorter time is checked against the logs first (off the main thread); nothing here is old enough to go
+        until("saved with no question") { dismissed == 1 }
         assertEquals(7, UserPrefsStore.prefs.value.logKeepDays)
         assertEquals(2048, UserPrefsStore.prefs.value.logStorageLimitMb)
         assertEquals(7, AppSettings.getLogKeepDays(ctx)); assertEquals(2048, AppSettings.getLogStorageLimitMb(ctx))
+    }
+
+    // ── the usage bar ───────────────────────────────────────────────────────
+
+    private fun barFraction(): Float? = nodes(dialogView().semanticsOwner.unmergedRootSemanticsNode)
+        .firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo) }?.current
+
+    @Test fun `a bar shows how full the limit is, and follows the staged limit`() {
+        big("openrs_diag_20260101_000001.zip", 509)                      // with the 3 MB one: 512 MB, half of 1 GB
+        openSection()
+        until("the usage line") { "Using 512 MB of 1 GB · 50%" in texts() }
+        assertEquals(0.5f, barFraction()!!, 1e-3f)
+        click("2 GB")
+        assertTrue("Using 512 MB of 2 GB · 25%" in texts())
+        assertEquals(0.25f, barFraction()!!, 1e-3f)
+        click("500 MB")
+        assertTrue("past the staged limit the line says so", "Using 512 MB of 500 MB · 102%" in texts())
+        assertEquals("and the bar is full", 1f, barFraction()!!, 0f)
+    }
+
+    // ── SAVE asks before it deletes ─────────────────────────────────────────
+
+    /** A made-up ZIP of [mb] MB, old enough for the limits to delete (a ZIP younger than an hour never is). */
+    private fun big(name: String, mb: Long, ageMs: Long = 2 * 60 * 60 * 1000L) = File(logs, name).also {
+        RandomAccessFile(it, "rw").use { r -> r.setLength(mb * 1024 * 1024) }
+        it.setLastModified(System.currentTimeMillis() - ageMs)
+    }
+
+    /** Every Compose window's texts: the question is a dialog window of its own, above Settings. */
+    private fun roots(): List<ViewRootForTest> {
+        fun find(v: View): ViewRootForTest? = v as? ViewRootForTest
+            ?: (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
+        return windows().filter { it.isAttachedToWindow }.mapNotNull { find(it) }
+    }
+    private fun allTexts(): List<String> = roots().flatMap { r -> nodes(r.semanticsOwner.unmergedRootSemanticsNode) }
+        .mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { t -> t.text } }
+    /** Taps [text] in the topmost window that has it: Settings has a CANCEL of its own under the question's. */
+    private fun clickAnywhere(text: String) {
+        val n = roots().asReversed().flatMap { r -> nodes(r.semanticsOwner.unmergedRootSemanticsNode) }
+            .firstOrNull { it.config.getOrNull(SemanticsActions.OnClick) != null && textOf(it) == text } ?: error("nothing to tap: $text")
+        n.config[SemanticsActions.OnClick].action!!.invoke()
+        idle(40)
+    }
+    private val question = "Saving these settings deletes about 600 MB of saved logs now."
+
+    @Test fun `SAVE with a smaller limit that deletes logs asks first - CANCEL saves and deletes nothing, DELETE does both`() {
+        val old = big("openrs_diag_20260101_000001.zip", 600)
+        openSection()
+        click("500 MB")
+        click("SAVE")
+        until("the question, with the size") { question in allTexts() }
+        assertTrue(LogSettingsText.SAVE_DELETES_TITLE in allTexts())
+        assertEquals("nothing is saved by SAVE's first tap", AppSettings.DEFAULT_LOG_STORAGE_LIMIT_MB, AppSettings.getLogStorageLimitMb(ctx))
+        assertTrue(old.exists()); assertEquals(0, dismissed)
+
+        clickAnywhere(LogSettingsText.SAVE_DELETES_NO)
+        until("the question is gone") { question !in allTexts() }
+        assertEquals(AppSettings.DEFAULT_LOG_STORAGE_LIMIT_MB, AppSettings.getLogStorageLimitMb(ctx))
+        assertTrue("CANCEL deletes nothing", old.exists())
+        assertEquals("and Settings stays open with the choice still staged", 0, dismissed)
+        assertTrue(selected("500 MB"))
+
+        click("SAVE")
+        until("the question again") { question in allTexts() }
+        clickAnywhere(LogSettingsText.SAVE_DELETES_YES)
+        until("saved") { dismissed == 1 }
+        assertEquals(500, AppSettings.getLogStorageLimitMb(ctx)); assertEquals(500, UserPrefsStore.prefs.value.logStorageLimitMb)
+    }
+
+    @Test fun `SAVE with a shorter time that deletes an old export asks first`() {
+        big("openrs_diag_20260101_000001.zip", 40, ageMs = 10L * 24 * 60 * 60 * 1000)      // ten days old
+        openSection()
+        click("3 days")
+        click("SAVE")
+        until("the question") { "Saving these settings deletes about 40 MB of saved logs now." in allTexts() }
+        assertEquals(AppSettings.DEFAULT_LOG_KEEP_DAYS, AppSettings.getLogKeepDays(ctx))
+    }
+
+    @Test fun `SAVE with a larger limit or a longer time never asks`() {
+        big("openrs_diag_20260101_000001.zip", 600)
+        openSection()
+        click("2 GB"); click("90 days")
+        click("SAVE")
+        assertEquals("saved at once", 1, dismissed)
+        assertEquals(2048, AppSettings.getLogStorageLimitMb(ctx)); assertEquals(90, AppSettings.getLogKeepDays(ctx))
     }
 
     @Test fun `until storage is full is stored as no age limit`() {
@@ -191,6 +277,6 @@ class DataAndLogsSettingsTest {
         click(LogSettingsText.CLEAR)
         click(LogSettingsText.CLEAR_YES)
         until("the ZIP is deleted") { !zip.exists() }
-        until("the section says it is done") { LogSettingsText.CLEARED in texts() && "Using 0 MB of 1 GB" in texts() }
+        until("the section says it is done") { LogSettingsText.CLEARED in texts() && "Using 0 MB of 1 GB · 0%" in texts() }
     }
 }

@@ -200,8 +200,16 @@ paths:
     neither rule, only kept to the newest 20.
   - **Exported** is a mark beside the session carrying the session's last write as read just before the copy, so it
     is compared with the session's own file times and never with the clock; a ZIP cut short marks nothing and is
-    deleted. A new export path that copies a session's log marks it the same way (`DiagnosticExporter.zipWritten`).
+    deleted. A ZIP written whole marks its sessions whether or not it was then shared: the app cannot tell whether a
+    share finished (the owner's rule; the help text says "put into an export"). A new export path that copies a
+    session's log marks it the same way (`DiagnosticExporter.zipWritten`).
   - **Clear saved logs** asks first, then deletes every saved log but the running session's, plus the connection
-    history (but the open connection's row) and the fault-scan history. The section's words are the owner's
-    (`LogSettingsText`); its help texts and the confirmation were written with the change and are the owner's to
-    approve. Not run on a phone or an emulator (`LogStorageTest`, `SavedLogsExportTest`, `DataAndLogsSettingsTest`)
+    history (but the open connection's row) and the fault-scan history.
+  - **SAVE asks before it deletes (owner decision).** A shorter "Keep logs for" or a smaller "Storage limit" that
+    would delete logs the saved settings keep shows "Delete saved logs?" with the size first
+    (`SavedLogs.deletedBySaving`, a dry run of the same rules, `LogStorage.wouldRemove`); CANCEL saves nothing. A
+    setting that deletes nothing more, or a looser one, saves at once. Any new setting that deletes saved logs when
+    stored asks the same way.
+  - The section's words, its help texts, both questions and the usage line with its bar are the owner's
+    (`LogSettingsText`): change one only on the owner's word. Not run on a phone or an emulator (`LogStorageTest`,
+    `SavedLogsExportTest`, `DataAndLogsSettingsTest`)
