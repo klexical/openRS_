@@ -348,7 +348,8 @@ firmware/
 ├── release/                           ← flash-ready binaries
 │   ├── openrs-fw-usb_v1.61.bin      ← current (USB v1.61)
 │   ├── openrs-fw-pro_v1.2.bin       ← current (PRO v1.2)
-│   ├── openrs-fw-pro_v1.1.bin / openrs-fw-pro_v140.bin ← older Pro builds, not current
+│   ├── openrs-fw-pro_v1.1.bin       ← not a release build: reports "PRO v1.2" and differs from the fw-pro-v1.1 release asset; do not flash
+│   ├── openrs-fw-pro_v140.bin       ← not a release build: reports "v1.4", matches no release; do not flash
 │   ├── bootloader_usb.bin / bootloader_pro.bin
 │   ├── partition-table_usb.bin / partition-table_pro.bin
 │   ├── ota_data_initial_usb.bin / ota_data_initial_pro.bin
