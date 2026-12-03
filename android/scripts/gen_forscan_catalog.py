@@ -102,7 +102,7 @@ DECODE_INFO = {
     # BCM poll group
     ("BCM", "0x4028"):  {"bytes": 1, "formula": "A",                              "field": "batterySoc",       "poll_group": "bcm_standard"},
     ("BCM", "0x4029"):  {"bytes": 1, "formula": "A-40.0",                         "field": "batteryTempC",     "poll_group": "bcm_standard"},
-    ("BCM", "0xDD04"):  {"bytes": 1, "formula": "A*10.0/9.0-45.0",               "field": "cabinTempC",       "poll_group": "bcm_standard"},
+    ("BCM", "0xDD04"):  {"bytes": 1, "formula": "A-40.0",                         "field": "cabinTempC",       "poll_group": "bcm_standard"},
     # AWD poll group
     ("AWD", "0x1E8A"):  {"bytes": 1, "formula": "A-40.0",                         "field": "rduTempC",         "poll_group": "awd_standard"},
 }

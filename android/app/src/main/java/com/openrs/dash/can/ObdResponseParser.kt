@@ -79,21 +79,23 @@ object ObdResponseParser {
             }
             0x4028 -> onObdUpdate(currentState.copy(batterySoc = b4.toDouble()).markFresh("batterySoc"))
             0x4029 -> onObdUpdate(currentState.copy(batteryTempC = (b4 - 40).toDouble()).markFresh("batteryTempC"))
-            0xDD04 -> onObdUpdate(currentState.copy(cabinTempC = (b4 * 10.0 / 9.0) - 45.0).markFresh("cabinTempC"))
+            // Cabin temp: A − 40 °C (Ford service-tool documentation, #830)
+            0xDD04 -> onObdUpdate(currentState.copy(cabinTempC = (b4 - 40).toDouble()).markFresh("cabinTempC"))
             0x411D -> onObdUpdate(currentState.copy(batteryChargingVoltageDesired = b4 * 0.1).markFresh("batteryChargingVoltageDesired"))
-            // Battery current: ((A*256+B)/16) - 511.7 amps; signed (+ charging, − discharging)
+            // Battery current: ((A*256+B)/16) − 512 amps; signed (+ charging, − discharging) (Ford service-tool documentation, #830)
             0x4090 -> {
                 if (avail < 2) return
                 val b5 = data[5].toInt() and 0xFF
                 onObdUpdate(currentState.copy(
-                    batteryCurrentA = ((b4 * 256 + b5) / 16.0) - 511.7
+                    batteryCurrentA = ((b4 * 256 + b5) / 16.0) - 512.0
                 ).markFresh("batteryCurrentA"))
             }
-            // TPMS: PSI = (((256*A)+B) / 3.0 + 22.0/3.0) * 0.145
+            // TPMS: PSI = ((256*A)+B) / 20 — the same formula as the 0x280B last-sensor reply, so the two writers of
+            // tirePress* agree (#525; Ford service-tool documentation)
             0x2813, 0x2814, 0x2816, 0x2815 -> {
                 if (avail < 2) return
                 val b5 = data[5].toInt() and 0xFF
-                val psi = ((b4 * 256.0 + b5) / 3.0 + 22.0 / 3.0) * 0.145
+                val psi = (b4 * 256 + b5) / 20.0
                 if (!plausibleTyrePsi(psi)) return
                 val now = System.currentTimeMillis()
                 onObdUpdate(when (did) {
