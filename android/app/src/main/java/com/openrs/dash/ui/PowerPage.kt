@@ -73,7 +73,6 @@ import kotlin.math.roundToInt
  * Inner content for POWER — usable inside any scrolling parent (e.g. [PerfPage]).
  */
 @Composable fun PowerPageContent(vs: VehicleState, p: UserPrefs) {
-    val accent = LocalThemeAccent.current
     val hasAfr = vs.afrActual > 0
     val ph = "— —"
     // Per-field gating (#198): a cell shows once its DID has actually been decoded this
@@ -187,7 +186,7 @@ import kotlin.math.roundToInt
                 // Live boost sweep (#175) — target vs actual + WGDC across RPM, last 90 s
                 if (running) {
                     val sweep by com.openrs.dash.data.BoostSessionLog.samples.collectAsState()
-                    BoostSweepChart(sweep, p, accent)
+                    BoostSweepChart(sweep, p, DataMark)
                 }
             }
         }

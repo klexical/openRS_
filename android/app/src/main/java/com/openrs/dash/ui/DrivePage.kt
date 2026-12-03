@@ -209,7 +209,7 @@ import kotlin.math.roundToInt
             val readiness = thermalVerdict(vs)
             StatusLine(status.alerts.filterNot { it.temp }, readiness, p, link, onOpenThermal, onConnect, onCancel, cancelable, setupProblem)
 
-            // Design pass: readings in ink, BOOST (the car's personality) carries the paint accent,
+            // Design pass: readings in ink and data marks in the neutral DataMark (never the paint),
             // RPM turns Orange only at the shift-light flash point. Equal-height cards with a fixed
             // value box keep the three baselines aligned.
             val atShift = !stale && isShiftPoint(vs.rpm.toFloat())
@@ -225,19 +225,19 @@ import kotlin.math.roundToInt
                     valueSize = 34.sp,
                     peak = "PEAK ${vs.session.peakRpm.toInt()}",
                     peakHoldValue = vs.session.peakRpm.toInt().toString(),
-                    spark = rpmSnap, sparkColor = accentMid(),
+                    spark = rpmSnap, sparkColor = DataMarkMid,
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 InstrumentHero(
                     // TIP (throttle inlet − measured baro), always the same measurement on this gauge, named BOOST
                     label = liveGaugeLabel(boost), unit = boostLbl, value = boostVal,
                     icon = RsIcon.BOOST, iconTone = if (stale) IconTone.UNAVAILABLE else IconTone.NORMAL,
-                    valueColor = if (stale) Frost else accent,
+                    valueColor = Frost,
                     valueSize = 44.sp,
                     // That source's own session peak, in the selected unit (#207)
                     peak = boostPeakCaption(boost, p) ?: "PEAK —",
                     peakHoldValue = boostPeakValue(boost, p),
-                    spark = boostSnap, sparkColor = accent,
+                    spark = boostSnap, sparkColor = DataMarkMid,
                     modifier = Modifier.weight(1.25f).fillMaxHeight()
                 )
                 InstrumentHero(
@@ -245,7 +245,7 @@ import kotlin.math.roundToInt
                     valueSize = 34.sp,
                     peak = "PEAK ${p.displaySpeed(vs.session.peakSpeedKph)}",
                     peakHoldValue = p.displaySpeed(vs.session.peakSpeedKph),
-                    spark = speedSnap, sparkColor = accentMid(),
+                    spark = speedSnap, sparkColor = DataMarkMid,
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
@@ -269,7 +269,7 @@ import kotlin.math.roundToInt
             val gearSize = if (viewportH < 680.dp) 72.sp else 84.sp
             val gearDigitH = with(LocalDensity.current) { gearSize.toDp() }
             // Launch control / e-brake live inside this fixed-size module (never inserted above / below it):
-            // "LC" (the cluster's word, from a fresh 0x420 bit 2 on this connection, #289) = accent edge + caption;
+            // "LC" (the cluster's word, from a fresh 0x420 bit 2 on this connection, #289) = ink edge + caption;
             // e-brake = a tag above the gear digit. Held flags from a dropped link aren't shown.
             val lcOn = !stale && com.openrs.dash.data.LaunchControl.shown(vs, wallClockMs(500L))   // 0.5 s tick: 1.5 s window
             val ebrakeOn = !stale && vs.eBrake
@@ -278,7 +278,7 @@ import kotlin.math.roundToInt
                 Modifier.fillMaxWidth()
                     .then(pageEntrance(1, pageEntered))
                     .instrumentSurface(radius = 16.dp)
-                    .then(if (lcOn) Modifier.border(1.dp, accent.copy(alpha = borderAlpha(0.7f)), gearShape) else Modifier)
+                    .then(if (lcOn) Modifier.border(1.dp, Frost.copy(alpha = borderAlpha(0.7f)), gearShape) else Modifier)
                     .semantics { if (lcOn || ebrakeOn) stateDescription = listOfNotNull(
                         if (ebrakeOn) "E-brake on" else null,
                         if (lcOn) "LC, launch control" else null).joinToString(", ") }
@@ -315,7 +315,7 @@ import kotlin.math.roundToInt
                             if (lcOn) {
                                 // Same caption line, same height: "LC" replaces "GEAR" while it is shown
                                 androidx.compose.material3.Text(
-                                    "LC", color = actionInk(accent), fontFamily = JetBrainsMonoFamily, fontSize = 10.sp,
+                                    "LC", color = Frost, fontFamily = JetBrainsMonoFamily, fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp, maxLines = 1, softWrap = false)
                             } else {
                                 // 12 dp inside the caption's line height — the module's fixed height doesn't change
@@ -326,7 +326,7 @@ import kotlin.math.roundToInt
                         }
                     }
                     }
-                    PedalBar("THROTTLE", thr, accent, Modifier.fillMaxHeight())
+                    PedalBar("THROTTLE", thr, DataMark, Modifier.fillMaxHeight())
                 }
             }
 
@@ -595,19 +595,12 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
     val moreCount = if (top == null) others.size + (if (heat || rtr.state == ThermalState.CHECKING) rtr.extraCount else 0)
                     else others.size - 1 + (if (heat) 1 else 0)
     val shape = RoundedCornerShape(12.dp)
-    val accent = LocalThemeAccent.current
-    // Colour = state: orange at crit, amber at warn / forecast; warming is a normal phase (accent).
+    // Colour = state: orange at crit, amber at warn / forecast; warming is a normal phase (neutral, thermalStateColor).
     val (accentColor, title, value) = when {
         link == LinkUi.RECONNECTING -> Triple(Warn, "RECONNECTING", "")
         top != null -> Triple(levelColor(top.level), top.title, top.value)
         else -> Triple(
-            when (rtr.state) {
-                ThermalState.OVERHEATING -> Orange
-                ThermalState.TEMPERATURE_HIGH, ThermalState.HEAT_RISING, ThermalState.CHECKING -> Warn
-                ThermalState.ENGINE_WARMING, ThermalState.DRIVETRAIN_WARMING -> accent
-                ThermalState.TEMPS_READY -> Ok
-                ThermalState.NO_LIVE_DATA -> Dim
-            },
+            thermalStateColor(rtr.state),
             rtr.state.headline, rtr.shortReason(p),
         )
     }
@@ -798,8 +791,7 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
  * and their share of the rear total as a bar. No front/rear figure (#226). [stale]: dashes and an empty track.
  */
 @Composable fun AwdRearTorqueBar(vs: VehicleState, p: UserPrefs, stale: Boolean = false) {
-    val accent = LocalThemeAccent.current
-    val rightColor = accentMid()
+    val rightColor = DataMarkMid
     val total = vs.totalRearTorque
     val leftShare = if (total > 0.5) (vs.awdLeftTorque / total).toFloat() else 0.5f
     val leftW = leftShare.coerceIn(0.01f, 0.99f)
@@ -821,7 +813,7 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
         Box(Modifier.weight(1f).padding(horizontal = 12.dp).height(8.dp)) {
             if (!stale && total > 0.5) Row(Modifier.matchParentSize().background(Surf3, RoundedCornerShape(4.dp))) {
                 Box(Modifier.weight(leftW).fillMaxHeight()
-                    .background(accent, RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)))
+                    .background(DataMark, RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)))
                 Spacer(Modifier.width(2.dp))
                 Box(Modifier.weight(rightW).fillMaxHeight()
                     .background(rightColor, RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)))

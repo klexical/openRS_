@@ -54,7 +54,7 @@ class TpmsIdPollTest {
     }
 
     /**
-     * The adapter: the handshake line, then the BCM's reaction to each write. A sensor-ID read [i] is answered from its
+     * The adapter: the frame that ends the handshake, then the BCM's reaction to each write. A sensor-ID read [i] is answered from its
      * [answerFrom]-th send on (1 = the first; Int.MAX_VALUE = never), so a reply lost on the bus is a read never answered.
      */
     private class Bus(private val react: (Bus, String) -> Unit) : SlcanTransport {

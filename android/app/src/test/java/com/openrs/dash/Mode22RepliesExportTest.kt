@@ -38,7 +38,7 @@ class Mode22RepliesExportTest {
      * every [bcmDropEvery]th BCM read, whose replies are lost (0 = none lost). Records each read as its write begins.
      */
     private class Adapter(private val pcmDropEvery: Int, private val bcmDropEvery: Int) : SlcanTransport {
-        val lines = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }   // the handshake's line
+        val lines = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }   // ends the handshake; a 0x090 frame
         val reads = mutableListOf<Triple<String, Long, Boolean>>()                                    // (request ID, began, lost)
         private var pcm = 0; private var bcm = 0
         override suspend fun open() = Unit

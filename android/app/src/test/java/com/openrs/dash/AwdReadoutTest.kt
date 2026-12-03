@@ -54,7 +54,8 @@ class AwdReadoutTest {
     @Test fun `no front or rear percentage anywhere in the THERMAL readouts`() {
         val labels = rows(req).first.flatten().map { it.first }
         assertTrue(labels.none { it.contains("BIAS") || it.contains("F/R SPLIT") || it.contains("REAR %") })
-        assertTrue("L vs R of the same rear signal stays", "REAR L/R" in labels)
+        assertTrue("no left / right share either: unconfirmed, removed (owner, UI review item 33)",
+            labels.none { it.contains("REAR L/R") })
     }
 
     @Test fun `diagnostic JSON omits the retired AWD MAX instead of exporting a measured 0`() {
