@@ -81,7 +81,7 @@ class DataMarkColourTest {
                 assertNeutral("$mode AWD delta $delta", pointColor(p, ColorMode.AXLE_DELTA))
             }
             for (m in listOf(ColorMode.LATERAL_G, ColorMode.AXLE_DELTA)) {
-                val full = colorLegend(m, UserPrefs())
+                val full = colorLegend(m, UserPrefs(), com.openrs.dash.ui.trip.MapOilLimits.NONE)
                 assertEquals("the key names the stretch with no reading last", NO_READING_LEGEND, full.last().first)
                 val legend = full.dropLast(1)
                 assertEquals(PLAIN_SCALE_ALPHAS.size, legend.size)

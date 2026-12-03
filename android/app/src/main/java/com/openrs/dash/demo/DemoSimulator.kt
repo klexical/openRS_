@@ -45,7 +45,7 @@ object DemoSimulator {
     /** COOLDOWN: coolant reads invalid (sentinel) while the RDU warning is fresh. */
     const val COOL_COOLANT_OUT_S = 85.0
     const val COOL_COOLANT_BACK_S = 100.0
-    /** COOLDOWN: oil starts its second cool-down (below the 80 °C warm-up minimum ≈ 23 s later). */
+    /** COOLDOWN: oil starts its second cool-down (below the 70 °C warm-up minimum ≈ 28 s later, #803). */
     const val COOL_OIL_DROP_S = 180.0
 
     /** LAUNCH: e-brake 0–25 s, LC (0x420 bit 2) 5–33 s, a simulated launch rpm hold 23–27 s (with the e-brake still on to
@@ -311,13 +311,13 @@ object DemoSimulator {
      * Readiness walk-through on a gentle cruise (DRIVING motion, no heat): oil 126 → 108 °C (high,
      * cooling, recovery hold, ready) · RDU climbs 60 → 95 °C from 40 s (forecast, then high) ·
      * coolant invalid 85–100 s · RDU replies stop at 70 s (stale at 160 s, fresh again at 170 s at
-     * 70 °C) · oil cools again from 180 s and drops below its 80 °C warm-up minimum · from 230 s the
+     * 70 °C) · oil cools again from 180 s and drops below its 70 °C warm-up minimum · from 230 s the
      * AWD clutches climb past their fixed warn (≈ 236 s) and crit (≈ 248 s), then cool from 255 s.
      */
     internal fun cooldown(t: Double, mode: DriveMode): Model {
         val base = driving(t, mode, hot = false)
         val oil = if (t < COOL_OIL_DROP_S) approach(126.0, 108.0, t, 40.0)
-                  else approach(108.0, 76.0, t - COOL_OIL_DROP_S, 12.0)
+                  else approach(108.0, 66.0, t - COOL_OIL_DROP_S, 12.0)
         val rdu = when {
             t < 40.0 -> 60.0
             t < COOL_RDU_BACK_S -> approach(60.0, 95.0, t - 40.0, 12.0)

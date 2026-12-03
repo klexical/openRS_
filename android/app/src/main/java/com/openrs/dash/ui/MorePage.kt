@@ -352,4 +352,4 @@ internal suspend fun rebootAndSay(reboot: suspend () -> Unit, closeSheet: () -> 
 
 /** The ADAPTER card's line without openRS firmware: the owner's wording (UI review item 33), what the firmware adds today. */
 internal const val ADAPTER_FIRMWARE_PITCH =
-    "Adapter firmware adds drive mode, ESC, launch control and start-stop control from the app."
+    "Adapter firmware adds drive mode, ESC and start-stop control from the app."

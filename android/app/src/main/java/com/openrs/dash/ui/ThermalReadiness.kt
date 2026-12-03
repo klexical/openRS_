@@ -40,6 +40,7 @@ import kotlin.math.pow
  *    (oil, coolant, PTU) or on one fresh poll for the AWD-polled RDU / clutch temps. A reading
  *    already above that on its first fresh sample is warm at once (no transition to steady).
  *    Dropping below the minimum ends warm-up readiness on the next evaluation — no margin, no delay.
+ *    A reading whose profile sets no minimum (RDU, AWD clutches on the built-ins, #803) never waits.
  * An evaluation more than [MAX_STEP_MS] after the previous one restarts every running hold, so a
  * stalled tick never counts as several passing seconds. A sensor that goes stale or invalid drops
  * its heat / forecast latch at once: a recovery hold never presents a stale reading as a current
@@ -97,7 +98,8 @@ const val CLUTCH_CRIT_C = 120.0
 
 /** Warm-up minimum and warn / crit per sensor from the active profile (built-in or Custom). */
 data class ThermalLimits(val preset: String, val profile: ThermalProfile) {
-    fun minC(s: ThermalSensor): Double = when (s) {
+    /** Null = the profile sets no warm-up minimum for [s] (RDU and AWD clutches only, #803). */
+    fun minC(s: ThermalSensor): Double? = when (s) {
         ThermalSensor.OIL -> profile.oilMinC; ThermalSensor.COOLANT -> profile.coolMinC
         ThermalSensor.PTU -> profile.ptuMinC; ThermalSensor.RDU -> profile.rduMinC
         ThermalSensor.CLUTCH_L, ThermalSensor.CLUTCH_R -> profile.clutchMinC
@@ -147,10 +149,13 @@ data class SensorReadiness(
     /** Predictor trend (null until its 10-sample minimum, or when not fresh / not predicted). */
     val trend: ClimbTrend?,
     val rateCPerMin: Double?,
-    /** Warm-up latch; [minC] = the profile's minimum, [warmTargetC] = minimum + 1 °C. */
+    /**
+     * Warm-up latch; [minC] = the profile's minimum, [warmTargetC] = minimum + 1 °C. Both are null when the profile
+     * sets no minimum for this reading (#803): it is then always [warm] and has no warm-up row.
+     */
     val warm: Boolean,
-    val minC: Double,
-    val warmTargetC: Double,
+    val minC: Double?,
+    val warmTargetC: Double?,
     /** CAN reading at / above [warmTargetC], counting to [HOLD_MS] (null = not counting). */
     val warmHeldMs: Long?,
 ) {
@@ -341,9 +346,12 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
 
             // ── Warm-up (below the minimum ends it at once; gaining is held) ──
             val minC = limits.minC(s)
-            val target = minC + WARM_MARGIN_C
+            val target = minC?.plus(WARM_MARGIN_C)
             var warmHeld: Long? = null
-            if (fresh && v != null) {
+            if (minC == null || target == null) {
+                // No warm-up minimum in this profile: nothing to wait for (limits and freshness above still apply)
+                l.warm = true; l.seenBelowTarget = false; l.aboveTarget.reset()
+            } else if (fresh && v != null) {
                 when {
                     v < minC -> { l.warm = false; l.seenBelowTarget = true; l.aboveTarget.reset() }
                     l.warm -> Unit
@@ -554,9 +562,11 @@ private fun line(subject: Subject, state: ThermalState, p: UserPrefs): String {
             if (r.forecastLive) "$name rising — critical limit in ${minutes(f.minutesToCrit)}"
             else "$name rise easing — confirming · ${holdText(r.forecastClearHeldMs)}"
         }
-        ThermalState.ENGINE_WARMING, ThermalState.DRIVETRAIN_WARMING ->
-            if (r.warmHeldMs != null) "$name steady above ${p.lim(r.warmTargetC)} · ${holdText(r.warmHeldMs)}"
-            else "$name warming · ready at ${p.lim(r.warmTargetC)}"
+        ThermalState.ENGINE_WARMING, ThermalState.DRIVETRAIN_WARMING -> {
+            val target = r.warmTargetC ?: return "$name ${p.t(v)}"   // not reached: a deciding reading has a minimum
+            if (r.warmHeldMs != null) "$name steady above ${p.lim(target)} · ${holdText(r.warmHeldMs)}"
+            else "$name warming · ready at ${p.lim(target)}"
+        }
         else -> "$name ${p.t(v)}"
     }
 }
@@ -600,6 +610,7 @@ fun ThermalVerdict.shortReason(p: UserPrefs): String {
             if (!first.forecastLive) "$name easing" else "$name crit in ${minutes(f.minutesToCrit)}"
         } ?: name
         first.warmHeldMs != null -> "$name steady ${secs(first.warmHeldMs)}/${HOLD_MS / 1000}"
+        first.warmTargetC == null -> "$name ${p.t(v)}"   // not reached: a deciding reading has a minimum
         // Beside the longer DRIVETRAIN headline the current value gives way so the target fits at 360 dp
         state == ThermalState.DRIVETRAIN_WARMING -> "$name → ${p.lim(first.warmTargetC)}"
         else -> "$name ${p.displayTemp(v)} → ${p.lim(first.warmTargetC)}"
@@ -614,16 +625,18 @@ fun ThermalVerdict.checklist(p: UserPrefs): List<CheckItem> {
     val lim = limits ?: return emptyList()
     fun warmRow(label: String, rs: List<SensorReadiness>): CheckItem? {
         val shown = rs.filter { it.counts }
-        if (shown.isEmpty()) return null
+        // No row for a reading the profile gives no minimum (#803): there is no rule to tick
+        val minC = shown.firstOrNull()?.minC ?: return null
+        val target = shown.first().warmTargetC ?: return null
         val values = shown.joinToString(" · ") { it.valueC?.let { v -> p.displayTemp(v) } ?: "—" }
         val ok = shown.all { it.fresh && it.warm }
         val held = shown.mapNotNull { it.warmHeldMs }.minOrNull()
         // Warm: the minimum that would end readiness. Not yet: the target it waits for (min + 1 °C, then the hold).
         val value = when {
-            ok -> "$values / min ${p.lim(shown.first().minC)}"
+            ok -> "$values / min ${p.lim(minC)}"
             shown.any { !it.fresh } -> shown.filter { !it.fresh }.joinToString(" · ") { gapText(it) }
             held != null -> "$values${p.tempLabel} · ${holdText(held)}"
-            else -> "$values → ${p.lim(shown.first().warmTargetC)}"
+            else -> "$values → ${p.lim(target)}"
         }
         return CheckItem(if (ok) CheckMark.OK else CheckMark.WAIT, label, value)
     }

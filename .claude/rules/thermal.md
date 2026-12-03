@@ -36,3 +36,15 @@ paths:
   it (`tyrePanel()`). A held pressure is never judged: it keeps its value, its age and "WAS LOW" / "WAS HIGH", never a live alarm,
   the panel level or the imbalance spread. Don't read `vs.anyTireLow` / `vs.maxTirePressSpread` there: they have no freshness
   (DRIVE's tyre alerts read `currentTyrePressures()`, the same rule). The band on the wheel is the cue that does not rely on colour
+- **A temperature limit lives in the thermal profile, never in code (owner, #784)** — a reading the built-ins do not
+  judge has an optional warning / critical pair in a Custom profile (`ExtraTemp`, `ThermalProfile.extra`); with none it
+  reads in plain ink and says `NO_LIMIT_SET`, never amber / orange / COLD. A new temperature reading gets an `ExtraTemp`
+  entry (with its decoder's reporting range), not a fixed number; a default limit needs a named source or the owner's
+  data-based decision. A saved drive's map colours read its own record (`MapOilLimits.forDrive`)
+- **Built-in warm-up minimums come from recorded drives (owner, #803)** — oil 70 °C, coolant 70 °C, PTU 40 °C, and no
+  minimum for the RDU or the AWD clutches (`ThermalProfile.OPTIONAL_MINS`; null = that reading never holds DRIVETRAIN
+  WARMING, its limits and freshness still apply). Don't put a fixed drivetrain minimum back into a built-in: on the
+  recorded drives the RDU settles 31 to 39 °C above the outside air, so a fixed number is never reached in a cold town
+  drive, and a coolant minimum inside its regulated band (80 to 89 °C) flips the verdict on a warm engine. A saved
+  Custom profile keeps the minimums it has. Warning / critical defaults wait for warm-weather and hard-driving
+  recordings (#804)

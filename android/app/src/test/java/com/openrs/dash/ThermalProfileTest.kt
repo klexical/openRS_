@@ -40,7 +40,7 @@ class ThermalProfileTest {
         // Clutch limits and warm-up minimums are the same in all three
         for (p in listOf(s, r, t)) {
             assertEquals(90.0, p.clutchWarnC, 0.0); assertEquals(120.0, p.clutchCritC, 0.0)
-            assertEquals(80.0, p.thermalProfile.oilMinC, 0.0); assertEquals(25.0, p.thermalProfile.clutchMinC, 0.0)
+            assertEquals(70.0, p.thermalProfile.oilMinC, 0.0); assertNull(p.thermalProfile.clutchMinC)
         }
     }
 
@@ -94,8 +94,8 @@ class ThermalProfileTest {
         assertTrue(validateThermalProfile(tightCrit, "C").containsKey("oilCritC"))
         assertFalse(validateThermalProfile(cells(ThermalProfile.STREET.copy(oilCritC = 122.5)), "C").containsKey("oilCritC"))
 
-        val tightWarn = cells(ThermalProfile.STREET.copy(clutchMinC = 87.0))      // warn − warm-up = 3 °C
-        assertTrue(validateThermalProfile(tightWarn, "F").containsKey("clutchWarnC"))
+        val tightWarn = cells(ThermalProfile.STREET.copy(ptuMinC = 92.0))         // warn − warm-up = 3 °C
+        assertTrue(validateThermalProfile(tightWarn, "F").containsKey("ptuWarnC"))
 
         val unreachable = cells(ThermalProfile.STREET.copy(oilCritC = 250.0))     // oil decodes up to 195 °C (#229)
         assertTrue(validateThermalProfile(unreachable, "C").containsKey("oilCritC"))
@@ -123,11 +123,11 @@ class ThermalProfileTest {
         fun vs(oil: Double, s: Int) = VehicleState(isConnected = true, oilTempC = oil, coolantTempC = 90.0,
             fieldLastUpdateMs = mapOf("oilTempC" to t0 + s * 1000L, "coolantTempC" to t0 + s * 1000L))
         val street = ThermalLimits.from(UserPrefs(tempPreset = "street"))
-        val higherMin = ThermalLimits.from(UserPrefs(tempPreset = "custom", customThermal = ThermalProfile.STREET.copy(oilMinC = 90.0)))
-        engine.evaluate(vs(79.0, 0), street, t0, 0)
-        for (s in 1..9) engine.evaluate(vs(82.0, s), street, t0 + s * 1000L, s * 1000L)       // 8 s into the hold
-        // New minimum 90 °C: 82 °C is cold under it — warming, and the old hold is gone
-        assertEquals(ThermalState.ENGINE_WARMING, engine.evaluate(vs(82.0, 10), higherMin, t0 + 10_000, 10_000).state)
-        assertEquals(ThermalState.ENGINE_WARMING, engine.evaluate(vs(82.0, 11), higherMin, t0 + 11_000, 11_000).state)
+        val higherMin = ThermalLimits.from(UserPrefs(tempPreset = "custom", customThermal = ThermalProfile.STREET.copy(oilMinC = 80.0)))
+        engine.evaluate(vs(69.0, 0), street, t0, 0)
+        for (s in 1..9) engine.evaluate(vs(72.0, s), street, t0 + s * 1000L, s * 1000L)       // 8 s into the hold
+        // New minimum 80 °C: 72 °C is cold under it — warming, and the old hold is gone
+        assertEquals(ThermalState.ENGINE_WARMING, engine.evaluate(vs(72.0, 10), higherMin, t0 + 10_000, 10_000).state)
+        assertEquals(ThermalState.ENGINE_WARMING, engine.evaluate(vs(72.0, 11), higherMin, t0 + 11_000, 11_000).state)
     }
 }

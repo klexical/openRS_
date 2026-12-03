@@ -307,9 +307,11 @@ data class VehicleState(
     }
 
     /**
-     * Returns null when warming up (with a description of what's still cold),
-     * or an empty string when all thresholds are met (race ready).
-     * Thresholds are conservative safe-margin values:
+     * The first fixed warm-up check. Nothing on screen reads it: readiness is the thermal profile's verdict
+     * (ThermalReadinessEngine), whose built-in minimums changed in #803 — these numbers did not follow.
+     *
+     * Returns a description of what's still cold while warming up, or null when all thresholds are met.
+     * Thresholds:
      *   Engine Oil  ≥ 80 °C  (viscosity stable for hard use)
      *   Coolant     ≥ 85 °C  (thermostat fully open, stable operating temp)
      *   RDU         ≥ 30 °C  (AWD module warm, fluid circulating)

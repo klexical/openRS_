@@ -215,7 +215,7 @@ class LaunchControlDisplayTest {
             assertTrue("no 0x2D8: the tile waits for the car (assEnabled = $ass): $g", "WAITING FOR CAR" in g)
             assertEquals("no switch state from DE02 (assEnabled = $ass): $g", 0, g.count { it == "SWITCH ON" || it == "SWITCH OFF" })
             assertTrue("the firmware banner keeps the owner's wording: $g",
-                "Adapter firmware adds drive mode, ESC, launch control and start-stop control from the app." in g)
+                "Adapter firmware adds drive mode, ESC and start-stop control from the app." in g)
         }
     }
 

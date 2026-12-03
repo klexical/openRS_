@@ -139,6 +139,11 @@ import com.openrs.dash.ui.anim.StaggeredColumn
         val clutchRA = avail(vs.awdClutchTempR,      "awdClutchTempR")
         val transA   = avail(vs.transOilTempC,       "transOilTempC")
         // Arrows only for fresh readings with a judged trend (the verdict's predictor, 10-sample minimum).
+        // Readings no built-in judges: the Custom profile's optional limits, else none (plain ink, "NO LIMIT SET", #781)
+        val profile = p.thermalProfile
+        fun lim(t: ExtraTemp) = profile.limitsFor(t)
+        val transL = lim(ExtraTemp.TRANS_OIL); val ambL = lim(ExtraTemp.AMBIENT); val chargeL = lim(ExtraTemp.CHARGE_AIR)
+        val catL = lim(ExtraTemp.CATALYTIC); val cabinL = lim(ExtraTemp.CABIN); val battL = lim(ExtraTemp.BATTERY)
         val oilTrend     = verdict.reading(ThermalSensor.OIL)?.trend
         val coolTrend    = verdict.reading(ThermalSensor.COOLANT)?.trend
         val ptuTrend     = verdict.reading(ThermalSensor.PTU)?.trend
@@ -159,7 +164,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
                 sparklineData = coolSnap.takeIf { it.size >= 2 },
                 climbTrend = coolTrend),
         )
-        // PTU / RDU use the preset limits; the AWD clutch + trans oil rows keep their fixed limits.
+        // PTU / RDU / AWD clutches use the profile's limits; trans oil only a Custom profile's optional one.
         val drivetrainItems = listOf(
             TempSpec("PTU",
                 if (vs.ptuTempC > -90) p.displayTemp(vs.ptuTempC) else "— —", p.tempLabel,
@@ -183,7 +188,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
                 subFor(clutchRA, "AWD"), avail = clutchRA),
             TempSpec("TRANS OIL",
                 if (vs.transOilTempC > -90) p.displayTemp(vs.transOilTempC) else "— —", p.tempLabel,
-                vs.transOilTempC.takeIf { it > -90 } ?: 0.0, 100.0, 130.0,
+                vs.transOilTempC.takeIf { it > -90 } ?: 0.0, transL?.warnC, transL?.critC,
                 subFor(transA, "AWD"), avail = transA),
         )
         val airItems = listOf(
@@ -195,13 +200,13 @@ import com.openrs.dash.ui.anim.StaggeredColumn
             TempSpec("AMBIENT",
                 if (vs.ambientTempC > -90) p.displayTemp(vs.ambientTempC) else "— —", p.tempLabel,
                 vs.ambientTempC.takeIf { it > -90 } ?: 0.0,
-                40.0, 50.0, subFor(ambA, ""),
+                ambL?.warnC, ambL?.critC, subFor(ambA, ""),
                 avail = ambA),
         )
         val detailItems = listOf(
             TempSpec("CHARGE AIR",
                 if (vs.chargeAirTempC > -90) p.displayTemp(vs.chargeAirTempC) else "— —", p.tempLabel,
-                vs.chargeAirTempC, 60.0, 80.0, subFor(chargeA, ""),
+                vs.chargeAirTempC, chargeL?.warnC, chargeL?.critC, subFor(chargeA, ""),
                 peakStr(vs.session.peakChargeAirTempC), chargeA, peakC = vs.session.peakChargeAirTempC),
             TempSpec("MANIFOLD",
                 if (vs.manifoldChargeTempC > -90) p.displayTemp(vs.manifoldChargeTempC) else "— —", p.tempLabel,
@@ -209,15 +214,15 @@ import com.openrs.dash.ui.anim.StaggeredColumn
                 avail = manifA),
             TempSpec("CATALYTIC",
                 if (vs.catalyticTempC > -90) p.displayTemp(vs.catalyticTempC) else "— —", p.tempLabel,
-                vs.catalyticTempC, 700.0, 800.0, subFor(catA, ""),
+                vs.catalyticTempC, catL?.warnC, catL?.critC, subFor(catA, ""),
                 avail = catA),
             TempSpec("CABIN",
                 if (vs.cabinTempC > -90) p.displayTemp(vs.cabinTempC) else "— —", p.tempLabel,
-                vs.cabinTempC.takeIf { it > -90 } ?: 0.0, 35.0, 45.0,
+                vs.cabinTempC.takeIf { it > -90 } ?: 0.0, cabinL?.warnC, cabinL?.critC,
                 subFor(cabinA, "BCM"), avail = cabinA),
             TempSpec("BATT TEMP",
                 if (vs.batteryTempC > -90) p.displayTemp(vs.batteryTempC) else "— —", p.tempLabel,
-                vs.batteryTempC.takeIf { it > -90 } ?: 0.0, 40.0, 60.0,
+                vs.batteryTempC.takeIf { it > -90 } ?: 0.0, battL?.warnC, battL?.critC,
                 subFor(battA, "BCM"), avail = battA),
         )
 
@@ -321,14 +326,20 @@ fun scalarAvailFor(
 
 data class TempSpec(
     val label: String, val value: String, val unit: String,
-    val tempC: Double, val warnC: Double, val critC: Double, val sub: String,
+    /** Warning / critical °C; both null = no limit set (the reading is never judged, #781). */
+    val tempC: Double, val warnC: Double?, val critC: Double?, val sub: String,
     val peakDisplay: String = "",
     val avail: TempAvail = TempAvail.AVAILABLE,
     /** Session peak in °C (sentinel ≤ -90 = none) — drawn as a tick on the threshold bar. */
     val peakC: Double? = null,
     val sparklineData: List<Float>? = null,
     val climbTrend: ClimbTrend? = null,
-)
+) {
+    val hasLimits: Boolean get() = warnC != null && critC != null
+}
+
+/** The caption a reading with no limit carries, so plain ink never reads as "checked and fine" (#781). */
+const val NO_LIMIT_SET = "NO LIMIT SET"
 
 /**
  * The session readiness verdict for this frame. Offline, or computed in an older demo session (the
@@ -491,8 +502,15 @@ fun thermalStateColor(state: ThermalState): Color = when (state) {
     }
 }
 
-private fun TempSpec.level(): Level =
-    if (value == "— —") Level.NONE else tempLevel(tempC, warnC, critC, avail)
+internal fun TempSpec.level(): Level = when {
+    value == "— —" -> Level.NONE
+    warnC == null || critC == null -> when (avail) {   // no limit: never WARN / CRIT / COLD
+        TempAvail.STALE -> Level.STALE
+        TempAvail.AVAILABLE -> Level.NORMAL
+        else -> Level.NONE
+    }
+    else -> tempLevel(tempC, warnC, critC, avail)
+}
 
 /** Trend arrow — only coloured when the reading is already warm / critical. */
 @Composable private fun TrendArrow(trend: ClimbTrend?, level: Level) {
@@ -549,15 +567,16 @@ private fun TempSpec.level(): Level =
             }
         }
         Spacer(Modifier.height(d.inner))
-        ThresholdBar(spec.tempC, spec.warnC, spec.critC, level, peakC = spec.peakC)
+        val warnC = spec.warnC; val critC = spec.critC
+        if (warnC != null && critC != null) ThresholdBar(spec.tempC, warnC, critC, level, peakC = spec.peakC)
         Spacer(Modifier.height(d.inner))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             InstrumentMeta(spec.peakDisplay)
             Spacer(Modifier.weight(1f))
-            ThresholdLegend(
-                "${p.displayLimit(spec.warnC)}${p.tempLabel}",
-                "${p.displayLimit(spec.critC)}${p.tempLabel}"
-            )
+            if (warnC != null && critC != null) ThresholdLegend(
+                "${p.displayLimit(warnC)}${p.tempLabel}",
+                "${p.displayLimit(critC)}${p.tempLabel}"
+            ) else InstrumentMeta(NO_LIMIT_SET)
         }
     }
 }
@@ -576,8 +595,12 @@ private fun TempSpec.level(): Level =
                     if (spec.sub.isNotEmpty())
                         MonoLabel(spec.sub, 9.sp, if (spec.avail == TempAvail.STALE) WarnInk else Dim, letterSpacing = 0.2.sp)
                 }
-                ThresholdBar(spec.tempC, spec.warnC, spec.critC, level,
+                val warnC = spec.warnC; val critC = spec.critC
+                if (warnC != null && critC != null) ThresholdBar(spec.tempC, warnC, critC, level,
                     Modifier.weight(1f).padding(horizontal = 8.dp), peakC = spec.peakC)
+                else Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                    MonoLabel(NO_LIMIT_SET, 9.sp, Dim, letterSpacing = 0.2.sp)   // no scale: there is nothing to judge against
+                }
                 // At least 76 dp, wider where the reading needs it at large font sizes ("234" over "°F" at font 2.0)
                 Row(Modifier.widthIn(min = 76.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
                     TrendArrow(spec.climbTrend, level)
@@ -618,6 +641,8 @@ private fun TempSpec.level(): Level =
                         }
                         if (spec.sub.isNotEmpty())
                             MonoLabel(spec.sub, 9.sp, if (spec.avail == TempAvail.STALE) WarnInk else Dim, letterSpacing = 0.2.sp)
+                        if (!spec.hasLimits && level != Level.NONE)
+                            MonoLabel(NO_LIMIT_SET, 9.sp, Dim, letterSpacing = 0.2.sp)
                     }
                 }
                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }

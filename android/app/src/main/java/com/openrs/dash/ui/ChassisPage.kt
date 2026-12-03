@@ -73,8 +73,7 @@ import com.openrs.dash.ui.anim.RingBuffer
 import com.openrs.dash.ui.anim.SteeringBar
 import com.openrs.dash.ui.anim.TOPDOWN_ASPECT
 import com.openrs.dash.ui.anim.WHEEL_ANCHORS
-import com.openrs.dash.data.thermalBandForTire
-import com.openrs.dash.data.ThermalBand
+import com.openrs.dash.data.TempLimits
 import com.openrs.dash.R
 import com.openrs.dash.ui.anim.tyreStateColor
 import com.openrs.dash.ui.Tokens.CardBorder
@@ -266,6 +265,8 @@ import kotlin.math.roundToInt
             start = { InstrumentMeta("LOW ALERT < ${p.displayTire(lowThreshold)} ${p.tireLabel}") },
             end = { InstrumentMeta(tpmsFooterText(vs.tpmsLastUpdate, nowMs)) },
         )
+        Spacer(Modifier.height(4.dp))
+        InstrumentMeta(tyreTempLimitText(p.thermalProfile.limitsFor(ExtraTemp.TYRE), p))
 
         // ── Wheel Rotation Counts (CAN 0x1E0) ──
         val hasRotation = vs.wheelRotFL > 0 || vs.wheelRotFR > 0 || vs.wheelRotRL > 0 || vs.wheelRotRR > 0
@@ -290,7 +291,6 @@ import kotlin.math.roundToInt
 
 /** Pressure level from the tyre card's existing rule ([tireStatusColor] defaults: warn 34, high 50 psi). */
 
-/** TPMS sensor temperature colour from the existing [thermalBandForTire] bands; in-range reads in ink. */
 /** THERMAL's TPMS footer from the last tyre sample time (0 = none yet) — #232. */
 internal fun tpmsFooterText(lastUpdateMs: Long, nowMs: Long): String {
     if (lastUpdateMs <= 0L) return "TPMS awaiting data"
@@ -303,12 +303,18 @@ internal fun tpmsFooterText(lastUpdateMs: Long, nowMs: Long): String {
     }
 }
 
-private fun tyreTempColor(tempC: Double): Color = when (thermalBandForTire(tempC)) {
-    ThermalBand.COLD     -> Mid
-    ThermalBand.NOMINAL  -> Frost
-    ThermalBand.HOT      -> Warn
-    ThermalBand.CRITICAL -> Orange
-}
+/**
+ * TPMS sensor (tyre air) temperature state from the active profile's optional tyre limits ([ExtraTemp.TYRE]): with
+ * none set the reading is never judged and reads in ink (owner, #781; the old fixed 15 / 27 / 40 °C bands had no
+ * source). With limits it follows [tempLevel], as every other temperature.
+ */
+internal fun tyreTempLevel(tempC: Double, limits: TempLimits?): Level =
+    if (limits == null) Level.NORMAL else tempLevel(tempC, limits.warnC, limits.critC, TempAvail.AVAILABLE)
+
+/** The TPMS footer's tyre-temperature line: the limits in use, or that none is set. */
+internal fun tyreTempLimitText(limits: TempLimits?, p: UserPrefs): String =
+    if (limits == null) "TYRE TEMP · $NO_LIMIT_SET"
+    else "TYRE TEMP · WARN ${p.displayLimit(limits.warnC)} · CRIT ${p.displayLimit(limits.critC)}${p.tempLabel}"
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYRE CELL — pressure (hero), temperature, wheel speed, pressure change
@@ -330,7 +336,8 @@ private fun TyreCell(
     val hasTemp = tempC > -90
     val speedStr = if (live) com.openrs.dash.ui.anim.formatWheelSpeed(wheelSpeedKph, p)
                    else "— " + p.speedUnitText
-    val animTireTemp by animateColorAsState(tyreTempColor(tempC), tween(400), label = "tireTC")
+    val animTireTemp by animateColorAsState(
+        levelColor(tyreTempLevel(tempC, p.thermalProfile.limitsFor(ExtraTemp.TYRE))), tween(400), label = "tireTC")
     val stale = tyre.stale
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
