@@ -614,8 +614,9 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
     }
     val alerting = top != null || (heat && link == LinkUi.LIVE)
     val heatIcon = if (rtr.deciding.firstOrNull()?.sensor == ThermalSensor.OIL) R.drawable.ic_tt_oil else R.drawable.ic_tt_coolant
+    val large = isLargeTextLayout()
     Row(
-        Modifier.fillMaxWidth().height(48.dp)
+        Modifier.fillMaxWidth().height(statusRowHeight())
             .background(InstrumentFill, shape)
             .then(if (alerting) Modifier.background(accentColor.copy(alpha = if (isDayModeNow()) 0.16f else 0.14f), shape) else Modifier)
             .border(if (alerting) 1.dp else Tokens.CardBorder,
@@ -633,21 +634,24 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
             }
         }
         Spacer(Modifier.width(10.dp))
-        androidx.compose.material3.Text(
-            title, color = textColor(if (alerting) accentColor else Frost), fontFamily = RajdhaniFamily,
-            fontWeight = FontWeight.Bold, fontSize = 17.sp, letterSpacing = 0.5.sp, maxLines = 1, softWrap = false,
-        )
-        Spacer(Modifier.width(10.dp))
-        // The reason takes all the width the headline leaves (it used to share it with the spacer).
-        if (top != null) { DataNum(value, 17.sp, Frost); Spacer(Modifier.weight(1f)) }
-        // Large text (#810): the headline alone (the reason is on THERMAL, one tap away); it was cut mid-word
-        else if (isLargeTextLayout()) Spacer(Modifier.weight(1f))
-        else androidx.compose.material3.Text(
-            value, color = textColor(if (alerting) Frost else Dim), fontFamily = JetBrainsMonoFamily,
-            fontSize = 10.sp, letterSpacing = 0.1.sp, maxLines = 1, softWrap = false,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        if (large) {
+            // Large text (#810): the headline on its own line. A warning (an alert, or a heat state on the live link)
+            // keeps its value or reason on a second line under it; any other state shows the headline alone (the
+            // reason is on THERMAL, one tap away). The row's height is the same in every state (statusRowHeight).
+            Column(Modifier.weight(1f)) {
+                StatusHeadline(title, if (alerting) accentColor else null)
+                if (alerting && value.isNotEmpty()) {
+                    if (top != null) DataNum(value, 17.sp, Frost)
+                    else StatusReason(value, alerting = true, Modifier.fillMaxWidth())
+                }
+            }
+        } else {
+            StatusHeadline(title, if (alerting) accentColor else null)
+            Spacer(Modifier.width(10.dp))
+            // The reason takes all the width the headline leaves (it used to share it with the spacer).
+            if (top != null) { DataNum(value, 17.sp, Frost); Spacer(Modifier.weight(1f)) }
+            else StatusReason(value, alerting, Modifier.weight(1f))
+        }
         if (moreCount > 0 && link == LinkUi.LIVE) {
             Box(
                 Modifier.background(Surf3, RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 3.dp)
@@ -656,6 +660,37 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
         }
         if (link == LinkUi.LIVE) MonoLabel("›", 16.sp, Dim)
     }
+}
+
+private val STATUS_HEADLINE = androidx.compose.ui.text.TextStyle(
+    fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold, fontSize = 17.sp, letterSpacing = 0.5.sp)
+private val STATUS_REASON = androidx.compose.ui.text.TextStyle(
+    fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, letterSpacing = 0.1.sp)
+
+/** The status row's headline; [alertColor] when it is a warning, else ink. */
+@Composable private fun StatusHeadline(title: String, alertColor: Color?) = androidx.compose.material3.Text(
+    title, color = textColor(alertColor ?: Frost), style = androidx.compose.material3.LocalTextStyle.current.merge(STATUS_HEADLINE),
+    maxLines = 1, softWrap = false,
+)
+
+/** The status row's reason phrase, one line. */
+@Composable private fun StatusReason(text: String, alerting: Boolean, modifier: Modifier) = androidx.compose.material3.Text(
+    text, color = textColor(if (alerting) Frost else Dim), style = androidx.compose.material3.LocalTextStyle.current.merge(STATUS_REASON),
+    maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = modifier,
+)
+
+/**
+ * The status row's height: 48 dp, and in the large-text layout (#810) one headline line plus one reason line and a
+ * margin, never less. The same in every state and for the link actions, so nothing below it moves when the state, the
+ * link or the reason changes.
+ */
+@Composable private fun statusRowHeight(): androidx.compose.ui.unit.Dp {
+    if (!isLargeTextLayout()) return 48.dp
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val base = androidx.compose.material3.LocalTextStyle.current
+    val px = measurer.measure("A", base.merge(STATUS_HEADLINE)).size.height +
+        measurer.measure("A", base.merge(STATUS_REASON)).size.height
+    return maxOf(48.dp, with(LocalDensity.current) { px.toDp() } + 12.dp)
 }
 
 /** Offline: the whole 48 dp row is the connect action — accent tint, label in [actionInk] (dark on DAY). */
@@ -667,7 +702,7 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
     val accent = LocalThemeAccent.current
     val shape = RoundedCornerShape(12.dp)
     Row(
-        Modifier.fillMaxWidth().height(48.dp)
+        Modifier.fillMaxWidth().height(statusRowHeight())
             .background(InstrumentFill, shape)
             .then(if (accentAction) Modifier.background(accent.copy(alpha = if (isDayModeNow()) 0.14f else 0.12f), shape) else Modifier)
             .border(1.dp, if (accentAction) accent.copy(alpha = borderAlpha(0.7f)) else Brd.copy(alpha = borderAlpha(0.6f)), shape)

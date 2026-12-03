@@ -23,7 +23,7 @@ ui/
                             hazeSource on content Box inside Scaffold (NOT outer Box — see Haze gotcha)
                             enableEdgeToEdge with transparent navigation bar style
                             AppSnackbarHost: the one message bar, in the theme's Surf3 / Frost (#368; placement #268)
-  DrivePage.kt             — DRIVE tab: StatusLine (permanent 48 dp row: OVERHEATING › critical tyre alert › TEMPERATURE
+  DrivePage.kt             — DRIVE tab: StatusLine (permanent 48 dp row, a taller fixed two-line row in large text (#810): OVERHEATING › critical tyre alert › TEMPERATURE
                             HIGH / HEAT RISING › other alerts (3 s hold) › rest of the ThermalVerdict; temps come only from
                             the verdict — "OVERHEATING  oil 268°F ↑  +4"),
                             InstrumentHero row (RPM/BOOST/MPH), gear module (shift lights, brake | gear | throttle;

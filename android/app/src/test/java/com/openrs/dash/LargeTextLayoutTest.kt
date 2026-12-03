@@ -57,7 +57,8 @@ import kotlin.math.abs
  * (a tiny COOLANT beside a full-size OIL on TRIP, THROTTLE smaller than BRAKE on DRIVE), THERMAL's drivetrain names broke
  * one word per line and DRIVE's status line was cut mid-word. The owner's rule: from font 1.5 on a screen narrow for it
  * (width / font under 400 dp) the layout changes instead: two readings per row, at most two temperature columns, the
- * drivetrain name over its scale, the status headline alone. A wide landscape screen (800 dp) keeps its layout.
+ * drivetrain name over its scale, the status headline on a line of its own (a warning keeps its value or reason on a
+ * second line, any other state shows the headline alone). A wide landscape screen (800 dp) keeps its layout.
  *
  * The production composables at 360 dp (phone) and 800 x 480 dp landscape (a head unit), font 1.0 / 1.5 / 2.0, read
  * by what they place. Values are synthetic or a demo frame.
@@ -188,14 +189,38 @@ class LargeTextLayoutTest {
         stamp = true,
     ).copy(vin = "")
 
-    private fun drive(q: String, fs: Float): List<Shown> {
-        val vs = frame()
+    private fun drive(q: String, fs: Float, vs: VehicleState = frame(), link: LinkUi = LinkUi.LIVE): List<Shown> {
         OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
         ThermalReadinessSession.reset()
-        return render(q, fs) { Box(Modifier.fillMaxSize()) { DrivePage(vs = vs, p = UserPrefs(), link = LinkUi.LIVE) } }
+        return render(q, fs) { Box(Modifier.fillMaxSize()) { DrivePage(vs = vs, p = UserPrefs(), link = link) } }
     }
 
-    @Test fun `DRIVE's status line shows the headline alone in large text, the reason otherwise`() {
+    /** The demo's WARNING scenario with every alert on (oil and coolant past their limits, tyres, fuel, knock). */
+    private fun warnings(): VehicleState = DemoSimulator.apply(
+        VehicleState(), DemoScenario.WARNING, 50_000L, DriveMode.SPORT, EscStatus.fromInt(0), System.currentTimeMillis(),
+        stamp = true,
+    ).copy(vin = "")
+
+    /** The status row's texts: every text shown above the RPM hero's caption, less the › and the +N badge. */
+    private fun statusTexts(texts: List<Shown>): List<Shown> {
+        val engine = texts.named("ENGINE")
+        return texts.filter { it.bounds.height > 0f && it.bounds.bottom <= engine.bounds.top && it.text != "›" && !it.text.startsWith("+") }
+    }
+
+    @Test fun `a warning keeps its value or reason on a second line in large text, at one row height in every state`() {
+        val warn = drive(PHONE, 2.0f, warnings())
+        val lines = statusTexts(warn).sortedBy { it.bounds.top }
+        assertTrue("headline and its value or reason at font 2.0: ${lines.map { it.text }}", lines.size >= 2)
+        val (headline, detail) = lines[0] to lines[1]
+        assertTrue("'${detail.text}' sits under '${headline.text}'", detail.bounds.top >= headline.bounds.bottom - 0.5f)
+        assertTrue("'${detail.text}' is not empty", detail.text.isNotBlank())
+        // The row's height doesn't follow the state or the link: the heroes start at the same place
+        val tops = listOf(warn, drive(PHONE, 2.0f), drive(PHONE, 2.0f, VehicleState(), LinkUi.OFFLINE))
+            .map { it.named("ENGINE").bounds.top }
+        assertTrue("RPM hero tops $tops", tops.all { abs(it - tops[0]) < 0.5f })
+    }
+
+    @Test fun `DRIVE's status line shows a non-warning headline alone in large text, the reason otherwise`() {
         fun reason(texts: List<Shown>): List<String> {
             val headline = texts.named("TEMPS READY")
             return texts.filter { it !== headline && it.level(headline) || (it !== headline &&
