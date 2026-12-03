@@ -434,6 +434,13 @@ interface DriveDao {
     @Query("DELETE FROM sessions WHERE startTime < :cutoff")
     fun deleteOldSessions(cutoff: Long)
 
+    // ── "Clear saved logs" (#767): the connection history, but the newest connection's row while it is still open ──
+    @Query("DELETE FROM snapshots WHERE sessionId NOT IN (SELECT id FROM sessions WHERE endTime = 0 ORDER BY id DESC LIMIT 1)")
+    fun deleteEndedSessionSnapshots()
+
+    @Query("DELETE FROM sessions WHERE id NOT IN (SELECT id FROM sessions WHERE endTime = 0 ORDER BY id DESC LIMIT 1)")
+    fun deleteEndedSessions()
+
     // ── DTC history ────────────────────────────────────────────
     @Insert
     fun insertDtcScan(scan: DtcScanEntity): Long
@@ -458,6 +465,10 @@ interface DriveDao {
 
     @Query("DELETE FROM dtc_scans WHERE id IN (SELECT id FROM dtc_scans ORDER BY timestamp ASC LIMIT :count)")
     fun deleteOldestDtcScans(count: Int)
+
+    /** "Clear saved logs" (#767): the fault-code scan history; each scan's codes go with it (ON DELETE CASCADE). */
+    @Query("DELETE FROM dtc_scans")
+    fun deleteAllDtcScans()
 
     /** Get codes from the most recent scan (for diff comparison). */
     @Query("SELECT dc.* FROM dtc_codes dc INNER JOIN dtc_scans ds ON dc.scanId = ds.id ORDER BY ds.timestamp DESC LIMIT 500")

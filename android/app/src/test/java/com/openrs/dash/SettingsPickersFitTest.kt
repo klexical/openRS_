@@ -56,6 +56,8 @@ class SettingsPickersFitTest {
         Triple("THERMAL", "Active profile", listOf("STREET", "TRACK", "RACE")),
         Triple("CONNECTION", "Hardware", listOf("MeatPi USB (C3)", "MeatPi Pro (S3)")),
         Triple("CONNECTION", "Connection method", listOf("WiFi", "Bluetooth")),
+        Triple("DIAGNOSTICS", "Keep logs for", listOf("3 days", "7 days", "30 days", "90 days", "Until storage is full")),
+        Triple("DIAGNOSTICS", "Storage limit", listOf("500 MB", "1 GB", "2 GB", "5 GB")),
         Triple("ABOUT", "Update channel", listOf("stable", "beta")),
     )
     private val mayWrap = setOf("MeatPi USB (C3)", "MeatPi Pro (S3)")

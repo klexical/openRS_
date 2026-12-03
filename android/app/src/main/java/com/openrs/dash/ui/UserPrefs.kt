@@ -49,6 +49,10 @@ data class UserPrefs(
     val autoReconnect: Boolean      = AppSettings.DEFAULT_AUTO_RECONNECT,
     val reconnectIntervalSec: Int   = AppSettings.DEFAULT_RECONNECT_INTERVAL,
     val maxDiagZips: Int            = AppSettings.DEFAULT_MAX_DIAG_ZIPS, // max diagnostic ZIPs to keep
+    /** "Keep logs for" in days (Settings → Data & logs, #767); 0 = until storage is full. */
+    val logKeepDays: Int            = AppSettings.DEFAULT_LOG_KEEP_DAYS,
+    /** "Storage limit" for the saved logs, in MB (#767). */
+    val logStorageLimitMb: Int      = AppSettings.DEFAULT_LOG_STORAGE_LIMIT_MB,
     val themeId: String             = AppSettings.DEFAULT_THEME_ID,      // RS paint color theme
     val tempPreset: String          = AppSettings.DEFAULT_TEMP_PRESET,   // "street"|"track"|"race"|"custom"
     /** Saved Custom thermal profile (°C) and the built-in it was copied from; null until one is created. */
