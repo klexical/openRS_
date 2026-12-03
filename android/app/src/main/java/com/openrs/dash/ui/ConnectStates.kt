@@ -196,11 +196,11 @@ object FirstRun {
         FirstRun.steps(connectionMethod, adapterType).forEachIndexed { i, (title, text) ->
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.Top) {
+                // The step number is a mark, not a control: neutral, the paint accent stays on the button (#781)
                 Box(
-                    Modifier.size(24.dp).background(accent.copy(alpha = 0.16f), CircleShape)
-                        .border(1.dp, accent.copy(alpha = borderAlpha(0.7f)), CircleShape),
+                    Modifier.size(24.dp).background(Surf3, CircleShape).border(1.dp, Brd.copy(alpha = borderAlpha(0.8f)), CircleShape),
                     contentAlignment = Alignment.Center,
-                ) { Text("${i + 1}", color = actionInk(accent), fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                ) { Text("${i + 1}", color = textColor(Frost), fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     InstrumentLabel(title)

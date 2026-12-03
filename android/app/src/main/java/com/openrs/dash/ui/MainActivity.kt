@@ -1155,8 +1155,9 @@ private fun HeaderRow(
 // rc.2: unified anomaly surface — sits below the header so it never rewrites
 // header geometry. One strip at a time, priority order:
 //   eBrake > launch control > updating (both have since moved: see below).
-// Connection state is not a strip: inserting / removing one moved every page. RECONNECTING and
-// TAP TO CONNECT live in DRIVE's fixed-height StatusLine; the header pill (RCN / OFF) covers all tabs.
+// Connection state is not a strip: inserting / removing one moved every page. RECONNECTING and the shared
+// not-connected row live in DRIVE's fixed-height StatusLine, and the row in PERF / THERMAL / GARAGE's own
+// not-connected spot (#773); the header pill (RCN / OFF) covers all tabs.
 @Composable
 private fun AnomalyStrip(vs: VehicleState) {
     val accent = LocalThemeAccent.current
