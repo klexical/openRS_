@@ -115,6 +115,9 @@ class OpenRSDashApp : Application() {
         com.openrs.dash.diagnostics.EventLog.position = {
             if (recorderHolder.isInitialized()) driveRecorder.freshFix()?.let { it.latitude to it.longitude } else null
         }
+        // The start-stop tile's totals (stops counted, engine stops read in them) outlive the process
+        com.openrs.dash.data.AutoStopRecord.load = { com.openrs.dash.ui.AppSettings.autoStopTotals(this) }
+        com.openrs.dash.data.AutoStopRecord.save = { com.openrs.dash.ui.AppSettings.setAutoStopTotals(this, it) }
         // #767: "Keep logs for" and "Storage limit" are applied from here on, first now
         com.openrs.dash.diagnostics.SavedLogs.init(this)
         createNotificationChannel()
