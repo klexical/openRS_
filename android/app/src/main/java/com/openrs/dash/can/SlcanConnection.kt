@@ -570,8 +570,9 @@ class SlcanConnection(
                 // ── PCM OBD poller ────────────────────────────────────────
                 // Engine running: fast group (TIP/WGDC/KR) every cycle + one slow DID.
                 // Engine off: full sweep + 30 s idle. See PcmPollSchedule.
+                // First batch: after the first probe window with the engine running, else up to 20 s (#358)
                 val pcmJob = launch {
-                    delay(ObdConstants.PCM_INITIAL_DELAY_MS)
+                    PcmPollSchedule.awaitFirstBatch { rpmProvider() > ObdConstants.FAST_POLL_MIN_RPM }
                     var slowIndex = 0
                     while (isActive) {
                         val running = rpmProvider() > ObdConstants.FAST_POLL_MIN_RPM

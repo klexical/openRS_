@@ -19,6 +19,7 @@ can/
                             incl. F404 load, F40E timing, F415 O2 V, F423 HP fuel, 0548 LP fuel)
   PcmPollSchedule.kt      — Pure PCM poll schedule: engine running (>400 RPM) = fast group + 1 slow DID
                             per cycle at 150 ms (~0.74 Hz fast), TIP asked twice per cycle (#736); engine off = full sweep + 30 s idle
+                            First batch on a connection: 3 s with the engine running, else up to 20 s (awaitFirstBatch, #358)
   ObdResponseParser.kt    — Mode 22 DID dispatch by module (PCM/BCM/AWD/PSCM/FENG/RSProt/HVAC/IPC)
   PidRegistry.kt          — Data-driven catalog decoder; builds index from ForscanCatalog on first load
                             Fallback for ObdResponseParser when DID not hardcoded; stores in genericValues

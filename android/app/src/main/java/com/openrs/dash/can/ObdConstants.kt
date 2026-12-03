@@ -160,7 +160,17 @@ object ObdConstants {
     const val PCM_POLL_INTERVAL_MS  = 30_000L   // engine-off idle between full sweeps
     const val PCM_QUERY_GAP_MS      =    200L   // engine-off gap
     const val PCM_FAST_GAP_MS       =    150L   // engine-running gap
+    /**
+     * The PCM poller's latest first batch on a new connection: with the engine off it waits this long, as before #358 (the
+     * value has no recorded reason; it staggered the pollers' start). With the engine running it starts at
+     * [PCM_RUNNING_START_MS] — see [PcmPollSchedule.awaitFirstBatch].
+     */
     const val PCM_INITIAL_DELAY_MS  = 20_000L
+    /**
+     * Engine running at connect (#358): the fast group's first batch after this long, once the first firmware-probe window
+     * (`SlcanConnection.PROBE_TIMES_MS`, 3 s) is over, so that window stays free of polling as before. A chosen value.
+     */
+    const val PCM_RUNNING_START_MS  =  3_000L
     /** Fast group only runs above this RPM (engine running). */
     const val FAST_POLL_MIN_RPM     =    400.0
     /** Worst-case refresh period for a slow PCM DID (engine-off sweep + idle). Use for staleness. */

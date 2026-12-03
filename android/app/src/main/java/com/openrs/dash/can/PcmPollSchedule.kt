@@ -1,5 +1,7 @@
 package com.openrs.dash.can
 
+import kotlinx.coroutines.delay
+
 /**
  * PCM Mode 22 poll schedule (rc.5, #184).
  *
@@ -34,6 +36,24 @@ object PcmPollSchedule {
      * two batches hold four TIP intervals, so three missed TIP replies in a row.
      */
     fun recordingBatchMs(): Long = nextBatch(slowIndex = 0, engineRunning = true, mapPoll = true).let { it.queries.size * it.gapMs }
+
+    /**
+     * Waits before the first batch on a new connection (#358). A fixed [ObdConstants.PCM_INITIAL_DELAY_MS] (20 s) meant a
+     * drive resuming after a lost link, engine running, had no TIP, TIP desired, wastegate, knock or MAP replies for 20 s.
+     * Now: [ObdConstants.PCM_RUNNING_START_MS], then the first batch as soon as [engineRunning] is true, checked every
+     * second, and at the latest [ObdConstants.PCM_INITIAL_DELAY_MS] (the engine-off sweep, as before).
+     */
+    suspend fun awaitFirstBatch(engineRunning: () -> Boolean) {
+        delay(ObdConstants.PCM_RUNNING_START_MS)
+        var waited = ObdConstants.PCM_RUNNING_START_MS
+        while (waited < ObdConstants.PCM_INITIAL_DELAY_MS && !engineRunning()) {
+            val step = minOf(START_CHECK_MS, ObdConstants.PCM_INITIAL_DELAY_MS - waited)
+            delay(step)
+            waited += step
+        }
+    }
+
+    private const val START_CHECK_MS = 1_000L
 
     fun nextBatch(
         slowIndex: Int,
