@@ -425,7 +425,9 @@ private fun TripPageContent(
                     }
                 }
         ) {
-            val mapPoints = if (driveState.isRecording) {
+            // One condition for what the map shows: the points, the oil limits and the legend's mapping all follow it
+            val showsLiveDrive = driveState.isRecording
+            val mapPoints = if (showsLiveDrive) {
                 driveState.recentPoints
             } else if (selectedDriveId != null) {
                 selectedDrivePoints
@@ -437,6 +439,10 @@ private fun TripPageContent(
             // and idle the dot needs no clock (recorder-trip rule: TRIP's endless work gates on visible)
             val fixClockMs = if (visible && driveState.isRecording) com.openrs.dash.ui.wallClockMs() else System.currentTimeMillis()
             val dot = tripDot(driveState, idleLocation, idleFetchedAtMs, fixClockMs)
+            // TEMP's oil limits (#781): the live drive against the active profile, a saved one against its own record
+            val mapOilLimits = if (showsLiveDrive)
+                MapOilLimits.of(com.openrs.dash.data.TempLimits(prefs.oilWarnC, prefs.oilCritC))
+            else MapOilLimits.forDrive(selectedDrive?.thermalPeaksJson)
             val currentLat = dot?.latitude
             val currentLng = dot?.longitude
 
@@ -453,7 +459,8 @@ private fun TripPageContent(
                 hasLocationPermission = hasLocationPerm,
                 mapType = mapType,
                 cameraPositionState = cameraPositionState,
-                prefs = prefs
+                prefs = prefs,
+                oilLimits = mapOilLimits,
             ) else Box(Modifier.fillMaxSize().background(Surf2))
 
             // ── Floating controls (top-right stack) ─────────────────
@@ -750,9 +757,9 @@ private fun TripPageContent(
                     val unit = legendUnit(colorMode, prefs)
                     // #229: the live drive is recorded with this build's mapping; a history drive with its own
                     val modeLabel = legendLabel(colorMode, mapPoints,
-                        if (driveState.isRecording) com.openrs.dash.data.OilPtuMapping.CURRENT else selectedDrive?.oilPtuMapping)
+                        if (showsLiveDrive) com.openrs.dash.data.OilPtuMapping.CURRENT else selectedDrive?.oilPtuMapping)
                     MonoText(if (unit.isEmpty()) modeLabel else "$modeLabel $unit", 10.sp, actionInk(accent), FontWeight.Bold)
-                    colorLegend(colorMode, prefs).forEach { (label, color) ->
+                    colorLegend(colorMode, prefs, mapOilLimits).forEach { (label, color) ->
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically

@@ -38,10 +38,13 @@ class TripMapColourNamesTest {
 
     @Test fun `a point with no oil temperature is dim, and a cold reading is a reading (#749)`() {
         assertEquals(Dim, pointColor(point(oilC = -99.0), ColorMode.OIL_TEMP))
-        assertEquals("below zero is the legend's lowest band", Ok, pointColor(point(oilC = -10.0), ColorMode.OIL_TEMP))
-        assertEquals(Warn, pointColor(point(oilC = 95.0), ColorMode.OIL_TEMP))
-        val legend = colorLegend(ColorMode.OIL_TEMP, UserPrefs()).map { it.second }
-        assertTrue("every colour a reading is drawn in is in the legend", pointColor(point(oilC = -10.0), ColorMode.OIL_TEMP) in legend)
+        // Oil is judged only against a profile's limits (#781); with limits, below zero is below warning, a reading
+        val lim = com.openrs.dash.ui.trip.MapOilLimits.of(com.openrs.dash.data.TempLimits(110.0, 120.0))
+        assertEquals(com.openrs.dash.ui.Frost, pointColor(point(oilC = -10.0), ColorMode.OIL_TEMP, oilLimits = lim))
+        assertEquals(Warn, pointColor(point(oilC = 115.0), ColorMode.OIL_TEMP, oilLimits = lim))
+        val legend = colorLegend(ColorMode.OIL_TEMP, UserPrefs(), lim).map { it.second }
+        assertTrue("every colour a reading is drawn in is in the legend",
+            pointColor(point(oilC = -10.0), ColorMode.OIL_TEMP, oilLimits = lim) in legend)
     }
 
     @Test fun `the wheel-speed colouring is named for what it measures, with its unit (#749)`() {
@@ -54,8 +57,8 @@ class TripMapColourNamesTest {
         assertEquals("km/h", legendUnit(ColorMode.AXLE_DELTA, kph))
         assertEquals("mph", legendUnit(ColorMode.AXLE_DELTA, mph))
         // The bands are 0.5 / 2 / 4 km/h as stored; only the printed boundaries convert
-        assertEquals(listOf("<0.5", "0.5–2.0", "2.0–4.0", "4.0+"), colorLegend(ColorMode.AXLE_DELTA, kph).map { it.first }.dropLast(1))
-        assertEquals(listOf("<0.3", "0.3–1.2", "1.2–2.5", "2.5+"), colorLegend(ColorMode.AXLE_DELTA, mph).map { it.first }.dropLast(1))
+        assertEquals(listOf("<0.5", "0.5–2.0", "2.0–4.0", "4.0+"), colorLegend(ColorMode.AXLE_DELTA, kph, com.openrs.dash.ui.trip.MapOilLimits.NONE).map { it.first }.dropLast(1))
+        assertEquals(listOf("<0.3", "0.3–1.2", "1.2–2.5", "2.5+"), colorLegend(ColorMode.AXLE_DELTA, mph, com.openrs.dash.ui.trip.MapOilLimits.NONE).map { it.first }.dropLast(1))
     }
 
     @Test fun `the share text gives the distance in the user's unit (#752)`() {

@@ -22,6 +22,7 @@ import com.openrs.dash.R
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.DriveBookmarkEntity
 import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.data.TempLimits
 import com.openrs.dash.data.PeakEvent
 import com.openrs.dash.data.PeakType
 import com.openrs.dash.data.speedReadingKph
@@ -89,7 +90,9 @@ fun DriveMap(
     hasLocationPermission: Boolean = false,
     mapType: MapType = MapType.NORMAL,
     cameraPositionState: CameraPositionState = rememberCameraPositionState(),
-    prefs: UserPrefs = UserPrefsStore.prefs.value
+    prefs: UserPrefs = UserPrefsStore.prefs.value,
+    /** The oil limits TEMP colours against ([MapOilLimits.forDrive]); none = plain ink. */
+    oilLimits: MapOilLimits = MapOilLimits.NONE,
 ) {
     val context = LocalContext.current
     val isDay = effectiveThemeIsDay()
@@ -154,7 +157,7 @@ fun DriveMap(
 
     // The route's segments and pause marks: built once per point update, never per composition (#520). The map
     // recomposes on every fix and dot tick; rebuilding allocated a LatLng per point and walked every point each time.
-    val overlay = rememberRouteOverlay(points, colorMode)
+    val overlay = rememberRouteOverlay(points, colorMode, oilLimits)
     val roundCap = remember { RoundCap() }
     val noReadingPattern = remember { listOf(Dash(18f), Gap(14f)) }
 
@@ -346,14 +349,42 @@ private const val PAUSE_GAP_MS = 5000L
 internal fun rememberRouteOverlay(
     points: List<DrivePointEntity>,
     mode: ColorMode,
-    build: (List<DrivePointEntity>, ColorMode, RoutePalette) -> RouteOverlay = ::buildRouteOverlay,
+    oilLimits: MapOilLimits = MapOilLimits.NONE,
+    build: (List<DrivePointEntity>, ColorMode, RoutePalette) -> RouteOverlay =
+        { p, m, c -> buildRouteOverlay(p, m, c, oilLimits) },
 ): RouteOverlay {
     val palette = RoutePalette.current()
-    return remember(points, mode, palette) { build(points, mode, palette) }
+    return remember(points, mode, palette, oilLimits) { build(points, mode, palette) }
+}
+
+/**
+ * The oil warning / critical limits TEMP colours a route against, by time (#781): a recorded drive's own thermal record
+ * (each part against the profile in effect then, as its summary judges it), or the active profile for the drive being
+ * recorded. A drive with no current-format record has none, and its oil reads in plain ink: no fixed band is a limit.
+ */
+data class MapOilLimits(private val segments: List<Pair<Long, TempLimits>>) {
+    /** The limits in effect at [timestampMs]; a point before the first segment takes the first. */
+    fun at(timestampMs: Long): TempLimits? =
+        segments.lastOrNull { it.first <= timestampMs }?.second ?: segments.firstOrNull()?.second
+    /** One set of limits for the whole route, or null when there are none or they changed during it. */
+    val single: TempLimits? get() = segments.map { it.second }.distinct().singleOrNull()
+    val isEmpty: Boolean get() = segments.isEmpty()
+
+    companion object {
+        val NONE = MapOilLimits(emptyList())
+        fun of(limits: TempLimits) = MapOilLimits(listOf(Long.MIN_VALUE to limits))
+        /** A recorded drive's limits from its `thermalPeaksJson`; NONE for a legacy, missing or unreadable record. */
+        fun forDrive(thermalPeaksJson: String?): MapOilLimits =
+            MapOilLimits(com.openrs.dash.data.DriveThermalRecord.decode(thermalPeaksJson).orEmpty().mapNotNull { seg ->
+                seg.limits[com.openrs.dash.data.DriveThermalSensor.OIL]?.let { seg.startMs to it }
+            })
+    }
 }
 
 /** Segments (a new one at each colour change or pause gap) and pause marks, from the points in order. */
-internal fun buildRouteOverlay(points: List<DrivePointEntity>, mode: ColorMode, palette: RoutePalette): RouteOverlay {
+internal fun buildRouteOverlay(
+    points: List<DrivePointEntity>, mode: ColorMode, palette: RoutePalette, oilLimits: MapOilLimits = MapOilLimits.NONE,
+): RouteOverlay {
     if (points.size < 2) return RouteOverlay(emptyList(), emptyList())
     val segments = mutableListOf<ColorSegment>()
     val pauses = mutableListOf<PauseMark>()
@@ -366,7 +397,7 @@ internal fun buildRouteOverlay(points: List<DrivePointEntity>, mode: ColorMode, 
     var lastPauseKey = Long.MIN_VALUE
     fun segKey(ts: Long): Long = (if (ts > lastSegKey) ts else lastSegKey + 1).also { lastSegKey = it }
 
-    var currentColor = pointColor(points[0], mode, boostSource, palette)
+    var currentColor = pointColor(points[0], mode, boostSource, palette, oilLimits)
     var currentKey = segKey(points[0].timestamp)
     var currentLatLngs = mutableListOf(LatLng(points[0].lat, points[0].lng))
 
@@ -382,7 +413,7 @@ internal fun buildRouteOverlay(points: List<DrivePointEntity>, mode: ColorMode, 
             pauses += PauseMark(key, LatLng(prev.lat, prev.lng), "%.0fs pause".format(gapMs / 1000.0))
         }
 
-        val color = pointColor(p, mode, boostSource, palette)
+        val color = pointColor(p, mode, boostSource, palette, oilLimits)
         if (color != currentColor && !gap && currentLatLngs.size == 1) {
             // A colour change one point into a segment: that point is the next segment's start anyway, so the segment
             // takes the new colour instead of leaving a one-point polyline (which draws nothing) whose key the next
@@ -403,10 +434,15 @@ internal fun buildRouteOverlay(points: List<DrivePointEntity>, mode: ColorMode, 
     return RouteOverlay(segments, pauses)
 }
 
-internal fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: com.openrs.dash.data.BoostSource? = null): Color =
-    pointColor(point, mode, boostSource, RoutePalette.current())
+internal fun pointColor(
+    point: DrivePointEntity, mode: ColorMode, boostSource: com.openrs.dash.data.BoostSource? = null,
+    oilLimits: MapOilLimits = MapOilLimits.NONE,
+): Color = pointColor(point, mode, boostSource, RoutePalette.current(), oilLimits)
 
-private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: com.openrs.dash.data.BoostSource?, c: RoutePalette): Color = when (mode) {
+private fun pointColor(
+    point: DrivePointEntity, mode: ColorMode, boostSource: com.openrs.dash.data.BoostSource?, c: RoutePalette,
+    oilLimits: MapOilLimits,
+): Color = when (mode) {
     ColorMode.SPEED -> point.speedReadingKph().let { kph ->
         when {
             kph == null -> c.dim      // no current speed at the point (#515)
@@ -445,11 +481,15 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
         kotlin.math.abs(point.lateralG) < 0.9 -> c.plain(2)
         else                                  -> c.plain(3)
     }
-    ColorMode.OIL_TEMP -> when {
-        point.oilTempC <= -90 -> c.dim     // no oil temperature at the point (−99): Dim, as every other mode (#749)
-        point.oilTempC < 90  -> c.ok       // green — warming; a reading below zero is a reading
-        point.oilTempC < 110 -> c.warn     // yellow — operating
-        else                 -> c.orange   // orange — hot
+    // Ink below warning; amber / orange only at the profile's warning / critical in effect at the point (#781)
+    ColorMode.OIL_TEMP -> {
+        val lim = oilLimits.at(point.timestamp)
+        when {
+            point.oilTempC <= -90 -> c.dim     // no oil temperature at the point (−99): Dim, as every other mode (#749)
+            lim == null || point.oilTempC < lim.warnC -> c.ink   // a reading below zero is a reading
+            point.oilTempC < lim.critC -> c.warn
+            else -> c.orange
+        }
     }
     ColorMode.AXLE_DELTA -> if (!point.hasWheelSpeeds()) c.dim else {
         // The rear axle's mean wheel speed against the front's, in km/h as stored. Nothing here is a torque figure
@@ -480,13 +520,20 @@ private fun pointColor(point: DrivePointEntity, mode: ColorMode, boostSource: co
     }
 }
 
+/** TEMP's key for a saved drive with no oil limits in its record (recorded before the thermal record, #784; owner's wording). */
+const val NO_LIMIT_SAVED = "NO LIMIT SAVED"
+
 /** Legend entries for each color mode — label + color pairs. */
 /**
  * Legend bands in the user's units. [pointColor]'s thresholds are stored units — speed km/h (60 / 100 / 140),
- * boost psi (0 / 8 / 16), oil °C (90 / 110) — and stay as they are; only the printed boundaries convert, so
+ * boost psi (0 / 8 / 16) — and stay as they are (oil follows the profile's limits, [MapOilLimits]); only the printed boundaries convert, so
  * MPH reads <37 / 37–62 / 62–87 / 87+. [legendUnit] is shown once after the mode label.
  */
-internal fun colorLegend(mode: ColorMode, prefs: UserPrefs): List<Pair<String, Color>> = when (mode) {
+internal fun colorLegend(
+    mode: ColorMode, prefs: UserPrefs,
+    /** Required (no default): every key must say whose oil limits it shows; NONE only for a saved drive without them. */
+    oilLimits: MapOilLimits,
+): List<Pair<String, Color>> = when (mode) {
     ColorMode.SPEED -> {
         val (a, b, c) = listOf(60.0, 100.0, 140.0).map { prefs.displaySpeed(it) }
         listOf("<$a" to Ok, "$a–$b" to Accent, "$b–$c" to Warn, "$c+" to Orange)
@@ -502,8 +549,18 @@ internal fun colorLegend(mode: ColorMode, prefs: UserPrefs): List<Pair<String, C
             NO_READING_LEGEND to c.dim)
     }
     ColorMode.OIL_TEMP -> {
-        val (a, b) = listOf(90.0, 110.0).map { prefs.displayTemp(it) }
-        listOf("<$a" to Ok, "$a–$b" to Warn, "$b+" to Orange)
+        val ink = com.openrs.dash.ui.Frost
+        val one = oilLimits.single
+        when {
+            // Only a saved drive can have none (a live one uses the active profile): none was recorded with it (owner)
+            oilLimits.isEmpty -> listOf(NO_LIMIT_SAVED to ink)
+            one != null -> {
+                val (a, b) = listOf(one.warnC, one.critC).map { prefs.displayLimit(it) }
+                listOf("<$a" to ink, "$a–$b" to Warn, "$b+" to Orange)
+            }
+            // The profile changed during the drive: each part has its own numbers, so the legend names the levels
+            else -> listOf("Below warning" to ink, "Warning" to Warn, "Critical" to Orange)
+        }
     }
     ColorMode.AXLE_DELTA -> {
         val (a, b, c) = listOf(0.5, 2.0, 4.0).map { prefs.speedDelta(it).value }
