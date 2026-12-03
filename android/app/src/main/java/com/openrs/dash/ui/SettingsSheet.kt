@@ -77,7 +77,8 @@ import androidx.compose.ui.window.DialogProperties
 // ═══════════════════════════════════════════════════════════════════════════
 
 private enum class SettingsCategory(val label: String, val blurb: String) {
-    DISPLAY("DISPLAY", "Theme · shift light · overlay"),
+    DISPLAY("DISPLAY", "Theme · shift light"),
+    DASHBOARDS("DASHBOARDS", "Custom dashboard · floating HUD"),   // second in the list (#789)
     UNITS("UNITS", "Speed · temp · pressure"),
     THERMAL("THERMAL", "Profiles · warm-up · limits"),
     CONNECTION("CONNECTION", "Adapter · WiFi · Bluetooth"),
@@ -395,7 +396,7 @@ fun SettingsDialog(
             }
         },
         NavSection(
-            SettingsCategory.DISPLAY,
+            SettingsCategory.DASHBOARDS,
             "FLOATING HUD",
             listOf("hud", "overlay", "floating", "window", "boost", "rpm", "picture"),
         ) {
@@ -894,7 +895,7 @@ fun SettingsDialog(
 
         },
         NavSection(
-            SettingsCategory.ABOUT,
+            SettingsCategory.DASHBOARDS,
             "CUSTOM DASHBOARD",
             listOf("custom", "dashboard", "gauge", "layout"),
         ) {
@@ -1002,22 +1003,23 @@ fun SettingsDialog(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Compact about strip (always visible at top)
-                AboutStrip(
-                    expanded = aboutExpanded,
-                    onToggle = { aboutExpanded = !aboutExpanded },
-                    updateChannel = updateChannel,
-                    onChannelChange = { updateChannel = it },
-                    versionLabel = versionLabel,
-                )
-
-                // Search bar
-                SearchField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                )
-
                 val isSearching = searchQuery.isNotBlank()
+                // The version strip and the search field are the first page's (and search results'): a category page
+                // starts at its breadcrumb, so its first setting is on the first screen at large fonts too (#789)
+                if (isSearching || selectedCategory == null) {
+                    AboutStrip(
+                        expanded = aboutExpanded,
+                        onToggle = { aboutExpanded = !aboutExpanded },
+                        updateChannel = updateChannel,
+                        onChannelChange = { updateChannel = it },
+                        versionLabel = versionLabel,
+                    )
+                    SearchField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                    )
+                }
+
                 when {
                     isSearching -> {
                         // Rank each section: best rank across title / category / keywords.
@@ -1391,23 +1393,31 @@ private fun CategoryRow(category: SettingsCategory, onClick: () -> Unit) {
     }
 }
 
+/**
+ * "‹ Settings › DISPLAY". The category name is its own item of a flow row: where the line has no room for it, the whole
+ * name moves to the next line, never split inside the word ("DISPL" / "AY" at font 2.0, #789).
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun Breadcrumb(category: SettingsCategory, onBack: () -> Unit) {
-    Row(
+    androidx.compose.foundation.layout.FlowRow(
         Modifier.fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClickLabel = "All settings", onClick = onBack)
             .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Text("‹", fontSize = 22.sp, color = Mid, fontFamily = ShareTechMono,
-            modifier = Modifier.padding(end = 10.dp))
-        Text("Settings", fontSize = 12.sp, color = Mid, fontFamily = ShareTechMono,
-            letterSpacing = 0.08.sp)
-        Text("  ›  ", fontSize = 12.sp, color = Dim, fontFamily = ShareTechMono)
+        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+            Text("‹", fontSize = 22.sp, color = Mid, fontFamily = ShareTechMono,
+                modifier = Modifier.padding(end = 10.dp))
+            Text("Settings", fontSize = 12.sp, color = Mid, fontFamily = ShareTechMono,
+                letterSpacing = 0.08.sp, softWrap = false)
+            Text("  ›  ", fontSize = 12.sp, color = Dim, fontFamily = ShareTechMono, softWrap = false)
+        }
         Text(category.label, fontSize = 12.sp, color = Frost, fontFamily = ShareTechMono,
-            fontWeight = FontWeight.Bold, letterSpacing = 0.08.sp)
+            fontWeight = FontWeight.Bold, letterSpacing = 0.08.sp, softWrap = false,
+            modifier = Modifier.align(Alignment.CenterVertically))
     }
 }
 

@@ -399,6 +399,11 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
         Frame(0, driving) { SettingsDialog(onDismiss = {}, versionLabel = pinnedVersion) }
     }
 
+    /** Settings → DASHBOARDS: the floating HUD and the Custom Dashboard (#789). */
+    @Test fun settingsDashboards() = shoot("settings_dashboards", driving, before = { clickText("DASHBOARDS") }) {
+        Frame(0, driving) { SettingsDialog(onDismiss = {}, versionLabel = pinnedVersion) }
+    }
+
     /** Settings → UNITS: the region presets, every unit row and the TPMS thresholds. */
     @Test fun settingsUnits() = shoot("settings_units", driving, before = { clickText("UNITS") }) {
         Frame(0, driving) { SettingsDialog(onDismiss = {}, versionLabel = pinnedVersion) }
