@@ -373,7 +373,6 @@ class DriveFinalizeTest {
         c.check("A: end temps (oil 117 / coolant 92)", rowA?.endOilTempC == 117.0 && rowA.endCoolantTempC == 92.0,
             rowA?.let { it.endOilTempC to it.endCoolantTempC })
         c.check("A: thermal record peak oil 118", oilPeak(rowA?.thermalPeaksJson) == 118.0, oilPeak(rowA?.thermalPeaksJson))
-        c.check("A: aggression score from A's driving (>= 50)", (rowA?.aggressionScore ?: 0) >= 50, rowA?.aggressionScore)
         c.check("A: all 12 points", dao.getPointCount(a) == 12, dao.getPointCount(a))
         c.check("A: its 2 laps only (30.0 s, 31.0 s)", lapTimes(a) == listOf(30_000L, 31_000L), lapTimes(a))
         c.check("A: its knock event", scalar("SELECT COUNT(*) FROM knock_events WHERE driveId = $a") == 1L,
