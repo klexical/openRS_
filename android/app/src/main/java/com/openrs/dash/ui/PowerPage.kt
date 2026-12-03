@@ -198,15 +198,15 @@ import kotlin.math.roundToInt
             collapsible = true,
             expanded = engineEff,
             onToggle = { if (!offline) engineExpanded = !engineExpanded },
-            badge = if (knockCount > 0) "$knockCount KNOCK" else null,
-            badgeColor = if (knockCount > 0) Warn else null
+            badge = if (KnockDisplay.shown && knockCount > 0) "$knockCount KNOCK" else null,
+            badgeColor = if (KnockDisplay.shown && knockCount > 0) Warn else null
         )
         AnimatedVisibility(visible = engineEff, enter = expandVertically(spring(stiffness = Spring.StiffnessLow)), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))) {
             // Retard is POSITIVE (parser raw / −512) — > 1° = knock, matching the header counter.
             // In range reads in ink; only a knocking cylinder turns amber.
             fun kr(cyl: Int, tag: String, v: Double) =
                 cell("CYL $cyl", tag, v, color = { if (it > 1.0) Warn else Frost }) { formatKr(it) }
-            val krLevel = if (listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
+            val krLevel = if (KnockDisplay.shown && listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
             ReadoutGrid(withInfo(listOf(
                 listOf(
                     cell("TIMING", "timingAdvance", vs.timingAdvance) { "${"%.1f".format(it)}°" },
@@ -219,9 +219,10 @@ import kotlin.math.roundToInt
                     cell("VCT EXHAUST", "vctExhaustAngle", vs.vctExhaustAngle) { "${"%.1f".format(it)}°" },
                     null, null,
                 ),
+            ) + if (KnockDisplay.shown) listOf(
                 listOf(kr(1, "ignCorrCyl1", vs.ignCorrCyl1), kr(2, "ignCorrCyl2", vs.ignCorrCyl2),
-                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), kr(4, "ignCorrCyl4", vs.ignCorrCyl4)),
-            )), level = krLevel, captions = mapOf(2 to "KNOCK RETARD"))
+                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), kr(4, "ignCorrCyl4", vs.ignCorrCyl4))) else emptyList()),
+                level = krLevel, captions = if (KnockDisplay.shown) mapOf(2 to "KNOCK RETARD") else emptyMap())
         }
 
         SectionLabel("FUEL TRIMS & AFR", modifier = pageEntrance(4, pageEntered), collapsible = true, expanded = fuelEff, onToggle = { if (!offline) fuelExpanded = !fuelExpanded })
@@ -303,6 +304,16 @@ internal fun baroText(p: UserPrefs, kpaAbs: Double): String = p.airAbsLabelled(k
 /** BARO's label says it is absolute, so its value keeps one line at 360 dp ("29.92 inHg", `UnitsFitTest`). */
 internal const val BARO_LABEL = "BARO ABS"
 
+/**
+ * Whether the app shows anything built from PCM 0x03EC–EF, the "knock retard" readings (owner decision, #824): what they
+ * measure is not confirmed on the car (#222; the catalog marks 0x03EC unverified, 0x03ED / EE answer NRC 0x31 on two
+ * cars, 0x03EF read 0 for a whole drive), so a knock display would lead users to expect real knock data. Off: PERF's
+ * KNOCK RETARD row and knock badge, PERF's KNOCK EVENTS card and DRIVE's knock alert; the Custom Dashboard's KR cells
+ * are withdrawn (`WITHDRAWN_FIELDS`). Polling, the knock log, recording and exports are unchanged, so the readings stay
+ * available for that research. Turn it back on only with a confirmed source (#824).
+ */
+internal object KnockDisplay { val shown: Boolean = false }
+
 /** Density altitude (computed in feet) in the altitude unit; null until baro and ambient are known. */
 internal fun densityAltitudeText(p: UserPrefs, ft: Int?): String? = ft?.let { p.altitudeFt(it.toDouble()).text }
 
@@ -347,11 +358,6 @@ internal fun perfInfo(label: String): String? = when {
     label == "SPARK" -> "A spark advance value from the engine computer, in degrees. What it measures is not confirmed yet."
     label == "VCT INTAKE" -> "Intake camshaft timing angle, in degrees, from the engine computer."
     label == "VCT EXHAUST" -> "Exhaust camshaft timing angle, in degrees, from the engine computer."
-    // Cylinders 2 to 4 are unverified (obd-polling.md, "KR sign convention"): their sentence says so, like SPARK's.
-    label.startsWith("CYL ") -> label.removePrefix("CYL ").let { n ->
-        "Timing taken out of cylinder $n because of knock, in degrees. Above 1° counts as knock." +
-            if (n == "1") "" else " This reading is not confirmed yet."
-    }
     label == "SHORT FT" -> "Short-term fuel trim: the engine computer's quick correction to the fuel it adds, in percent."
     label == "LONG FT" -> "Long-term fuel trim: the correction the engine computer has learned over time, in percent."
     label == BARO_LABEL -> "Outside air pressure, absolute, from the engine computer."

@@ -41,7 +41,7 @@ paths:
     it only by `ChargeTarget.showable` (engine running, from a reply decoded while it ran), "— —" for a reported 0; GARAGE
     (the CAR card and its sheet) keeps the raw value (owner decision: unavailable on DRIVE, raw on the diagnostics screen, now GARAGE); never a warning level
     (`BatteryChargingTargetTest`)
-- **KR sign convention** — `ignCorrCyl1..4 = raw / −512` → retard is **POSITIVE**. Knock capture uses `≥ 0.1°`, the header counter and POWER KR cells `> 1°`. Cyl 2–4 DIDs (0x03ED–EF) are unverified — 0x03ED/0x03EE NRC 0x31 on two RS PCMs (#182 and the owner's car), so not tune-specific; 0x03EF answers but read 0 for a whole drive. NrcTracker suppresses 2/3; polling left as is (owner decision)
+- **KR sign convention** — `ignCorrCyl1..4 = raw / −512` → retard is **POSITIVE**. Knock capture uses `≥ 0.1°`, the header counter `> 1°`; no knock display is shown while the DIDs are unconfirmed (`KnockDisplay.shown`, owner, #824: PERF's KR row, badge and KNOCK EVENTS card, DRIVE's alert; the Custom Dashboard's KR cells are withdrawn); polling, the knock log, recording and exports are unchanged. Cyl 2–4 DIDs (0x03ED–EF) are unverified — 0x03ED/0x03EE NRC 0x31 on two RS PCMs (#182 and the owner's car), so not tune-specific; 0x03EF answers but read 0 for a whole drive. NrcTracker suppresses 2/3; polling left as is (owner decision)
 - **Mode 01 equivalents live in Mode 22 `22F4xx`** — load (F404), timing (F40E), O2 V (F415), STFT/LTFT (F406/07), λ
   (F434/F444). If a VehicleState field has no writer in ObdResponseParser / CanDecoder, it is dead (deleting the Mode 01
   path once took load, timing and AFR with it). HP fuel is **0xF423** (DI gauge, ×10 kPa); 0xF422 is the port-injection

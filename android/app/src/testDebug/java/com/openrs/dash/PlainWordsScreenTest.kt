@@ -18,6 +18,7 @@ import com.openrs.dash.data.VehicleState
 import com.openrs.dash.demo.DemoScenario
 import com.openrs.dash.demo.DemoSimulator
 import com.openrs.dash.ui.Dim
+import com.openrs.dash.ui.DrivePage
 import com.openrs.dash.ui.PerfPage
 import com.openrs.dash.ui.Readout
 import com.openrs.dash.ui.TempsPage
@@ -54,6 +55,8 @@ class PlainWordsScreenTest {
     @Before fun setUp() = UserPrefsStore.resetForTest()
 
     @After fun tearDown() {
+        OpenRSDashApp.instance.liveTelemetry.userReset()
+        com.openrs.dash.data.KnockSessionLog.reset()
         OpenRSDashApp.instance.liveTelemetry.showForTest(VehicleState())
         UserPrefsStore.resetForTest()
         idle(8)
@@ -117,6 +120,34 @@ class PlainWordsScreenTest {
         action.config[SemanticsActions.OnClick].action!!.invoke()
         idle(40)
         assertTrue("the sentence is not shown", sentence in texts())
+    }
+
+    /** DRIVING mid-pull with knock retard read on cylinders 1 and 4, as a poller reply: counted and logged as before. */
+    private fun knocking(): VehicleState {
+        val vs = driving.copy(ignCorrCyl1 = 2.4, ignCorrCyl4 = 1.6)
+            .markFresh("ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "ignCorrCyl4", now = System.currentTimeMillis())
+        OpenRSDashApp.instance.liveTelemetry.onObdReply(vs)
+        assertTrue("the knock count still runs", OpenRSDashApp.instance.knockEventCount.value > 0)
+        return vs
+    }
+
+    @Test fun `PERF shows no knock reading, badge or chart while the readings are unconfirmed (#824)`() {
+        val vs = knocking()
+        compose(vs, { PerfPage(vs, UserPrefs(), onReset = {}) }) {
+            val shown = texts()
+            assertTrue("PERF composed", "TIMING" in shown)
+            assertTrue(shown.filter { it.contains("KNOCK") || it.startsWith("CYL ") }.toString(),
+                shown.none { it.contains("KNOCK") || it.startsWith("CYL ") })
+        }
+    }
+
+    @Test fun `DRIVE shows no knock alert while the readings are unconfirmed (#824)`() {
+        val vs = knocking()
+        compose(vs, { DrivePage(vs = vs, p = UserPrefs(), link = com.openrs.dash.ui.LinkUi.LIVE) }) {
+            val shown = texts()
+            assertTrue("DRIVE composed", shown.any { it.contains("VEHICLE") })
+            assertTrue(shown.filter { it.contains("KNOCK") }.toString(), shown.none { it.contains("KNOCK") })
+        }
     }
 
     @Test fun `THERMAL - ENGINE OIL carries no INFERRED tag`() {
