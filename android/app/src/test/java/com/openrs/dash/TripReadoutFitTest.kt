@@ -42,6 +42,8 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import java.time.Duration
 import kotlin.math.abs
+import com.openrs.dash.ui.units.fuelUnitText
+import com.openrs.dash.ui.units.economyUnitText
 
 /**
  * #593: at 360 dp and font 1.3 the label of TRIP's live readout grid ran into its neighbour ("FUEL USEDECONOMY").
@@ -198,6 +200,40 @@ class TripReadoutFitTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
         idle(8)
+    }
+
+    /** #787 (UI review item 8): fuel used and economy put their unit on its own line under the value. */
+    @Test fun `TRIP fuel used and economy - the unit is its own line under the value, in every unit`() {
+        val out = mutableListOf<String>()
+        for (f in FUEL) for (e in ECONOMY) {
+            RuntimeEnvironment.setFontScale(1.0f)
+            ShadowChoreographer.setPaused(true)
+            ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+            val p = UserPrefs(fuelUnit = f, economyUnit = e)
+            val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+            controller.get().setContent {
+                MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Surf, primary = Accent)) {
+                    TripPage(DriveState(), vs, p, settled = false)
+                }
+            }
+            try {
+                idle(60)
+                val root = composeRoot(controller.get().window.decorView)!!.semanticsOwner.unmergedRootSemanticsNode
+                val texts = nodes(root).filter { it.layoutInfo.isPlaced && textOf(it) != null }
+                for ((label, unit) in listOf("FUEL USED" to p.fuelUnitText, "ECONOMY" to p.economyUnitText)) {
+                    val l = texts.firstOrNull { textOf(it) == label }
+                    if (l == null) { out += "[$f $e] '$label' not found"; continue }
+                    val under = texts.filter { abs(box(it).left - box(l).left) < 0.5f && box(it).top >= box(l).bottom }
+                        .sortedBy { box(it).top }.map { textOf(it) }
+                    if (under.take(2) != listOf("\u2014", unit)) out += "[$f $e] under '$label': ${under.take(2)}, expected [\u2014, $unit]"
+                }
+            } finally {
+                drain()
+                controller.pause().stop().destroy()
+                drain()
+            }
+        }
+        assertEquals(emptyList<String>(), out)
     }
 
     @Test fun `TRIP readout labels keep a gap and are never cut - 360 dp, font 1_0 1_3, every fuel and economy unit`() {

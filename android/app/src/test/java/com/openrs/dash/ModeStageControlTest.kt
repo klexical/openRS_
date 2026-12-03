@@ -211,6 +211,18 @@ class ModeStageControlTest {
             node(a, "modeStageBadge").config.getOrNull(SemanticsProperties.ContentDescription))
     }
 
+    /** #787 (UI review item 15, the owner): no line under the badge while connected; Ford's use line sat over the title. */
+    @Test fun `connected - no use line under the badge, in any mode`() {
+        for (m in listOf(DriveMode.NORMAL, DriveMode.SPORT, DriveMode.TRACK, DriveMode.DRIFT)) {
+            val a = open(car(m, EscStatus.ON), Recorder())
+            fun texts(n: SemanticsNode): List<String> =
+                (n.config.getOrNull(SemanticsProperties.Text)?.map { it.text } ?: emptyList()) + n.children.flatMap { texts(it) }
+            val shown = texts(root(a))
+            for (use in listOf("ON-ROAD DRIVING", "SPIRITED ON-ROAD DRIVING", "TRACK USE ONLY", "CONTROLLED OVERSTEER"))
+                assertTrue("$m: '$use' in $shown", shown.none { it.contains(use) })
+        }
+    }
+
     @Test fun `connection drops mid hold - ESC Off is not sent`() {
         val r = Recorder()
         val a = open(car(DriveMode.TRACK, EscStatus.PARTIAL), r)
