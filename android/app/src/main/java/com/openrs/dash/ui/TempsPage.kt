@@ -570,6 +570,29 @@ private fun TempSpec.level(): Level =
         items.forEachIndexed { i, spec ->
             if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Brd.copy(alpha = borderAlpha(0.35f))))
             val level = spec.level()
+            if (isLargeTextLayout()) {
+                // Large text (#810): the name and reading on one line, the scale full width under them (the name broke one
+                // word per line in its 92 dp column at font 2.0)
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                        Column(Modifier.weight(1f)) {
+                            InstrumentLabel(spec.label, color = Mid)
+                            if (spec.sub.isNotEmpty())
+                                MonoLabel(spec.sub, 9.sp, if (spec.avail == TempAvail.STALE) WarnInk else Dim, letterSpacing = 0.2.sp)
+                        }
+                        TrendArrow(spec.climbTrend, level)
+                        if (level == Level.NONE) TempPlaceholder(spec.avail, 18.sp)
+                        else {
+                            DataNum(spec.value, 22.sp, levelColor(level))
+                            Spacer(Modifier.width(2.dp))
+                            InstrumentMeta(spec.unit, Modifier.padding(bottom = 3.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    ThresholdBar(spec.tempC, spec.warnC, spec.critC, level, Modifier.fillMaxWidth(), peakC = spec.peakC)
+                }
+                return@forEachIndexed
+            }
             Row(Modifier.fillMaxWidth().heightIn(min = d.rowMin), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.width(92.dp)) {
                     InstrumentLabel(spec.label, color = Mid)
@@ -601,6 +624,8 @@ private fun TempSpec.level(): Level =
     Column(Modifier.fillMaxWidth().instrumentSurface(worstLevel(items.map { it.level() }))
         .padding(horizontal = 14.dp, vertical = d.cardV),
         verticalArrangement = Arrangement.spacedBy(d.cardV)) {
+        // Large text (#810): at most two columns, so no caption is drawn smaller than its neighbour
+        val columns = if (isLargeTextLayout()) minOf(columns, 2) else columns
         items.chunked(columns).forEach { row ->
             Row(Modifier.fillMaxWidth()) {
                 row.forEach { spec ->

@@ -23,7 +23,7 @@ ui/
                             hazeSource on content Box inside Scaffold (NOT outer Box — see Haze gotcha)
                             enableEdgeToEdge with transparent navigation bar style
                             AppSnackbarHost: the one message bar, in the theme's Surf3 / Frost (#368; placement #268)
-  DrivePage.kt             — DRIVE tab: StatusLine (permanent 48 dp row: OVERHEATING › critical tyre alert › TEMPERATURE
+  DrivePage.kt             — DRIVE tab: StatusLine (permanent 48 dp row, a taller fixed two-line row in large text (#810): OVERHEATING › critical tyre alert › TEMPERATURE
                             HIGH / HEAT RISING › other alerts (3 s hold) › rest of the ThermalVerdict; temps come only from
                             the verdict — "OVERHEATING  oil 268°F ↑  +4"),
                             InstrumentHero row (RPM/BOOST/MPH), gear module (shift lights, brake | gear | throttle;
@@ -46,7 +46,7 @@ ui/
                             (10 sp), InstrumentHero (caption, unit: one line, ≥ 4 dp, #508), FitLabel (one line, shrinks to
                             fit, #293), StatusCell, AlertChip, SplitRow, ThresholdBar (caution + redline zones) +
                             ThresholdLegend, MiniReadout, Telltale, ReadoutGrid/Readout (grouped readings panel, dense +
-                            footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
+                            footer; POWER + TRIP; two per row in the large-text layout, isLargeTextLayout, #810). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
   TripPage.kt (trip/)      — TRIP tab: live Google Map + drive history list; see trip/DriveMap.kt
   GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668)
