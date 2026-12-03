@@ -1,21 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Android 12 and later (#771, the owner's decision): what the phone's cloud backup and a device-to-device transfer
-    leave out. The diagnostics folder holds the raw logs, the event logs, crash files and saved export ZIPs;
-    route_thumbs holds the small pictures of each drive's route that TRIP's history shows; the database holds the
-    drives with their positions, laps, session history and fault-code scans. They leave the phone only when the user
-    exports them. Settings (shared preferences) stay in both.
-    backup_rules.xml says the same for Android 11 and earlier: change both together (BackupRulesTest).
+    Android 12 and later (#771, the owner's decision): a new phone gets everything, and the cloud backup stays small
+    enough to work.
+    cloud-backup: Android allows an app about 25 MB there and backs up nothing for an app whose data is larger, so the
+    diagnostics folder (raw logs, event logs, crash files, saved export ZIPs: up to the user's "Storage limit") is left
+    out. Settings, the database (saved drives with their positions, laps, session history, fault-code scans) and the
+    route pictures stay in.
+    device-transfer: nothing is left out; a phone-to-phone transfer has no such size limit.
+    backup_rules.xml is the rule for Android 11 and earlier: change both together (BackupRulesTest).
 -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="diagnostics" />
-        <exclude domain="file" path="route_thumbs" />
-        <exclude domain="database" path="." />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="file" path="diagnostics" />
-        <exclude domain="file" path="route_thumbs" />
-        <exclude domain="database" path="." />
+        <!-- no rule: everything is carried -->
     </device-transfer>
 </data-extraction-rules>
