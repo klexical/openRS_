@@ -403,11 +403,14 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     modifier: Modifier = Modifier,
     /** Start for a text measured at unbounded width (shrinkToFit): centred, its line is placed half that width away. */
     textAlign: TextAlign = TextAlign.Center,
+    /** Keep the value whole on one line (a drive card's reading, #772): its box grows instead of wrapping. */
+    oneLine: Boolean = false,
 ) = Text(
     text, fontSize = fontSize, fontFamily = numericFamily, color = textColor(color),
     fontWeight = FontWeight.Medium, textAlign = textAlign,
-    letterSpacing = 0.2.sp, lineHeight = fontSize * 1.1f,
-    style = TabularNumericStyle, modifier = modifier
+    letterSpacing = 0.2.sp, lineHeight = if (oneLine) TextUnit.Unspecified else fontSize * 1.1f,
+    style = TabularNumericStyle, modifier = modifier,
+    maxLines = if (oneLine) 1 else Int.MAX_VALUE, softWrap = !oneLine,
 )
 
 /** Monospace hex / CAN IDs / firmware strings. JetBrains Mono. */

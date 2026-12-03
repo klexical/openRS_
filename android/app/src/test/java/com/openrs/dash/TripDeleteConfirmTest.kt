@@ -104,7 +104,7 @@ class TripDeleteConfirmTest {
      * card's onDelete calls (each one runs TRIP's [DriveHistory.delete]) and a reading of how far the card's name sits
      * from where it rested before the swipe, in px. Destroys and drains at the end.
      */
-    private fun swiped(after: (deleted: () -> Int, offset: () -> Float) -> Unit) {
+    private fun swiped(recording: Boolean = false, after: (deleted: () -> Int, offset: () -> Float) -> Unit) {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         var deletes = 0
@@ -113,7 +113,8 @@ class TripDeleteConfirmTest {
         activity.setContent {
             Box(Modifier.fillMaxWidth()) {
                 SwipeDriveCard(
-                    drive = db.driveDao().getDrive(driveId)!!,
+                    // a drive still being recorded has no end time yet (#772: it cannot be swiped away)
+                    drive = db.driveDao().getDrive(driveId)!!.let { if (recording) it.copy(endTime = 0L) else it },
                     prefs = UserPrefs(),
                     isSelected = false,
                     onClick = {},
@@ -190,5 +191,12 @@ class TripDeleteConfirmTest {
         assertTrue("the drive is still in the database", inDatabase())
         assertEquals("its lap sessions are kept", 1, lapSessions())
         assertEquals("the card is back where it rested", 0f, offset(), 0.5f)
+    }
+
+    @Test fun `the drive being recorded cannot be swiped away`() = swiped(recording = true) { deleted, offset ->
+        assertNull("no delete confirmation for the drive being recorded", dialogRoot())
+        assertEquals(0, deleted())
+        assertTrue("the drive is still in the database", inDatabase())
+        assertEquals("the card did not move", 0f, offset(), 0.5f)
     }
 }

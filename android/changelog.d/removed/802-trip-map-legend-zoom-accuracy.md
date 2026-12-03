@@ -1,0 +1,1 @@
+- **TRIP map legend, zoom buttons, stats card and GPS accuracy** — The always-on colour legend (its scale is in the VIEW sheet), the zoom buttons (the map's pinch and double tap remain) and the stats card left the map. The GPS accuracy figure is shown nowhere: it meant nothing to a driver. ([#802](https://github.com/klexical/openRS_/issues/802))

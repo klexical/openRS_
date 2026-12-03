@@ -37,6 +37,12 @@ import com.openrs.dash.ui.Surf
 import com.openrs.dash.ui.UserPrefs
 import com.openrs.dash.ui.UserPrefsStore
 import com.openrs.dash.ui.legibleAccent
+import com.openrs.dash.ui.trip.MAP_LOCATE_LABEL
+import com.openrs.dash.ui.trip.MAP_MARK_LABEL
+import com.openrs.dash.ui.trip.MAP_NOTE_LABEL
+import com.openrs.dash.ui.trip.MAP_SF_CLEAR_LABEL
+import com.openrs.dash.ui.trip.MAP_SF_SET_LABEL
+import com.openrs.dash.ui.trip.MAP_VIEW_LABEL
 import com.openrs.dash.ui.trip.TRIP_MAP_TAG
 import com.openrs.dash.ui.trip.TripPage
 import dev.chrisbanes.haze.HazeState
@@ -58,7 +64,8 @@ import java.time.Duration
  * #293 (its TRIP comment, and the emulator's large-font pass in #685): TRIP while a drive records or is paused, at the
  * system font 1.0, 1.3 and 2.0, 360 × 720 and 411 × 914 dp, under the app's header and tab bar. At font 2.0 the map's
  * overlays ran into each other: the colour legend under the zoom buttons and SAT, the REC / PAUSED chip over the route
- * stats card, and the lower controls (locate, SET S/F, MARK) pushed off the bottom of the map. Checked here:
+ * stats card, and the lower controls (locate, SET S/F, MARK) pushed off the bottom of the map. The legend, the zoom
+ * buttons and the stats card have since left the map (#802); the same checks hold for what is on it now:
  * - every map control's 48 dp touch area lies whole inside the map;
  * - no overlay text lies under a map control, and every overlay text lies whole inside the map;
  * - [TextFitAudit] on the whole screen: no text over another, cut, or broken inside a word.
@@ -85,10 +92,9 @@ class TripLargeFontFitTest {
         VehicleState(), DemoScenario.DRIVING, 9_500, DriveMode.SPORT, EscStatus.fromInt(0), System.currentTimeMillis(), stamp = true,
     ).copy(vin = "")
 
-    /** The map controls, by their click labels (TripPage's MapControl descriptions). */
-    private fun isControl(label: String?) = label != null && (label.startsWith("Route colour") || label.startsWith("Map type") ||
-        label == "Zoom in" || label == "Zoom out" || label.startsWith("Recentre") || label.endsWith("start/finish line") ||
-        label == "Bookmark this spot")
+    /** The map controls, by their click labels (#802: VIEW, locate, and SET S/F, NOTE and MARK while a drive records). */
+    private fun isControl(label: String?) = label in setOf(MAP_VIEW_LABEL, MAP_LOCATE_LABEL, MAP_SF_SET_LABEL,
+        MAP_SF_CLEAR_LABEL, MAP_NOTE_LABEL, MAP_MARK_LABEL)
 
     private fun all(n: SemanticsNode): List<SemanticsNode> =
         if (!n.layoutInfo.isPlaced) emptyList() else listOf(n) + n.children.flatMap { all(it) }
@@ -161,7 +167,7 @@ class TripLargeFontFitTest {
             if (map == null) { failures += "[$case] no map area"; return }
             println("#293 [$case] map ${map.height / density} dp tall")
             val controls = nodes.filter { isControl(it.config.getOrNull(SemanticsActions.OnClick)?.label) }
-            if (controls.size < 6) failures += "[$case] ${controls.size} map controls placed, expected 6"
+            if (controls.size != 5) failures += "[$case] ${controls.size} map controls placed, expected 5"
             for (c in controls) {
                 val label = c.config[SemanticsActions.OnClick].label
                 // unclipped: where the control is laid out, whether or not anything shows it

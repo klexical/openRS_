@@ -56,12 +56,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -250,11 +256,10 @@ private fun TripPageContent(
     // Map view state is saveable as well: before the first visit and after process death the page is
     // rebuilt, and colour mode, map type, the selected drive and (rememberCameraPositionState) the camera
     // come back.
-    // Color mode cycling through all 6
+    // The route colour and the map type, both chosen in the VIEW sheet (#802)
     var colorModeIndex by rememberSaveable { mutableIntStateOf(0) }
     val colorMode = ColorMode.entries[colorModeIndex]
 
-    // Map type cycling: Satellite → Terrain → Normal
     var mapType by rememberSaveable { mutableStateOf(MapType.SATELLITE) }
 
     // Drive history
@@ -396,8 +401,27 @@ private fun TripPageContent(
     }
 
     val historyPreview = preview != null && preview != TripPreview.Mode.RECORDING && preview != TripPreview.Mode.PAUSED
-    val isLive = !historyPreview && (vehicleState.isConnected || driveState.isRecording)
+    // #772: while connected or recording the lower panel has two views, LIVE (readings, START / STOP) and HISTORY (the
+    // saved drives), behind a switch at its top. It opens on LIVE at every connection and every drive start or end
+    // (the preview's history modes open on HISTORY); disconnected and idle there is nothing live, so the history alone.
+    val liveAvailable = vehicleState.isConnected || driveState.isRecording
+    var historyChosen by remember(liveAvailable, driveState.isRecording, historyPreview) { mutableStateOf(historyPreview) }
+    val isLive = liveAvailable && !historyChosen
+    val panelSwitch: @Composable () -> Unit = {
+        if (liveAvailable) TripPanelSwitch(history = historyChosen) { history -> historyChosen = history }
+    }
+    // A drive picked in HISTORY belongs to HISTORY: whenever the panel shows LIVE (a tap on LIVE, or the switch's own
+    // return at a connection or a drive's start / end) the pick is dropped, so the map follows the live drive
+    LaunchedEffect(isLive) {
+        if (isLive) {
+            selectedDriveId = null
+            selectedDrive = null
+            selectedDrivePoints = emptyList()
+            mapBookmarks = emptyList()
+        }
+    }
     val cameraPositionState = rememberCameraPositionState()
+    var viewSheetOpen by remember { mutableStateOf(false) }   // the VIEW sheet: route colour and map type (#802)
 
     // #293: at large fonts the live map's 55 % share left its overlays no room; it keeps LIVE_MAP_MIN while the readings
     // below keep LIVE_HUD_MIN (their panel scrolls). At the default font the share is enough and the weights stand.
@@ -405,7 +429,7 @@ private fun TripPageContent(
     // While the replay covers the page, TalkBack must not reach the page under it (its texts read as if on screen)
     val replayShown = replayDrive != null && replayPoints.isNotEmpty()
     BoxWithConstraints(Modifier.fillMaxSize().then(if (replayShown) Modifier.clearAndSetSemantics {} else Modifier)) {
-    val liveMapH = if (isLive) liveMapHeight(maxHeight - navClearance) else null
+    val liveMapH = if (isLive) liveMapHeight(maxHeight - navClearance - TRIP_PANEL_SWITCH_HEIGHT) else null
     Column(Modifier.fillMaxSize().background(Bg).padding(bottom = navClearance)) {
         // ── Map section ──────────────────────────────────────────────
         // pointerInput tracks touch state so the parent HorizontalPager
@@ -425,7 +449,7 @@ private fun TripPageContent(
                     }
                 }
         ) {
-            val mapPoints = if (driveState.isRecording) {
+            val mapPoints = if (driveState.isRecording && (isLive || selectedDriveId == null)) {
                 driveState.recentPoints
             } else if (selectedDriveId != null) {
                 selectedDrivePoints
@@ -456,118 +480,66 @@ private fun TripPageContent(
                 prefs = prefs
             ) else Box(Modifier.fillMaxSize().background(Surf2))
 
-            // ── Floating controls (top-right stack) ─────────────────
-            // rc.2: absorb all pointer events so taps that start on a control
-            // and drag slightly don't reach the underlying Google Maps
-            // AndroidView and pan the map.
+            // ── Map overlays (#802) ─────────────────────────────────
+            // VIEW and locate at the top end, the drive's chip centred at the top, and SET S/F, NOTE and MARK along the
+            // bottom while a drive records. The route colour, its scale and the map type are in the VIEW sheet: the
+            // map carries no legend, no zoom buttons (the map's own pinch and double tap) and no stats card.
             var controlsVisible by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { controlsVisible = true }
-            // Design pass: each map control is a 48 × 48 dp touch area around a compact visible chip
-            // (MapControl); touch areas sit edge to edge, so they never overlap and the chips show an 8 dp gap.
-            // Short map areas (offline on a 360 × 720 dp phone, ~245 dp) pair zoom +/− in one row so the stack
-            // — up to the locate button — still fits.
             // #293: the map's overlays are map chrome — their text stops growing at font 1.3 (shrunk by design, as the
-            // map's own labels), and MapOverlayLayout keeps them apart: the controls down the end, the lap timer and the
-            // REC / PAUSED chip at the top of the rest, the route stats and the colour legend at its bottom.
+            // map's own labels), and MapOverlayLayout keeps them apart.
             val baseDensity = LocalDensity.current
             CompositionLocalProvider(
                 LocalDensity provides mapOverlayDensity(baseDensity),
                 // Above the default font, the overlay text's line height follows its size (the theme's body style
-                // keeps 24 sp lines for 10 sp text, which left the stats card no room): the default font is unchanged
+                // keeps 24 sp lines for 10 sp text): the default font is unchanged
                 androidx.compose.material3.LocalTextStyle provides androidx.compose.material3.LocalTextStyle.current.let {
                     if (baseDensity.fontScale > 1f) it.copy(lineHeight = MAP_OVERLAY_LINE_HEIGHT) else it
                 },
             ) {
-            BoxWithConstraints(Modifier.matchParentSize()) {
-            // Zoom − / + (and route colour / map type) share a row when the stack would not fit the map's height: a short
-            // map (offline on a 360 × 720 dp phone), or every control of a recording drive (#293: SET S/F and MARK fell
-            // off the map's bottom)
-            val stackedRows = 4 + (if (dot != null) 1 else 0) + (if (driveState.isRecording) 2 else 0)
-            val compactMap = maxHeight < 300.dp || maxHeight < 48.dp * stackedRows + 16.dp +
-                (if (driveState.currentWeather != null) 48.dp else 0.dp)
-            val chipSize = if (compactMap) 36.dp else 40.dp
-            val ink = actionInk(accent)   // DAY: darker paint for text on the light chips; NIGHT: the paint
             MapOverlayLayout(Modifier.matchParentSize(), controls = {
-            Column(
-                Modifier.padding(if (compactMap) 4.dp else 8.dp)
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                event.changes.forEach { it.consume() }
-                            }
-                        }
-                    },
-                horizontalAlignment = Alignment.End
-            ) {
-                // Route colour and map type: stacked, or side by side on a short map (#293)
-                val colourAndType: @Composable () -> Unit = {
-                // Color mode toggle
-                MapControl(chipSize, pageEntrance(0, controlsVisible, 50), "Route colour: ${colorMode.spoken}", onClick = {
-                    colorModeIndex = (colorModeIndex + 1) % ColorMode.entries.size
-                }) { MonoText(colorMode.label, 11.sp, ink, FontWeight.Bold) }
-
-                // Map type toggle
-                val typeLabel = when (mapType) {
-                    MapType.SATELLITE -> "SAT"
-                    MapType.TERRAIN -> "TER"
-                    else -> "MAP"
-                }
-                MapControl(chipSize, pageEntrance(1, controlsVisible, 50), "Map type: $typeLabel", onClick = {
-                    mapType = when (mapType) {
-                        MapType.NORMAL -> MapType.SATELLITE
-                        MapType.SATELLITE -> MapType.TERRAIN
-                        else -> MapType.NORMAL
+                MapViewButton({ viewSheetOpen = true }, pageEntrance(0, controlsVisible, 50))
+                if (currentLat != null && currentLng != null) MapLocateButton({
+                    scope.launch {
+                        cameraPositionState.animate(CameraUpdateFactory.newLatLngZoom(LatLng(currentLat, currentLng), 15f), 500)
                     }
-                }) { MonoText(typeLabel, 11.sp, Frost, FontWeight.Bold) }
+                }, pageEntrance(1, controlsVisible, 50))
+                driveState.currentWeather?.let { MapWeatherCard(it, prefs, pageEntrance(2, controlsVisible, 50)) }
+            }, top = {
+                // Lap timer (top start, during recording)
+                if (visible && driveState.isRecording && lapTimer.startFinish != null) {
+                    LapTimerOverlay(lapTimer = lapTimer, prefs = prefs, modifier = Modifier.padding(12.dp))
                 }
-                if (compactMap) Row { colourAndType() } else colourAndType()
-
-                // Weather card (not interactive)
-                driveState.currentWeather?.let { weather ->
-                    Box(
-                        pageEntrance(2, controlsVisible, 50)
-                            .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Surf.copy(alpha = 0.85f))
-                            .border(Tokens.CardBorder, Brd, RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Column {
-                            MonoText(
-                                "${prefs.displayTemp(weather.tempC)}${prefs.tempLabel}",
-                                10.sp, Frost, FontWeight.Bold
-                            )
-                            MonoText(weather.description, 10.sp, Dim)
-                        }
+            }, chip = {
+                val chip = Modifier.testTag(TRIP_DRIVE_CHIP_TAG).clip(RoundedCornerShape(6.dp)).background(Surf.copy(alpha = 0.85f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                // Recording indicator, with the drive's time and distance (#802: they were the stats card's first lines)
+                if (driveState.isRecording && !driveState.isPaused) {
+                    Row(chip, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(Orange.copy(alpha = recAlpha)))
+                        MonoText("REC", 10.sp, Orange, FontWeight.Bold)
+                        MonoText(openDriveFigures(driveState, prefs), 11.sp, Frost, FontWeight.Bold)
                     }
                 }
 
-                // Zoom in / out: stacked, or side by side on a short map
-                val zoomIn: @Composable () -> Unit = {
-                    MapControl(chipSize, pageEntrance(3, controlsVisible, 50), "Zoom in", onClick = {
-                        scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomIn()) }
-                    }) { MonoText("+", 16.sp, Frost, FontWeight.Bold) }
-                }
-                val zoomOut: @Composable () -> Unit = {
-                    MapControl(chipSize, pageEntrance(4, controlsVisible, 50), "Zoom out", onClick = {
-                        scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomOut()) }
-                    }) { MonoText("\u2212", 16.sp, Frost, FontWeight.Bold) }
-                }
-                if (compactMap) Row { zoomOut(); zoomIn() } else { zoomIn(); zoomOut() }
-
-                // Locate / recenter
-                if (currentLat != null && currentLng != null) {
-                    MapControl(chipSize, pageEntrance(5, controlsVisible, 50), "Recentre on my location", onClick = {
-                        scope.launch {
-                            cameraPositionState.animate(
-                                CameraUpdateFactory.newLatLngZoom(LatLng(currentLat, currentLng), 15f), 500
-                            )
-                        }
-                    }) { MonoText("\u25CE", 16.sp, ink, FontWeight.Bold) }
+                // Paused indicator
+                if (driveState.isPaused) {
+                    Column(chip, horizontalAlignment = Alignment.CenterHorizontally) {
+                        // Paused is a state, not a warning — ink (was amber). #316: the label says which pause (DriveLabel); a
+                        // reason goes on a second, smaller line in the same chip, so the chip stays as wide as plain PAUSED (D-B)
+                        val (first, reason) = com.openrs.dash.data.DriveLabel.of(driveState, vehicleState.isConnected)
+                            ?.let(::chipLines) ?: ("PAUSED" to null)
+                        MonoText("❙❙ $first", 10.sp, Frost, FontWeight.Bold)
+                        if (reason != null) MonoText(reason, 8.sp, Frost, FontWeight.Bold)
+                        MonoText(openDriveFigures(driveState, prefs), 11.sp, Frost, FontWeight.Bold)
+                    }
                 }
 
-                // SET S/F button (lap timer)
+                // A saved drive on the map: its own figures on one line (also while another drive records)
+                if (selectedDriveId != null) {
+                    Box(chip) { MonoText(savedDriveFigures(selectedDrive, prefs), 11.sp, Frost, FontWeight.Bold) }
+                }
+            }, actions = {
                 if (driveState.isRecording) {
                     val sfSet = lapTimer.startFinish != null
                     // Refused without a fresh fix (#311): the chip itself reads NO GPS for SF_CUE_MS, then SET S/F again.
@@ -577,203 +549,46 @@ private fun TripPageContent(
                     LaunchedEffect(sfCueOn) {
                         if (sfCueOn) { delay(sfCue.remainingMs(System.currentTimeMillis())); sfCueOn = false }
                     }
-                    MapControl(chipSize, pageEntrance(6, controlsVisible, 50),
-                        if (sfSet) "Clear start/finish line" else "Set start/finish line", onClick = {
-                        if (preview != null) return@MapControl
-                        if (sfSet) lapTimer.clearStartFinish()
-                        else {
-                            val now = System.currentTimeMillis()
-                            onSetStartFinish(recorder, sfCue, now)
-                            if (sfCue.isShowing(now)) sfCueOn = true
-                        }
-                    }) {
-                        // Both labels laid out, one shown: the chip keeps SET S/F's width while it reads NO GPS
-                        Box(contentAlignment = Alignment.Center) {
-                            val cue = sfCueOn && !sfSet
-                            MonoText(if (sfSet) "CLEAR S/F" else "SET S/F", 11.sp, if (sfSet) Orange else ink, FontWeight.Bold,
-                                modifier = Modifier.alpha(if (cue) 0f else 1f))
-                            if (cue) MonoText(SF_NO_FIX_CUE, 11.sp, Mid, FontWeight.Bold)
-                        }
-                    }
-
-                    // Bookmark button — an action, not a warning: ink, not amber.
-                    // Tap = a bare marker at once; long-press = a marker with words (the observer's note form).
-                    // The note is stamped at the long-press, not at SAVE: the form says "marked at this moment".
+                    // NOTE (or a hold on MARK) = a marker with words (the observer's note form). The note is stamped
+                    // when the form opens, not at SAVE: the form says "marked at this moment".
                     val noteForm = remember(recorder) { NoteFormState(recorder::markNow, recorder::addBookmark) }
                     var noteShown by remember { mutableStateOf(false) }
-                    MapControl(chipSize, pageEntrance(7, controlsVisible, 50), "Bookmark this spot", onClick = {
-                        if (preview == null) recorder.addBookmark()
-                    }, onLongClick = { if (preview == null) { noteForm.open(); noteShown = true } }, longDescription = "Add a note") {
-                        MonoText("\u2691 MARK", 11.sp, Frost, FontWeight.Bold)
-                    }
+                    MapDriveActions(
+                        sfSet = sfSet, sfRefused = sfCueOn,
+                        onStartFinish = {
+                            if (preview == null) {
+                                if (sfSet) lapTimer.clearStartFinish()
+                                else {
+                                    val now = System.currentTimeMillis()
+                                    onSetStartFinish(recorder, sfCue, now)
+                                    if (sfCue.isShowing(now)) sfCueOn = true
+                                }
+                            }
+                        },
+                        onNote = { if (preview == null) { noteForm.open(); noteShown = true } },
+                        onMark = { if (preview == null) recorder.addBookmark() },
+                        modifier = pageEntrance(3, controlsVisible, 50),
+                    )
                     if (noteShown) ObserverNoteDialog(
                         onSave = { noteForm.save(it); noteShown = false },
                         onDismiss = { noteForm.close(); noteShown = false })
                 }
-            }
-            }, top = {
-            Column(Modifier.fillMaxWidth()) {
-            // ── Lap timer overlay (top-start, during recording) ────
-            if (visible && driveState.isRecording && lapTimer.startFinish != null) {
-                LapTimerOverlay(
-                    lapTimer = lapTimer,
-                    prefs = prefs,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-
-            // Recording indicator (top-center of the space beside the controls)
-            if (driveState.isRecording && !driveState.isPaused) {
-                Row(
-                    Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Surf.copy(alpha = 0.85f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        Modifier.size(8.dp)
-                            .clip(CircleShape)
-                            .background(Orange.copy(alpha = recAlpha))
-                    )
-                    MonoText("REC", 10.sp, Orange, FontWeight.Bold)
-                }
-            }
-
-            // Paused indicator
-            if (driveState.isPaused) {
-                Column(
-                    Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Surf.copy(alpha = 0.85f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    // Paused is a state, not a warning — ink (was amber). #316: the label says which pause (DriveLabel); a
-                    // reason goes on a second, smaller line in the same chip, so the chip stays as wide as plain PAUSED (D-B)
-                    val (first, reason) = com.openrs.dash.data.DriveLabel.of(driveState, vehicleState.isConnected)
-                        ?.let(::chipLines) ?: ("PAUSED" to null)
-                    MonoText("\u2759\u2759 $first", 10.sp, Frost, FontWeight.Bold)
-                    if (reason != null) MonoText(reason, 8.sp, Frost, FontWeight.Bold)
-                }
-            }
-
-            }
-            }, bottom = {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // ── Route stats overlay (bottom-start) ──────────────────
-            val showStats = driveState.isRecording || selectedDriveId != null
-            if (showStats) {
-                val statDist: Double
-                val statDuration: String
-                val statAvgSpd: Double
-                if (driveState.isRecording) {
-                    statDist = driveState.cumulativeDistanceKm
-                    // The drive being recorded is open: its clock, or "Active" before its start time is set (unchanged).
-                    val elapsed = driveState.elapsedMs
-                    statDuration = if (elapsed > 0) formatDuration(elapsed) else ACTIVE_LABEL
-                    statAvgSpd = driveState.avgSpeedKph
-                } else {
-                    val d = selectedDrive
-                    statDist = d?.distanceKm ?: 0.0
-                    // A closed drive reads its duration, never "Active" (#325); "—" while the row is not loaded yet.
-                    statDuration = d?.let { driveDurationLabel(it) } ?: "—"
-                    statAvgSpd = d?.avgSpeedKph ?: 0.0
-                }
-
-                Box(
-                    // Above the colour legend, in the same column, so the legend never runs over it at any font
-                    Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Surf.copy(alpha = 0.85f))
-                        .border(Tokens.CardBorder, Brd, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        val dist = prefs.distance(statDist).text
-                        MonoText(dist, 12.sp, Frost, FontWeight.Bold)
-                        MonoText(statDuration, 10.sp, Mid)
-                        val avgSpd = prefs.speed(statAvgSpd).text
-                        MonoText("AVG $avgSpd", 10.sp, Dim)
-
-                        // 1.1 — DTE + boost (live recording only)
-                        if (driveState.isRecording) {
-                            // Boost bands (8 / 16 psi) weren't limits — read it in ink like the live panel. TIP gauge (#207).
-                            // The 1 s freshness tick runs only while TRIP is seen (#629): off screen its inputs are held, so it
-                            // would only re-run this page's composition every second behind whatever tab is shown
-                            val boostClockMs = if (visible) com.openrs.dash.ui.wallClockMs() else System.currentTimeMillis()
-                            val boost = com.openrs.dash.data.BoostSession.gauge(vehicleState, boostClockMs)
-                            MonoText("${com.openrs.dash.ui.liveGaugeLabel(boost)} ${boost.gaugeKpa?.let { g -> prefs.displayGauge(g).let { (v, u) -> "$v $u" } } ?: "—"}", 10.sp, Dim)
-                            val dte = driveState.distanceToEmptyKm
-                            MonoText(dteText(dte, prefs), 10.sp, if (dte > 0 && dte < 30) Warn else Dim)
-                        }
-
-                        // 1.4 — Altitude + heading (live only)
-                        if (driveState.isRecording) {
-                            fixReadout(driveState, vehicleState.speedKph, prefs, fixClockMs)?.let { r ->
-                                r.alt?.let { MonoText(it, 10.sp, Dim) }
-                                r.hdg?.let { MonoText(it, 10.sp, Dim) }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    // GPS accuracy dot
-                                    r.accuracyM?.let { acc ->
-                                        val accColor = when {
-                                            acc < 5f  -> Ok
-                                            acc < 15f -> Warn
-                                            else      -> Orange
-                                        }
-                                        Box(Modifier.size(5.dp).clip(CircleShape).background(accColor))
-                                    }
-                                    MonoLabel(r.accuracy, 9.sp, Dim)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ── Color legend strip (bottom-center of the space beside the controls; wraps when it is narrower) ──
-            if (mapPoints.isNotEmpty()) {
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
-                    Modifier.align(Alignment.CenterHorizontally)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Surf.copy(alpha = 0.85f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically
-                ) {
-                    val unit = legendUnit(colorMode, prefs)
-                    // #229: the live drive is recorded with this build's mapping; a history drive with its own
-                    val modeLabel = legendLabel(colorMode, mapPoints,
-                        if (driveState.isRecording) com.openrs.dash.data.OilPtuMapping.CURRENT else selectedDrive?.oilPtuMapping)
-                    MonoText(if (unit.isEmpty()) modeLabel else "$modeLabel $unit", 10.sp, actionInk(accent), FontWeight.Bold)
-                    colorLegend(colorMode, prefs).forEach { (label, color) ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (label == NO_READING_LEGEND) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                // The map draws a stretch with no reading thin and dashed (plain scales), so the key does too
-                                repeat(2) { Box(Modifier.size(width = 4.dp, height = 2.dp).background(color)) }
-                            } else Box(
-                                Modifier.size(6.dp).clip(CircleShape).background(color)
-                            )
-                            MonoLabel(label, 9.sp, Dim)
-                        }
-                    }
-                }
-            }
-            }
             })
             }
-            }
-        }
 
+            // The VIEW sheet (#802). Modal, so it shows only while TRIP is seen and closes when TRIP is left (the page
+            // stays composed off screen). Outside the overlays' font cap: a sheet is not map chrome.
+            LaunchedEffect(visible) { if (!visible) viewSheetOpen = false }
+            if (viewSheetOpen && visible) MapViewSheet(
+                colorMode = colorMode, onColor = { colorModeIndex = it.ordinal },
+                mapType = mapType, onMapType = { mapType = it },
+                // #229: the live drive is recorded with this build's mapping; a history drive with its own
+                scaleTitle = scaleTitle(colorMode, legendLabel(colorMode, mapPoints,
+                    if (driveState.isRecording) com.openrs.dash.data.OilPtuMapping.CURRENT else selectedDrive?.oilPtuMapping), prefs),
+                prefs = prefs,
+                onDismiss = { viewSheetOpen = false },
+            )
+        }
         // Debug preview: say plainly that this is sample data and nothing is saved.
         if (preview != null) {
             Box(
@@ -784,6 +599,7 @@ private fun TripPageContent(
 
         // ── Bottom section: HUD (live) or History (idle) ─────────────
         if (isLive) {
+            panelSwitch()
             LiveHud(
                 vehicleState = vehicleState,
                 driveState = driveState,
@@ -810,6 +626,7 @@ private fun TripPageContent(
                 modifier = (if (liveMapH != null) Modifier.weight(1f) else Modifier.weight(0.45f)).fillMaxWidth()
             )
         } else {
+            panelSwitch()
             DriveHistoryList(
                 drives = drives,
                 prefs = prefs,
@@ -1060,6 +877,22 @@ private fun LiveHud(
     val accent = LocalThemeAccent.current
     val boostClockMs = if (visible) com.openrs.dash.ui.wallClockMs() else System.currentTimeMillis()
 
+    // #772: STOP asks first. The question belongs to the drive it was asked for: it closes, and its STOP & SAVE does
+    // nothing, once that drive has ended (auto-record's stop) or another started, and when TRIP is left (recorder-trip
+    // rule: anything modal inside TRIP gates on visible).
+    var stopAskedFor by remember { mutableStateOf<Long?>(null) }
+    val askedOpen = stopAskedFor != null && stopAskedFor == driveState.driveId && driveState.isRecording && visible
+    LaunchedEffect(askedOpen) { if (!askedOpen) stopAskedFor = null }
+    if (askedOpen) StopTripDialog(
+        paused = driveState.isPaused,
+        onConfirm = {
+            val still = stopAskedFor == driveState.driveId && driveState.isRecording
+            stopAskedFor = null
+            if (still) onStop()
+        },
+        onDismiss = { stopAskedFor = null },
+    )
+
     Column(
         modifier
             .background(Bg)
@@ -1104,6 +937,18 @@ private fun LiveHud(
             val econ = Readout("ECONOMY", prefs.economy(driveState.avgFuelL100km)?.value ?: "—", unit = prefs.economyUnitText)
             val panelLevel = worstLevel(listOf(cltL, oilL, rduL, ptuL) + if (fuelLow && live) listOf(Level.WARN) else emptyList())
 
+            // #802: the open drive's own figures as a fourth row (they were lines of the map's stats card). Altitude and
+            // heading read the placeholder in a GPS gap and before the drive's first fix (#318)
+            val tripRow = if (driveState.isRecording) fixReadout(driveState, vehicleState.speedKph, prefs, boostClockMs).let { fix ->
+                val dte = driveState.distanceToEmptyKm
+                listOf(
+                    Readout("AVG SPEED", prefs.speed(driveState.avgSpeedKph).text),
+                    Readout("RANGE", rangeText(dte, prefs), color = if (dte > 0 && dte < 30) Warn else Color.Unspecified),
+                    Readout("ALTITUDE", fix?.alt ?: ph),
+                    Readout("HEADING", fix?.hdg ?: ph),
+                )
+            } else null
+
             // Wheel speeds / slip Δ — same tap-to-toggle as before, now with a visible switch; one panel with
             // the readings above so everything fits under the map without scrolling.
             var showSlipDelta by remember { mutableStateOf(false) }
@@ -1121,7 +966,7 @@ private fun LiveHud(
                     ),
                     listOf(clt, oil, amb, fuel),
                     listOf(rdu, ptu, used, econ),
-                ),
+                ) + listOfNotNull(tripRow),
                 level = panelLevel,
                 dense = true,
                 footer = {
@@ -1200,7 +1045,7 @@ private fun LiveHud(
                     com.openrs.dash.data.DriveAction.PAUSE ->
                         RecButton("PAUSE", Mid, filled = false, Modifier.weight(1f), onPause)
                     com.openrs.dash.data.DriveAction.STOP ->
-                        RecButton("STOP", Orange, filled = false, Modifier.weight(0.5f), onStop)
+                        RecButton("STOP", Orange, filled = false, Modifier.weight(0.5f)) { stopAskedFor = driveState.driveId }
                 }
             }
         }
@@ -1217,38 +1062,63 @@ internal val MAP_OVERLAY_LINE_HEIGHT = 1.25.em
 internal fun mapOverlayDensity(base: Density): Density =
     if (base.fontScale <= MAP_OVERLAY_MAX_FONT_SCALE) base else Density(base.density, MAP_OVERLAY_MAX_FONT_SCALE)
 
+/** The gap between the map's edge and its controls' touch areas, and between a control and the chip beside it. */
+internal val MAP_OVERLAY_EDGE = 8.dp
+/** The gap above the drive's chip, and between two chips. */
+private val MAP_CHIP_GAP_TOP = 12.dp
+private val MAP_CHIP_GAP_BETWEEN = 6.dp
+
 /**
- * TRIP's map overlays kept apart at any font (#293): [controls] at the top end, then [top] (lap timer, REC / PAUSED
- * chip) at the top and [bottom] (route stats, colour legend) at the bottom of the width the controls leave. [bottom]
- * gets the height [top] leaves, so the stats card never runs up under the chip.
+ * TRIP's map overlays kept apart at any font (#293, #802). [controls] (VIEW, locate, the weather card) stack down the
+ * top end, or run along the top where the map is too short for the stack above [actions]. [top] (the lap timer) sits at
+ * the top start, in the width the controls leave. [chip] (the REC / PAUSED chip, a saved drive's figures) is centred on
+ * the map under [top], and moves towards the start only as far as a control beside it requires. [actions] (SET S/F,
+ * NOTE, MARK) sit at the bottom end.
  */
 @Composable
 internal fun MapOverlayLayout(
     modifier: Modifier,
     controls: @Composable () -> Unit,
     top: @Composable () -> Unit,
-    bottom: @Composable () -> Unit,
-) = Layout(listOf(controls, top, bottom), modifier) { (c, t, b), cons ->
+    chip: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) = Layout(listOf(controls, top, chip, actions), modifier) { (c, t, ch, a), cons ->
     val w = cons.maxWidth; val h = cons.maxHeight
+    val edge = MAP_OVERLAY_EDGE.roundToPx()
     val loose = cons.copy(minWidth = 0, minHeight = 0)
-    val cp = c.map { it.measure(loose) }
-    val side = (w - (cp.maxOfOrNull { it.width } ?: 0)).coerceAtLeast(0)
+    val inner = loose.copy(maxWidth = (w - 2 * edge).coerceAtLeast(0))
+    val ap = a.map { it.measure(inner) }
+    val actionsTop = if (ap.isEmpty()) h else h - edge - ap.maxOf { it.height }
+    val cp = c.map { it.measure(inner) }
+    val stacked = edge + cp.sumOf { it.height } <= actionsTop
+    val cx = IntArray(cp.size); val cy = IntArray(cp.size)
+    var run = if (stacked) edge else w - edge
+    cp.forEachIndexed { i, p ->
+        if (stacked) { cx[i] = w - edge - p.width; cy[i] = run; run += p.height }
+        else { run -= p.width; cx[i] = run; cy[i] = edge }
+    }
+    val side = ((cx.minOrNull() ?: w) - edge).coerceAtLeast(0)
     val tp = t.map { it.measure(loose.copy(maxWidth = side)) }
-    val topH = tp.sumOf { it.height }
-    val bp = b.map { it.measure(loose.copy(maxWidth = side, maxHeight = (h - topH).coerceAtLeast(0))) }
+    val chp = ch.map { it.measure(loose.copy(maxWidth = (side - edge).coerceAtLeast(0))) }
     layout(w, h) {
-        cp.forEach { it.place(w - it.width, 0) }
+        cp.forEachIndexed { i, p -> p.place(cx[i], cy[i]) }
         var y = 0
         tp.forEach { it.place(0, y); y += it.height }
-        var yb = h
-        bp.reversed().forEach { yb -= it.height; it.place(0, yb) }
+        y += MAP_CHIP_GAP_TOP.roundToPx()
+        chp.forEach { p ->
+            // Centred on the map; a control on the chip's own rows limits how far it reaches towards the end
+            val limit = cp.indices.filter { cy[it] < y + p.height && cy[it] + cp[it].height > y }.minOfOrNull { cx[it] - edge } ?: (w - edge)
+            p.place(minOf((w - p.width) / 2, limit - p.width).coerceAtLeast(0), y)
+            y += p.height + MAP_CHIP_GAP_BETWEEN.roundToPx()
+        }
+        ap.forEach { it.place(w - edge - it.width, h - edge - it.height) }
     }
 }
 
 /**
- * The live map's height (#293): its 55 % share, but at least [LIVE_MAP_MIN] (the control stack while a drive records:
- * five 48 dp rows with the chips paired, its 4 dp margins and room for the stats card) while [LIVE_HUD_MIN] stays for
- * the readings and the recording buttons below. Null = the share is enough, and the page keeps its weights.
+ * The live map's height (#293): its 55 % share, but at least [LIVE_MAP_MIN] (room for the route between the
+ * controls at the map's top end and the drive's actions along its bottom) while [LIVE_HUD_MIN] stays for the readings
+ * and the recording buttons below. Null = the share is enough, and the page keeps its weights.
  */
 internal fun liveMapHeight(available: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp? {
     val share = available * 0.55f
@@ -1258,43 +1128,67 @@ internal fun liveMapHeight(available: androidx.compose.ui.unit.Dp): androidx.com
 internal val LIVE_MAP_MIN = 296.dp
 /** The map area's test tag: the fit test checks every overlay stays inside it (#293). */
 internal const val TRIP_MAP_TAG = "trip_map"
+/** The test tag of the chips at the map's top: the open drive's REC / PAUSED chip and a saved drive's figures (#802). */
+internal const val TRIP_DRIVE_CHIP_TAG = "trip_drive_chip"
 internal val LIVE_HUD_MIN = 136.dp
 
+/** The LIVE | HISTORY switch's height with its margins (#772): the live map gives it this much at large fonts. */
+internal val TRIP_PANEL_SWITCH_HEIGHT = 56.dp
+
 /**
- * Map overlay control: a compact visible chip ([chipSize]) centred in a 48 × 48 dp touch area. The press
- * ripple is drawn on the chip only; wide labels (SET S/F, MARK) widen both.
+ * The switch at the top of TRIP's lower panel while connected or recording (#772): LIVE (readings, START / STOP) or
+ * HISTORY (the saved drives). Two radio buttons in one selectable group ([SegmentedPicker]), 48 dp tall.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MapControl(
-    chipSize: androidx.compose.ui.unit.Dp,
-    modifier: Modifier = Modifier,
-    description: String,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
-    longDescription: String? = null,
-    content: @Composable () -> Unit,
-) {
-    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    val shape = RoundedCornerShape(6.dp)
-    Box(
-        modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .then(if (onLongClick == null)
-                Modifier.clickable(interactionSource = interaction, indication = null, onClickLabel = description) { onClick() }
-            else Modifier.combinedClickable(interactionSource = interaction, indication = null, onClickLabel = description,
-                onLongClickLabel = longDescription, onLongClick = onLongClick, onClick = onClick)),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            Modifier.sizeIn(minWidth = chipSize, minHeight = chipSize)
-                .clip(shape)
-                .background(Surf.copy(alpha = 0.85f))
-                .border(Tokens.CardBorder, Brd, shape)
-                .indication(interaction, androidx.compose.material3.ripple())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            contentAlignment = Alignment.Center
-        ) { content() }
+private fun TripPanelSwitch(history: Boolean, onSelect: (history: Boolean) -> Unit) {
+    Box(Modifier.fillMaxWidth().height(TRIP_PANEL_SWITCH_HEIGHT).background(Bg)
+        .padding(horizontal = Tokens.PagePad, vertical = 4.dp), contentAlignment = Alignment.Center) {
+        SegmentedPicker(
+            options = listOf(TRIP_PANEL_LIVE, TRIP_PANEL_HISTORY),
+            selected = if (history) TRIP_PANEL_HISTORY else TRIP_PANEL_LIVE,
+            onSelect = { onSelect(it == TRIP_PANEL_HISTORY) },
+            fill = true,
+            minTarget = 44.dp,
+        )
     }
+}
+
+internal const val TRIP_PANEL_LIVE = "LIVE"
+internal const val TRIP_PANEL_HISTORY = "HISTORY"
+
+/** The STOP confirmation's wording (#772; user-visible, the owner's sign-off on the PR). */
+internal const val STOP_TRIP_TITLE = "Stop recording?"
+internal const val STOP_TRIP_TEXT = "The drive ends and is saved to your history."
+internal const val STOP_TRIP_KEEP = "KEEP RECORDING"
+internal const val STOP_TRIP_KEEP_PAUSED = "KEEP PAUSED"
+internal const val STOP_TRIP_CONFIRM = "STOP & SAVE"
+
+/**
+ * Asks before STOP ends the drive (#772, the owner's choice of a confirmation over a hold): STOP sits beside PAUSE and a
+ * mis-tap in a moving car ended and saved the drive. The same dialog as the saved-drive delete confirmation
+ * ([DeleteTripDialog], the owner's ask): the keep choice first (TalkBack reads it first) and holding the focus; Back and a
+ * tap outside keep the drive too. Only [STOP_TRIP_CONFIRM] calls [onConfirm].
+ */
+@Composable
+internal fun StopTripDialog(paused: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val keepFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Surf,
+        title = { UIText(STOP_TRIP_TITLE, 16.sp, Frost, FontWeight.Bold) },
+        text = { MonoLabel(STOP_TRIP_TEXT, 11.sp, Mid) },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp).focusRequester(keepFocus)) {
+                MonoLabel(if (paused) STOP_TRIP_KEEP_PAUSED else STOP_TRIP_KEEP, 12.sp, Mid, FontWeight.Bold, 0.5.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.heightIn(min = 48.dp)) {
+                MonoLabel(STOP_TRIP_CONFIRM, 12.sp, Orange, FontWeight.Bold, 0.5.sp)
+            }
+        }
+    )
+    LaunchedEffect(Unit) { runCatching { keepFocus.requestFocus() } }
 }
 
 /** 48 dp recording action: filled (primary) or outlined in [color]. */
@@ -1578,8 +1472,12 @@ internal fun SwipeDriveCard(
     SwipeToDismissBox(
         state = dismissState,
         enableDismissFromStartToEnd = false,
+        // #772: HISTORY is reachable while a drive records; the drive being recorded is never deleted from its card
+        enableDismissFromEndToStart = drive.endTime != 0L,
         backgroundContent = {
-            Box(
+            // Only while the card is moving: at rest the label sat under the card, where TalkBack and the fit audit
+            // still found it (#772)
+            if (dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart) Box(
                 Modifier.fillMaxSize()
                     .clip(RoundedCornerShape(10.dp))
                     .background(Orange.copy(alpha = 0.15f))
@@ -1601,7 +1499,8 @@ internal fun SwipeDriveCard(
             onRename = onRename,
             onTagsChanged = onTagsChanged,
             onReplay = onReplay,
-            onCompare = onCompare
+            onCompare = onCompare,
+            onDeleteRequest = { confirmDelete = true }
         )
     }
 }
@@ -1618,7 +1517,8 @@ private fun DriveCard(
     onRename: () -> Unit,
     onTagsChanged: (String) -> Unit = {},
     onReplay: () -> Unit = {},
-    onCompare: () -> Unit = {}
+    onCompare: () -> Unit = {},
+    onDeleteRequest: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val accent = LocalThemeAccent.current
@@ -1648,24 +1548,26 @@ private fun DriveCard(
             .clip(RoundedCornerShape(Tokens.CardRadius))
             .combinedClickable(onClick = { onClick() }, onLongClick = { onLongClick() })
             .animateContentSize(tween(250, easing = EaseOut))
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = 12.dp)
     ) {
-        // Header: name/time + status badge + duration
+        // Header: name/time + status badges, then the duration in its own slot and the "⋯" actions menu (#772). The name
+        // and badges flow onto more lines at large fonts; the duration and ⋯ never move into them.
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                itemVerticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f).padding(vertical = 10.dp)
             ) {
                 // Drive name or time
                 val displayName = drive.name ?: timeFormat.format(Date(drive.startTime))
                 UIText(
                     displayName, 14.sp, Frost, FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f, fill = false).clickable { onRename() }
+                    modifier = Modifier.clickable { onRename() }
                 )
 
                 // Badges only for states worth noticing — every finished drive used to say COMPLETE (green)
@@ -1676,7 +1578,17 @@ private fun DriveCard(
                     onClickLabel = if (tempExplained) "Hide what TEMP means" else "What TEMP means")
             }
 
-            MonoText(durationStr, 12.sp, Mid, FontWeight.Medium)
+            Spacer(Modifier.width(8.dp))
+            androidx.compose.material3.Text(
+                durationStr, fontSize = 12.sp, fontFamily = ShareTechMono, color = textColor(Mid),
+                fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false
+            )
+            DriveCardMenu(
+                drive = drive,
+                onSummary = onSummary, onExport = onExport, onRename = onRename, onReplay = onReplay,
+                onCompare = onCompare, onTagsChanged = onTagsChanged, onDelete = onDeleteRequest,
+                modifier = Modifier.offset(x = 10.dp)
+            )
         }
 
         if (thermalFlag && tempExplained) {
@@ -1688,7 +1600,7 @@ private fun DriveCard(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(2.dp))
 
         // Peaks — one readout row with units (was 7 sp captions over unlabelled 9 sp numbers)
         val cells = buildList {
@@ -1700,15 +1612,20 @@ private fun DriveCard(
             peak.psiOrNull?.let { psi -> add(peak.label to prefs.boostPsi(psi).text) }
             if (drive.peakLateralG > 0) add("LAT G" to "%.2f g".format(drive.peakLateralG))
         }
-        Row(Modifier.fillMaxWidth()) {
+        // #772: the readings wrap onto a second line rather than run together at large fonts; each value stays whole
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             cells.forEach { (label, value) ->
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.widthIn(min = 44.dp)) {
                     InstrumentLabel(label)
                     Spacer(Modifier.height(2.dp))
-                    DataNum(value, 14.sp, Frost)
+                    DataNum(value, 14.sp, Frost, oneLine = true)
                 }
             }
-            repeat(5 - cells.size) { Spacer(Modifier.weight(1f)) }
         }
 
         // Route thumbnail (or GPS dot fallback)
@@ -1787,7 +1704,7 @@ private fun DriveCard(
                 // neutral. REPLAY used to be amber, which reads as a warning. 44 dp tall (were 36).
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (drive.endTime > 0) CardAction("SUMMARY", primary = true, Modifier.weight(1f), onSummary)
-                    CardAction("SHARE", primary = false, Modifier.weight(1f), onExport)
+                    CardAction("EXPORT", primary = false, Modifier.weight(1f), onExport)
                     CardAction("RENAME", primary = false, Modifier.weight(1f), onRename)
                 }
                 if (drive.endTime > 0 && drive.hasGps) {
@@ -1797,6 +1714,87 @@ private fun DriveCard(
                         CardAction("COMPARE", primary = false, Modifier.weight(1f), onCompare)
                     }
                 }
+            }
+        }
+    }
+}
+
+/** The drive card's actions menu's spoken name (#772; user-visible to TalkBack, the owner's sign-off on the PR). */
+internal const val DRIVE_ACTIONS_LABEL = "Drive actions"
+private val DRIVE_TAGS = listOf("TRACK", "COMMUTE", "CRUISE", "SPIRITED", "RAIN")
+
+/**
+ * The visible "⋯" on every drive card (#772): one menu with every action the card's gestures reach (a tap shows
+ * SUMMARY / EXPORT / RENAME / REPLAY / COMPARE and the tags, a swipe deletes), in the owner's order. Items that the
+ * selected card would not offer are left out the same way (SUMMARY / REPLAY need an ended drive, REPLAY / COMPARE GPS);
+ * the drive still recording has no DELETE. Tags toggle in place and keep the menu open; DELETE asks ([DeleteTripDialog]).
+ */
+@Composable
+private fun DriveCardMenu(
+    drive: DriveEntity,
+    onSummary: () -> Unit,
+    onExport: () -> Unit,
+    onRename: () -> Unit,
+    onReplay: () -> Unit,
+    onCompare: () -> Unit,
+    onTagsChanged: (String) -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = LocalThemeAccent.current
+    var open by remember { mutableStateOf(false) }
+    // The menu is a popup window: like every modal inside TRIP it shows only while TRIP is seen (recorder-trip rule;
+    // TripPage caps its lifecycle below STARTED when hidden), and leaving TRIP closes it
+    val seen = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(seen) { if (!seen) open = false }
+    val ended = drive.endTime > 0
+    Box(modifier) {
+        Box(
+            Modifier.size(48.dp)
+                .clip(CircleShape)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "open") { open = true }
+                .semantics { contentDescription = DRIVE_ACTIONS_LABEL },
+            contentAlignment = Alignment.Center
+        ) {
+            MonoText("\u22EF", 20.sp, Mid, FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
+        }
+        androidx.compose.material3.DropdownMenu(
+            expanded = open && seen,
+            onDismissRequest = { open = false },
+            containerColor = Surf2,
+        ) {
+            @Composable fun item(label: String, color: Color = Frost, action: () -> Unit) =
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { MonoText(label, 13.sp, color, FontWeight.Bold) },
+                    onClick = { open = false; action() },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
+            if (ended) item("SUMMARY", action = onSummary)
+            item("EXPORT", action = onExport)
+            item("RENAME", action = onRename)
+            if (ended && drive.hasGps) item("REPLAY", action = onReplay)
+            if (ended && drive.hasGps) item("COMPARE", action = onCompare)
+            androidx.compose.material3.HorizontalDivider(color = Brd)
+            val activeTags = remember(drive.tags) { drive.tags.split(",").filter { it.isNotBlank() }.toMutableStateList() }
+            DRIVE_TAGS.forEach { tag ->
+                val on = tag in activeTags
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { MonoText(tag, 13.sp, if (on) actionInk(accent) else Mid, FontWeight.Bold) },
+                    leadingIcon = { MonoText(if (on) "\u2713" else " ", 13.sp, actionInk(accent), FontWeight.Bold,
+                        modifier = Modifier.width(14.dp).clearAndSetSemantics {}) },
+                    onClick = {
+                        if (on) activeTags.remove(tag) else activeTags.add(tag)
+                        onTagsChanged(activeTags.joinToString(","))
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                        role = androidx.compose.ui.semantics.Role.Checkbox
+                        toggleableState = androidx.compose.ui.state.ToggleableState(on)
+                    }
+                )
+            }
+            if (ended) {
+                androidx.compose.material3.HorizontalDivider(color = Brd)
+                item("DELETE", Orange, onDelete)
             }
         }
     }
@@ -1868,7 +1866,8 @@ private fun formatDuration(ms: Long): String {
 }
 
 private fun groupDrivesByDate(drives: List<DriveEntity>): List<Pair<String, List<DriveEntity>>> {
-    val now = System.currentTimeMillis()
+    // The preview's sample drives are dated from the preview's clock (fixed in the screenshot goldens, #772)
+    val now = if (drives.any { it.id < 0 }) TripPreview.now() else System.currentTimeMillis()
     return drives.groupBy { drive -> driveDateLabel(drive.startTime, now) }.toList()
 }
 
@@ -1907,6 +1906,21 @@ internal class SfCue(private val windowMs: Long = SF_CUE_MS) {
         return true
     }
 }
+
+/**
+ * The open drive's figures in its REC / PAUSED chip (#802): its clock, or "Active" before its start time is set, then
+ * its distance.
+ */
+internal fun openDriveFigures(state: DriveState, prefs: UserPrefs): String =
+    "${state.elapsedMs.let { if (it > 0) formatDuration(it) else ACTIVE_LABEL }}  \u00B7  ${prefs.distance(state.cumulativeDistanceKm).text}"
+
+/**
+ * A saved drive's figures on the map (#802): distance, duration and average speed on one line. A closed drive reads its
+ * duration, never "Active" (#325); "—" while its row is not loaded yet.
+ */
+internal fun savedDriveFigures(drive: DriveEntity?, prefs: UserPrefs): String =
+    "${prefs.distance(drive?.distanceKm ?: 0.0).text}  \u00B7  ${drive?.let { driveDurationLabel(it) } ?: "—"}  \u00B7  " +
+        "AVG ${prefs.speed(drive?.avgSpeedKph ?: 0.0).text}"
 
 /**
  * TRIP's map chip text for [label] (#316 D-B): the first line and, for a pause with a reason, the reason on a second line
@@ -1967,22 +1981,22 @@ internal suspend fun idleFetch(
     return loc to askedAt
 }
 
-/** TRIP's live ALT / HDG / GPS-accuracy texts, and the accuracy in metres for the dot's colour. */
-internal data class FixReadout(val alt: String?, val hdg: String?, val accuracy: String, val accuracyM: Float?)
+/** TRIP's live altitude and heading; null = nothing to show (the reading's placeholder). */
+internal data class FixReadout(val alt: String?, val hdg: String?)
 
 /**
  * The readout while [state] records ([speedKph]: the car's, heading only above 5 km/h). Only a current fix is shown
- * (DriveRecorder.currentFix, at most 2 s old): in a GPS gap, and before the drive's first fix, it reads "—" with no
- * accuracy dot, until a fresh fix arrives (#318, the owner's "hide").
+ * (DriveRecorder.currentFix, at most 2 s old): in a GPS gap, and before the drive's first fix, both are null until a
+ * fresh fix arrives (#318, the owner's "hide"). The fix's accuracy is not shown (#802, the owner: it means nothing to a
+ * driver).
  */
 internal fun fixReadout(state: DriveState, speedKph: Double, p: UserPrefs, nowMs: Long): FixReadout? {
     if (!state.isRecording) return null
-    val fix = com.openrs.dash.service.DriveRecorder.currentFix(state, nowMs) ?: return FixReadout("ALT —", "HDG —", "±—", null)
-    // Altitude and accuracy in the altitude unit (#464); the fix gives metres
-    val alt = if (fix.hasAltitude()) "ALT " + p.altitudeM(fix.altitude).text else null
-    val hdg = if (fix.hasBearing() && speedKph > 5) "HDG ${fix.bearing.toInt()}°" else null
-    val acc = p.altitudeM(fix.accuracy.toDouble())
-    return FixReadout(alt, hdg, "±${acc.value}${acc.unit}", fix.accuracy)
+    val fix = com.openrs.dash.service.DriveRecorder.currentFix(state, nowMs) ?: return FixReadout(null, null)
+    // Altitude in the altitude unit (#464); the fix gives metres
+    val alt = if (fix.hasAltitude()) p.altitudeM(fix.altitude).text else null
+    val hdg = if (fix.hasBearing() && speedKph > 5) "${fix.bearing.toInt()}°" else null
+    return FixReadout(alt, hdg)
 }
 
 /**
@@ -2030,6 +2044,6 @@ internal fun wheelSpeedCells(
     )
 }
 
-/** TRIP's live DTE line: the range from the drive's own average, or "—" and "learning" until there is one. */
-internal fun dteText(dteKm: Double, prefs: com.openrs.dash.ui.UserPrefs): String =
-    if (dteKm > 0) "DTE ${prefs.range(dteKm).text}" else "DTE — ${com.openrs.dash.ui.RANGE_LEARNING}"
+/** TRIP's live RANGE reading: the range from the drive's own average, or "—" and "learning" until there is one. */
+internal fun rangeText(dteKm: Double, prefs: com.openrs.dash.ui.UserPrefs): String =
+    if (dteKm > 0) prefs.range(dteKm).text else "— ${com.openrs.dash.ui.RANGE_LEARNING}"
