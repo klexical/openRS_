@@ -122,6 +122,20 @@ class SavedLogsExportTest {
         assertFalse("and a 30-day choice deletes it", old.exists())
     }
 
+    /**
+     * Before: the check loaded the saved settings into the settings store from its own thread whenever the store was
+     * not loaded, and so replaced what the app held (in a full test run a choice just stored by SAVE read as the old one).
+     */
+    @Test fun `a storage check reads the saved settings itself and leaves the settings the app holds alone`() {
+        app.getSharedPreferences("openrs_settings", 0).edit().putInt(com.openrs.dash.ui.AppSettings.KEY_LOG_KEEP_DAYS, 90).commit()
+        val old = File(dir, "openrs_diag_20260101_000000.zip").also { it.writeText("x"); it.setLastModified(System.currentTimeMillis() - 40 * LogStorage.DAY_MS) }
+        SavedLogs.init(ctx)
+        SavedLogs.awaitIdle()
+        assertTrue("the saved 90 days decided, not the store's 30", old.exists())
+        assertEquals("the store is as it was", com.openrs.dash.ui.UserPrefs(), com.openrs.dash.ui.UserPrefsStore.prefs.value)
+        assertTrue("and loading it is still the app's to do", com.openrs.dash.ui.UserPrefsStore.ensureLoaded { com.openrs.dash.ui.UserPrefs() })
+    }
+
     @Test fun `clearing takes the log files, the connection history and the fault-scan history, and no saved drive`() {
         frames(5)
         DiagnosticExporter.export(ctx)

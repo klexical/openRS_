@@ -2,7 +2,7 @@ package com.openrs.dash.diagnostics
 
 import android.content.Context
 import com.openrs.dash.data.DriveDatabase
-import com.openrs.dash.ui.UserPrefsStore
+import com.openrs.dash.ui.AppSettings
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,14 +34,14 @@ internal object SavedLogs {
     internal fun running() = LogStorage.Running(DiagnosticLogger.rawLogRunningDir, EventLog.runningFile)
 
     /**
-     * The user's two limits. The application starts this before any screen or service has loaded the saved settings,
-     * and until then the store holds the defaults: a check made on those would delete what "Until storage is full" or a
-     * larger limit keeps. So the saved settings are loaded here first (from the worker thread; the store locks itself).
+     * The user's two limits, read from the saved settings themselves. The application starts this before any screen
+     * or service has loaded the settings store, and until then the store holds the defaults: a check made on those
+     * would delete what "Until storage is full" or a larger limit keeps. This thread never loads or writes the store:
+     * loading it from here replaced what the app held with what this object's context had saved (a choice just stored
+     * by SAVE read as the old one, `SavedLogsExportTest`). SAVE writes the saved settings before it asks for a check.
      */
-    internal fun policy(): LogStorage.Policy {
-        appCtx?.let { UserPrefsStore.ensureLoaded(it) }
-        return UserPrefsStore.prefs.value.let { LogStorage.Policy.of(it.logKeepDays, it.logStorageLimitMb) }
-    }
+    internal fun policy(ctx: Context) =
+        LogStorage.Policy.of(AppSettings.getLogKeepDays(ctx), AppSettings.getLogStorageLimitMb(ctx))
 
     /** Tests: waits until every check asked for so far has run. */
     internal fun awaitIdle() { worker.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS) }
@@ -55,11 +55,12 @@ internal object SavedLogs {
      */
     fun request() {
         val d = dir ?: return
+        val ctx = appCtx ?: return
         if (!pending.compareAndSet(false, true)) return
         worker.execute {
             pending.set(false)
             try {
-                val removed = LogStorage.enforce(d, policy(), System.currentTimeMillis(), ::running)
+                val removed = LogStorage.enforce(d, policy(ctx), System.currentTimeMillis(), ::running)
                 if (removed.items > 0) DiagnosticLogger.event("STORAGE", "${removed.items} saved log(s) deleted by the storage settings, ${removed.bytes / LogStorage.MIB} MB")
             } catch (e: Exception) {
                 DiagnosticLogger.event("STORAGE", "storage check failed: ${LogText.sanitizeReason(e)}")
