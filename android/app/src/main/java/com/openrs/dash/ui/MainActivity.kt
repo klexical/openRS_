@@ -499,6 +499,7 @@ class MainActivity : ComponentActivity() {
                                                     vs = vs,
                                                     p = prefs,
                                                     snackbarHostState = snackbarHostState,
+                                                    firmwareApi = service?.firmwareApi,
                                                     onScanDtcs = service?.let { svc ->
                                                         val fn: suspend (com.openrs.dash.data.DtcProgressCallback?) -> com.openrs.dash.data.DtcScanResult =
                                                             { progress -> svc.scanDtcs(progress) }
@@ -542,7 +543,6 @@ class MainActivity : ComponentActivity() {
                                             canControl = isFw && vs.isConnected,
                                             firmwareApi = service?.firmwareApi,
                                             snackbarHostState = snackbarHostState,
-                                            startStopSupported = com.openrs.dash.can.FirmwareStartStop.supported(fwLabel),
                                             onClose = { stageOpen = false },
                                         )
                                     }

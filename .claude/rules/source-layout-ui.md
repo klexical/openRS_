@@ -54,9 +54,12 @@ ui/
                             footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
   TripPage.kt (trip/)      — TRIP tab: live Google Map + drive history list; see trip/DriveMap.kt
-  GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668)
+  GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668);
+                            start-stop's tile is its one car command (#799)
   DiagPage.kt              — GARAGE body (#708): Export logs + CAR cards (GarageCards.kt), slot, DEVELOPER tools
   MorePage.kt              — GarageModulesAndAdapter (RS FEATURES, ADAPTER card + sheet); ThemePicker; escChipEnabled
+  StartStopTile.kt         — GARAGE's start-stop tile in RS FEATURES (#799): the switch as 0x2D8 reports it, ON / OFF, what
+                            AutoStopRecord has counted; StartStopRules (pure rules + wording). GARAGE's one car command
   CustomDashPage.kt        — Custom dashboard overlay: user-configurable gauge rows from DashLayout (instrument cells,
                             limit-only colours, temps on ThresholdBar); hides the bottom nav, takes every touch, Back
                             closes it; title carries the header pill's link state (DEMO · RCN / RCN / OFF)
@@ -85,7 +88,7 @@ ui/
                             Clutch heat uses the fixed CLUTCH_WARN_C / CLUTCH_CRIT_C (90 / 120 °C, the card limits)
   DemoControls.kt         — Debug demo UI: DemoControlStrip (under header), DemoBadge, demoInk() (DAY-legible amber),
                             telemetrySessionKey() — key for UI-held sparkline/G-trail buffers
-  ModeStage.kt            — Mode stage (mode, ESC, start-stop): N/S/T/D one tap, ESC Off 1 s hold, Ford's table, the #252 S5
+  ModeStage.kt            — Mode stage (mode, ESC): N/S/T/D one tap, ESC Off 1 s hold, Ford's table, the #252 S5
                             wrong-landing offer. ModeStageRules (pure rules), ModeStageScene (the picture),
                             ModeStageHeader (HeaderModeControl + worst-case copies for HeaderRow, #283)
   AppSettings.kt          — SharedPreferences wrapper; prefs file: "openrs_settings"

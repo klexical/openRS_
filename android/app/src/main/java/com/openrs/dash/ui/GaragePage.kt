@@ -13,6 +13,7 @@ import com.openrs.dash.data.VehicleState
 //
 // Car health and the snapshot, the DTC scanner, the car modules and the adapter, then the tools (diagnostics detail,
 // developer). No drive mode or ESC control: the Mode stage, opened from the header control, is the one place for both.
+// Start-stop's switch is a tile in RS FEATURES (StartStopTile), the one command this page sends to the car.
 // The page is DiagPage with GARAGE's modules and adapter sections in its slot.
 
 @Composable
@@ -30,6 +31,8 @@ fun GaragePage(
     onRequestCapture: ((Boolean) -> Boolean)? = null,
     onResetSession: () -> Unit = {},
     control: LinkControl? = null,
+    /** The connection's command sender, for the start-stop tile; null = no command path. */
+    firmwareApi: com.openrs.dash.can.FirmwareCommandSender? = null,
 ) {
     DiagPage(
         lines = debugLines,
@@ -43,7 +46,7 @@ fun GaragePage(
         onRequestCapture = onRequestCapture,
         onResetSession = onResetSession,
         snackbarHostState = snackbarHostState,
-        afterDtcScanner = { extras -> GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState, adapterExtras = extras, control = control) },
+        afterDtcScanner = { extras -> GarageModulesAndAdapter(vs = vs, snackbarHostState = snackbarHostState, adapterExtras = extras, control = control, firmwareApi = firmwareApi) },
         control = control,
     )
 }

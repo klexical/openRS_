@@ -582,6 +582,13 @@ object AppSettings {
     fun setSectionExpanded(ctx: Context, key: String, expanded: Boolean) =
         prefs(ctx).edit { putBoolean("section_$key", expanded) }
 
+    /** GARAGE's start-stop tile: stops counted with the switch on and engine auto-stops seen (AutoStopRecord). */
+    fun autoStopTotals(ctx: Context) = com.openrs.dash.data.AutoStopRecord.Totals(
+        stops = prefs(ctx).getInt("ss_stops_switch_on", 0), autoStops = prefs(ctx).getInt("ss_auto_stops_seen", 0))
+
+    fun setAutoStopTotals(ctx: Context, t: com.openrs.dash.data.AutoStopRecord.Totals) =
+        prefs(ctx).edit { putInt("ss_stops_switch_on", t.stops); putInt("ss_auto_stops_seen", t.autoStops) }
+
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }
