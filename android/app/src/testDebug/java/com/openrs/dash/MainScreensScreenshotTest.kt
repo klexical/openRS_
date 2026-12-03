@@ -111,6 +111,9 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
         /** A bound on the images per screen: a page that scrolls further than this many screenfuls fails loudly. */
         private const val MAX_PAGES = 12
 
+        /** How far ahead of now [demo] stamps the TPMS time: longer than any run of this class (#826). */
+        private const val TPMS_AHEAD_MS = 60 * 60_000L
+
         /** Mid grey: a masked text reads as a plain bar on every theme. */
         private const val MASK = 0xFF808080.toInt()
     }
@@ -156,10 +159,18 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
     /**
      * A demo frame: [scenario] at [tMs] into its loop, every freshness tag stamped now. Without the demo VIN: no image
      * carries a VIN, even the simulator's made-up one.
+     *
+     * The TPMS time is stamped [TPMS_AHEAD_MS] ahead: THERMAL's TYRES footer counts its age from the wall clock when it
+     * draws ("TPMS just now" under 5 s, then "TPMS 5s ago" …), and the page takes no clock, so on a slow machine the
+     * text changed with how long the run took (#826). A time ahead reads as age 0 (the footer never shows a negative
+     * age), so the footer reads "TPMS just now" for the whole run, as a fixed clock would show it. The TPMS time feeds
+     * only that footer; every other freshness tag stays stamped now.
      */
-    private fun demo(scenario: DemoScenario, tMs: Long): VehicleState = DemoSimulator.apply(
-        VehicleState(), scenario, tMs, DriveMode.SPORT, EscStatus.fromInt(0), System.currentTimeMillis(), stamp = true,
-    ).copy(vin = "")
+    private fun demo(scenario: DemoScenario, tMs: Long): VehicleState {
+        val now = System.currentTimeMillis()
+        val vs = DemoSimulator.apply(VehicleState(), scenario, tMs, DriveMode.SPORT, EscStatus.fromInt(0), now, stamp = true)
+        return vs.copy(vin = "", tpmsLastUpdate = if (vs.tpmsLastUpdate > 0L) now + TPMS_AHEAD_MS else 0L)
+    }
 
     /** MainActivity's frame: header, the page, the bottom tab bar over it. */
     @Composable private fun Frame(tab: Int, vs: VehicleState, page: @Composable () -> Unit) {
@@ -187,7 +198,7 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
      * animations finish, runs [before] (taps), and checks or records the whole screen (dialog windows included) as
      * `<name>_<font>.png`.
      */
-    private fun shoot(name: String, vs: VehicleState, before: () -> Unit = {}, paged: Boolean = true,
+    private fun shoot(name: String, vs: VehicleState, before: () -> Unit = {}, paged: Boolean = true, slowMs: Long = 0,
                       content: @Composable () -> Unit) {
         OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
         ThermalReadinessSession.reset()
@@ -199,6 +210,7 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
             settle()
             before()
             settle()
+            Thread.sleep(slowMs)   // a slow or busy machine: real time passes between building the frame and the images
             // The screen as it opens, then one image per further screenful down to the end of what scrolls, at every font
             var page = 1
             val faults = mutableListOf<String>()
@@ -369,6 +381,18 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
 
     @Test fun thermal() = shoot("thermal", warnings) {
         Frame(2, warnings) { TempsPage(warnings, UserPrefs()) }
+    }
+
+    /**
+     * THERMAL on a slow machine (#826): 10 s of real time between building the frame and its images must not change a
+     * pixel (the TYRES footer read "TPMS 10s ago" in the third image). Font 1.0 only: the clock does not depend on the
+     * font, and the wait is real time.
+     */
+    @Test fun thermalOnASlowMachine() {
+        org.junit.Assume.assumeTrue(fontScale == 1.0f)
+        shoot("thermal", warnings, slowMs = 10_000) {
+            Frame(2, warnings) { TempsPage(warnings, UserPrefs()) }
+        }
     }
 
     /** TRIP as it opens with no drive recording: the map's place, its controls, the live readout and START. */
