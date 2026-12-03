@@ -755,13 +755,10 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
         vs.isConnected -> Frost
         else           -> connColor
     }
-    val linkLabel = if (isUpdating) "UPD" else link.pill
-    // Simulated data is always labelled: in demo the pill keeps DEMO and adds the (simulated) link
-    // state, e.g. "DEMO · RCN" during the connection-loss scenario — never RCN alone.
-    val connLabel = when {
-        demoActive && vs.isConnected -> "DEMO"
-        demoActive                   -> "DEMO · $linkLabel"
-        else                         -> linkLabel
+    // The connection type ("BT" / "WiFi") joins the label only where the header keeps its line count (#787, HeaderRow)
+    val transport = linkTransport(prefs.connectionMethod)
+    val connLabel: (Boolean) -> String = { withType ->
+        headerLinkLabel(link, isUpdating, demoActive, vs.isConnected, if (withType) transport else null)
     }
 
     // Bloom intensity fades 0.3→0 over 400ms on disconnect (instead of popping off).
@@ -874,28 +871,34 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
                         transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(180)) },
                         label = "connLbl"
                     ) { lbl ->
-                        MonoLabel(lbl, 9.sp, connInk, FontWeight.Bold, 0.3.sp)
+                        MonoLabel(lbl, LINK_PILL_TEXT, connInk, FontWeight.Bold, 0.3.sp)
                     }
                 }
             }
     }
     // The longest labels that can be on screen together (connected / not connected): they decide one or two lines, so the
     // header's height never changes with ESC, REC or the link state — only with width, font size and demo
-    val longestLink = (LinkUi.entries.map { it.pill } + "UPD").maxBy { it.length }
+    // With the type, the longer of the two ("WiFi"), so the line count never depends on the connection method either
+    fun longest(labels: List<String>) = labels.maxBy { it.length }
+    fun worstLink(connected: Boolean, withType: Boolean): String {
+        val type = if (withType) LINK_TYPE_LONGEST else null
+        return when {
+            demoActive && connected -> "DEMO"
+            demoActive -> "DEMO \u00B7 " + longest(LinkUi.entries.map { it.pill } + "UPD")
+            connected -> longest(listOf(headerLinkLabel(LinkUi.LIVE, false, false, true, type), "UPD"))
+            else -> longest(LinkUi.entries.filter { it != LinkUi.LIVE }.map { headerLinkLabel(it, false, false, false, type) } + "UPD")
+        }
+    }
     HeaderRow(
         reserveRecDot = driveState.isRecording,
         // MODE + ESC pills (placeholder when offline); HeaderRow asks for the compact form only when the REC dot needs it
         pills = { compact -> HeaderModeControl(vs, accent, onModeClick, open = stageOpen, hint = stageHint,
             progress = ModeStageShared.progress.floatValue, compact = compact) },
-        worstCase = { connected ->
+        worstCase = { connected, withType ->
             HeaderModeControl(vs, accent, {}, compact = true, worst = connected)
-            linkPill(when {
-                demoActive && connected -> "DEMO"
-                demoActive              -> "DEMO \u00B7 $longestLink"
-                connected               -> listOf(LinkUi.LIVE.pill, "UPD").maxBy { it.length }
-                else                    -> longestLink
-            }, false)
+            linkPill(worstLink(connected, withType), false)
         },
+        worstLink = { withType -> linkPill(longest(listOf(worstLink(true, withType), worstLink(false, withType))), false) },
         // Height: one or two Tokens.StatusBarHeight rows, decided by HeaderRow
         modifier = Modifier.fillMaxWidth()
             .background(Surf)
@@ -922,7 +925,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
             // the right edge so it reads as a tight trio (was 4dp; dropped
             // to 0dp per user feedback that the cluster still looked floated).
             .padding(start = 10.dp, end = 0.dp),
-    ) {
+    ) { withType ->
         // ── Left: Logo ──────────────────────────────────────────
         // Brand colors: "open" + "_" = Frost, "RS" = Nitrous Blue (accent)
         val rsBlue = accent
@@ -963,7 +966,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
         // fresh 0x420 on this connection only (#289, LaunchControl); the clock ages it out when 0x420 stops.
         val ebrakeOn = connected && vs.eBrake
         val lcOn = connected && com.openrs.dash.data.LaunchControl.shown(vs, wallClockMs(500L))
-        Box(Modifier.width(98.dp).height(40.dp), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.width(HEADER_LOGO_WIDTH).height(40.dp), contentAlignment = Alignment.CenterStart) {
         Crossfade(targetState = ebrakeOn || lcOn, animationSpec = tween(220), label = "brandStatus") { showStatus ->
         if (showStatus) HeaderVehicleStatus(ebrakeOn, lcOn)
         else Row(
@@ -1072,14 +1075,14 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
 
         }
 
-            linkPill(connLabel, true)
+            linkPill(connLabel(withType), true)
 
             // Settings: bare glyph (the filled box read as a button bezel), 44 dp target, glyph held
             // 12 dp off the edge so the right-hand cluster still sits tight to the screen edge.
             Box(
                 Modifier
                     .fillMaxHeight()
-                    .width(44.dp)
+                    .width(HEADER_COG_WIDTH)
                     .clickable(onClickLabel = "Settings") { onSettings() }
                     .padding(end = 12.dp),
                 contentAlignment = Alignment.CenterEnd
@@ -1118,22 +1121,32 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
 private fun HeaderRow(
     reserveRecDot: Boolean,
     pills: @Composable (compact: Boolean) -> Unit,
-    worstCase: @Composable (connected: Boolean) -> Unit,
+    worstCase: @Composable (connected: Boolean, withType: Boolean) -> Unit,
+    worstLink: @Composable (withType: Boolean) -> Unit,
     modifier: Modifier,
-    content: @Composable () -> Unit,
+    content: @Composable (withType: Boolean) -> Unit,
 ) {
     androidx.compose.ui.layout.SubcomposeLayout(modifier) { c ->
         val rowH = Tokens.StatusBarHeight.roundToPx()
         val loose = androidx.compose.ui.unit.Constraints(maxWidth = c.maxWidth, maxHeight = rowH)
         val dot = 7.dp.roundToPx()
-        val ms = subcompose("slots", content)
+        // The wordmark slot and the cog have fixed widths, so the line count and the connection type are decided before
+        // the visible slots are composed
+        val sides = (HEADER_LOGO_WIDTH + HEADER_COG_WIDTH).roundToPx()
+        // Widest pills + link pill that can be on screen together, measured, never placed
+        fun worst(withType: Boolean) = listOf(true, false).maxOf { connected ->
+            subcompose("worst$connected$withType") { worstCase(connected, withType) }.sumOf { it.measure(loose).width }
+        }
+        val twoLines = sides + worst(false) + dot > c.maxWidth
+        // #787: the connection type joins the link pill only where the header keeps its line count — one line: the
+        // worst case with the type still fits; two lines: the longest link pill with the type fits beside the wordmark
+        // and the cog
+        val withType = if (!twoLines) sides + worst(true) + dot <= c.maxWidth
+            else sides + subcompose("worstLink") { worstLink(true) }.sumOf { it.measure(loose).width } + dot +
+                2 * 6.dp.roundToPx() <= c.maxWidth   // the REC dot and its two gaps on line 1
+        val ms = subcompose("slots") { content(withType) }
         val logo = ms[0].measure(loose)
         val conn = ms[2].measure(loose); val cog = ms[3].measure(loose)
-        // Widest pills + link pill that can be on screen together, measured, never placed
-        val worst = listOf(true, false).maxOf { connected ->
-            subcompose("worst$connected") { worstCase(connected) }.sumOf { it.measure(loose).width }
-        }
-        val twoLines = logo.width + worst + cog.width + dot > c.maxWidth
 
         if (twoLines) {
             var pillsP = subcompose("pills") { pills(false) }.first().measure(loose)
@@ -1317,3 +1330,28 @@ private fun WifiCoexistenceBanner() {
     }
 }
 
+/** The header's fixed slots (#787: HeaderRow decides the line count and the link pill's connection type from them). */
+private val HEADER_LOGO_WIDTH = 98.dp
+private val HEADER_COG_WIDTH = 44.dp
+/** The link pill's text (UI review item 13, #787: 9 sp was the smallest text on the driving screens). */
+internal val LINK_PILL_TEXT = 11.sp
+/** The longer connection type: the header decides with it whatever the method, so switching never changes the lines. */
+internal const val LINK_TYPE_LONGEST = "WiFi"
+
+/** The connection type on the link pill (#787): the app connects over Wi-Fi or Bluetooth LE, whichever adapter. */
+internal fun linkTransport(connectionMethod: String): String = if (connectionMethod == "BLUETOOTH") "BT" else "WiFi"
+
+/**
+ * The header link pill's text (#787). [type] joins LIVE, CONN and RCN only: OFF has no link, UPD (an app update
+ * downloading) says nothing about the link, and demo labels are simulated. Demo is always labelled: DEMO while the
+ * simulated link is up, "DEMO · RCN" during the connection-loss scenario — never RCN alone.
+ */
+internal fun headerLinkLabel(link: LinkUi, updating: Boolean, demo: Boolean, connected: Boolean, type: String?): String {
+    val base = if (updating) "UPD" else link.pill
+    return when {
+        demo && connected -> "DEMO"
+        demo -> "DEMO \u00B7 $base"
+        type != null && !updating && link in setOf(LinkUi.LIVE, LinkUi.CONNECTING, LinkUi.RECONNECTING) -> "$base \u00B7 $type"
+        else -> base
+    }
+}

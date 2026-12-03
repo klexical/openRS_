@@ -127,7 +127,7 @@ object TripPreview {
             d(-1, minOf(today + 2 * 3_600_000L, now - 3_600_000L), 27, 31.4) {
                 it.copy(name = "Morning loop", maxSpeedKph = 148.0, peakRpm = 6400, peakBoostPsi = 21.8,
                     peakOilTempC = 118.0, peakCoolantTempC = 98.0, peakLateralG = 0.92, fuelUsedL = 3.1,
-                    startFuelPct = 72.0, tags = "SPIRITED", aggressionScore = 72, avgFuelL100km = 9.9,
+                    startFuelPct = 72.0, tags = "SPIRITED", avgFuelL100km = 9.9,
                     avgFuelMpg = 23.8, driveModeBreakdown = """{"Normal":0.4,"Sport":0.6}""",
                     weatherSummary = "18°C clear", pullCount = 6, knockPullCount = 1,
                     startOilTempC = 24.0, endOilTempC = 104.0, startCoolantTempC = 26.0, endCoolantTempC = 92.0,
@@ -138,7 +138,7 @@ object TripPreview {
             d(-2, now - 5 * 3_600_000L, 14, 9.8) {
                 it.copy(maxSpeedKph = 88.0, peakRpm = 3900, peakBoostPsi = 9.4, peakOilTempC = 122.0,
                     peakCoolantTempC = 99.0, peakLateralG = 0.31, fuelUsedL = 0.9, startFuelPct = 74.0,
-                    aggressionScore = 18, avgFuelL100km = 9.2, avgFuelMpg = 25.6,
+                    avgFuelL100km = 9.2, avgFuelMpg = 25.6,
                     driveModeBreakdown = """{"Normal":1.0}""", pullCount = 0, knockPullCount = 0,
                     startOilTempC = 40.0, endOilTempC = 101.0, startCoolantTempC = 45.0, endCoolantTempC = 90.0,
                     // Peak 122 °C under STREET (warn, no flag); after the switch to RACE, 106 °C raises the flag
@@ -151,7 +151,7 @@ object TripPreview {
             d(-3, now - DAY_MS - 2 * 3_600_000L, 42, 58.6) {
                 it.copy(name = "Track day — session 2", maxSpeedKph = 196.0, peakRpm = 6800, peakBoostPsi = 23.1,
                     peakOilTempC = 131.0, peakCoolantTempC = 104.0, peakLateralG = 1.18, fuelUsedL = 8.7,
-                    startFuelPct = 90.0, tags = "TRACK", aggressionScore = 94, avgFuelL100km = 14.8,
+                    startFuelPct = 90.0, tags = "TRACK", avgFuelL100km = 14.8,
                     avgFuelMpg = 15.9, driveModeBreakdown = """{"Track":0.85,"Sport":0.15}""",
                     weatherSummary = "24°C sunny", pullCount = 31, knockPullCount = 4,
                     thermalPeaksJson = thermal(it.startTime, listOf(Triple("track", ThermalProfile.TRACK,
@@ -163,7 +163,7 @@ object TripPreview {
             d(-4, now - 3 * DAY_MS, 21, 17.2) {
                 it.copy(maxSpeedKph = 112.0, peakRpm = 5200, peakBoostPsi = 15.6, peakOilTempC = 136.0,
                     peakCoolantTempC = 95.0, peakLateralG = 0.58, fuelUsedL = 1.8, startFuelPct = 61.0,
-                    aggressionScore = 41, avgFuelL100km = 10.5, avgFuelMpg = 22.4,
+                    avgFuelL100km = 10.5, avgFuelMpg = 22.4,
                     driveModeBreakdown = """{"Normal":0.7,"Sport":0.3}""",
                     startOilTempC = 35.0, endOilTempC = 134.0, startCoolantTempC = 38.0, endCoolantTempC = 94.0,
                     // Legacy record (pre-profile recorder): drive-end readings against the old fixed limits
@@ -172,14 +172,14 @@ object TripPreview {
             },
             d(-5, now - 9 * DAY_MS, 33, 24.0) {
                 it.copy(name = "Imported session", hasGps = false, maxSpeedKph = 104.0, peakRpm = 4800,
-                    peakBoostPsi = 12.2, aggressionScore = 30,
+                    peakBoostPsi = 12.2, 
                     // Temperatures but no thermal record: no badge, no limit colours
                     startOilTempC = 52.0, peakOilTempC = 112.0, endOilTempC = 104.0,
                     startCoolantTempC = 60.0, peakCoolantTempC = 96.0, endCoolantTempC = 92.0)
             },
             d(-6, now - 12 * DAY_MS, 38, 29.5) {
                 it.copy(name = "Paused, then stopped", maxSpeedKph = 121.0, peakRpm = 5600, peakBoostPsi = 17.4,
-                    aggressionScore = 36, driveModeBreakdown = """{"Normal":0.8,"Sport":0.2}""",
+                    driveModeBreakdown = """{"Normal":0.8,"Sport":0.2}""",
                     // Early record (no saved endpoints): no oil reading when recording started; the oil read at stop,
                     // after a long pause, is 110 °C — above every recorded sample (peak 100 °C). Coolant is coherent.
                     startOilTempC = -99.0, peakOilTempC = 100.0, endOilTempC = 110.0,

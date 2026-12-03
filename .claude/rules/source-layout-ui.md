@@ -93,6 +93,8 @@ ui/
                             Legacy migration: "WICAN"→"MEATPI_USB", "MEATPI"→"MEATPI_PRO", "BLUETOOTH"(adapter)→USB+BLE
                             BLE device prefs: saveBleDevice/getBleDeviceAddress/clearBleDevice
                             rememberSectionExpanded() composable for persistent collapsible sections
+  LogSettingsText.kt      — Settings → "Data & logs" (#767): the owner's option labels, the usage row ("Saved logs",
+                            X of Y, the per cent, the bar's levels), the help and confirmation texts, how a size reads
   units/Units.kt          — The one units formatter (#464): unit ids, Region presets + migration rule, spellings
                             (UnitText), factors, and the UserPrefs.format functions every screen, the HUD and the Custom
                             Dashboard print through (UnitLiteralGuardTest fails on a unit spelled elsewhere)

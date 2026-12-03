@@ -228,7 +228,7 @@ import kotlin.math.roundToInt
                 InstrumentHero(
                     label = "ENGINE", unit = "RPM", value = rpmStr,
                     valueColor = if (atShift) Orange else Frost,
-                    valueSize = 34.sp,
+                    valueSize = 44.sp,
                     peak = peakCaption(vs.session.peakRpm) { "${it.toInt()}" },
                     peakHoldValue = vs.session.peakRpm.toInt().toString(),
                     spark = rpmSnap, sparkColor = DataMarkMid,
@@ -248,7 +248,7 @@ import kotlin.math.roundToInt
                 )
                 InstrumentHero(
                     label = "SPEED", unit = p.speedLabel, value = speedStr,
-                    valueSize = 34.sp,
+                    valueSize = 44.sp,
                     peak = peakCaption(vs.session.peakSpeedKph) { p.displaySpeed(it) },
                     peakHoldValue = p.displaySpeed(vs.session.peakSpeedKph),
                     spark = speedSnap, sparkColor = DataMarkMid,

@@ -353,10 +353,9 @@ internal fun ModeStage(
                                 LiveBadge(vs, accent, pendingMode, modeCountdown, pendingEsc, escCountdown,
                                     flash = flash)
                                 Spacer(Modifier.height(6.dp))
-                                val caption = when {
-                                    !connected -> "CONNECT TO THE CAR TO CHANGE MODE OR ESC"
-                                    else -> ModeStageRules.fordUse(pendingMode ?: vs.driveMode) ?: ""
-                                }
+                                // No line under the badge while connected: Ford's "use" line sat over the outlined
+                                // mode title (#787, the owner removed it)
+                                val caption = if (!connected) "CONNECT TO THE CAR TO CHANGE MODE OR ESC" else ""
                                 // Side margins: at large font sizes the caption wraps inside the screen, not edge to edge
                                 if (caption.isNotEmpty()) Text(caption, Modifier.padding(horizontal = 12.dp), fontSize = 9.sp,
                                     fontFamily = JetBrainsMonoFamily, color = textColor(StageMid), fontWeight = FontWeight.Bold,
