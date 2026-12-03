@@ -310,6 +310,16 @@ object AppSettings {
 
     fun setSetupDone(ctx: Context) { prefs(ctx).edit { putBoolean(KEY_SETUP_DONE, true) } }
 
+    /**
+     * The setup card's adapter choice (#773), saved at once: the adapter type, and the address by Settings' own rule
+     * ([FirstRun.movedAddress]). The next connection uses it.
+     */
+    fun chooseAdapter(ctx: Context, type: String) {
+        if (type == getAdapterType(ctx)) return
+        FirstRun.movedAddress(type, getHost(ctx), getPort(ctx))?.let { (host, port) -> save(ctx, host, port) }
+        UserPrefsStore.update(ctx) { it.copy(adapterType = type) }
+    }
+
     fun wasNotificationsExplained(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_EXPLAINED_NOTIFICATIONS, false)
     fun setNotificationsExplained(ctx: Context) { prefs(ctx).edit { putBoolean(KEY_EXPLAINED_NOTIFICATIONS, true) } }
     fun wasLocationExplained(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_EXPLAINED_LOCATION, false)

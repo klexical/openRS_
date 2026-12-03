@@ -114,6 +114,8 @@ import kotlin.math.roundToInt
     /** First run (#773, [FirstRun.showSetupCard]): the setup card replaces the lower half. */
     showSetup: Boolean = false,
     onOpenConnectionSettings: () -> Unit = {},
+    /** The setup card's adapter picker: the saved type chosen ([AppSettings.chooseAdapter]). */
+    onChooseAdapter: (String) -> Unit = {},
 ) {
     var pageEntered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { pageEntered = true }
@@ -337,7 +339,8 @@ import kotlin.math.roundToInt
             // First run (#773): until the first live connection the lower half is the setup card — there is nothing
             // the readings below could show yet. It goes for good at the first connection.
             if (showSetup) {
-                SetupCard(p.connectionMethod, p.adapterType, onOpenConnectionSettings, Modifier.then(pageEntrance(2, pageEntered)))
+                SetupCard(p.connectionMethod, p.adapterType, onOpenConnectionSettings, Modifier.then(pageEntrance(2, pageEntered)),
+                    onAdapter = onChooseAdapter)
             } else {
             VehicleStatusPanel(status, readiness.vehicleAdvisory(), onOpenThermal, Modifier.then(pageEntrance(2, pageEntered)))
 

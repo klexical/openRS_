@@ -281,18 +281,26 @@ class MainActivity : ComponentActivity() {
             // Notifications are asked at the first connect (#773): one line of why, then Android's prompt; the connect
             // goes ahead whatever the answer
             var notifReason by remember { mutableStateOf(false) }
+            // A tapped Connect waits for the answer and then starts; an automatic connection is already under way
+            var connectAfterNotif by remember { mutableStateOf(false) }
             val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission()
-            ) { startConnect() }
+            ) { if (connectAfterNotif) { connectAfterNotif = false; startConnect() } }
+            val notifGranted = {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    setupCtx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
             val connect: () -> Unit = {
-                val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && PermissionReasons.shouldExplain(
-                    granted = setupCtx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
-                        android.content.pm.PackageManager.PERMISSION_GRANTED,
-                    explainedBefore = AppSettings.wasNotificationsExplained(setupCtx),
-                )
+                val needsNotif = PermissionReasons.shouldExplain(notifGranted(), AppSettings.wasNotificationsExplained(setupCtx))
                 if (setupProblem != null) { settingsAtConnection = true; settingsOpen = true }
-                else if (needsNotif) notifReason = true
+                else if (needsNotif) { connectAfterNotif = true; notifReason = true }
                 else startConnect()
+            }
+            // A connection nobody tapped for (auto-connect) gets the same line once it is being made (#773)
+            LaunchedEffect(link, demo.active) {
+                if (!notifReason && PermissionReasons.notificationsAtAutoConnect(
+                        link, demo.active, notifGranted(), AppSettings.wasNotificationsExplained(setupCtx))) notifReason = true
             }
             if (notifReason) PermissionReasonDialog(
                 PermissionReasons.NOTIFICATIONS,
@@ -300,7 +308,10 @@ class MainActivity : ComponentActivity() {
                     notifReason = false; AppSettings.setNotificationsExplained(setupCtx)
                     notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 },
-                onNotNow = { notifReason = false; AppSettings.setNotificationsExplained(setupCtx); startConnect() },
+                onNotNow = {
+                    notifReason = false; AppSettings.setNotificationsExplained(setupCtx)
+                    if (connectAfterNotif) { connectAfterNotif = false; startConnect() }
+                },
             )
             // First run (#773): the setup card shows on DRIVE until the first live (non-demo) connection
             var setupDone by remember { mutableStateOf(AppSettings.isSetupDone(setupCtx)) }
@@ -320,6 +331,24 @@ class MainActivity : ComponentActivity() {
                 val info = com.openrs.dash.update.BuildInfo
                 mutableStateOf(shouldShowWhatsNew(lastSeen, info.releaseName, info.base))
             }
+
+            // "Auto-record drives" starts drives with no START tap, so it asks for location itself (#773)
+            val autoLocationLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) { }
+            AutoRecordLocationGate(
+                autoRecordOn = prefs.autoRecordDrives, hold = settingsOpen || showWhatsNew,
+                granted = {
+                    whatsNewCtx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                },
+                explainedBefore = { AppSettings.wasLocationExplained(whatsNewCtx) },
+                markExplained = { AppSettings.setLocationExplained(whatsNewCtx) },
+                // Android 12+ requires COARSE alongside FINE in one request; drive recording needs FINE
+                requestLocation = {
+                    autoLocationLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                },
+            )
 
             // Background update check — silent, non-intrusive
             LaunchedEffect(Unit) {
@@ -456,7 +485,8 @@ class MainActivity : ComponentActivity() {
                                                    onCancel = { service?.cancelConnection() }, link = link, cancelable = cancelable,
                                                    setupProblem = setupProblem,
                                                    showSetup = FirstRun.showSetupCard(setupDone, link, demo.active),
-                                                   onOpenConnectionSettings = { settingsAtConnection = true; settingsOpen = true })
+                                                   onOpenConnectionSettings = { settingsAtConnection = true; settingsOpen = true },
+                                                   onChooseAdapter = { AppSettings.chooseAdapter(setupCtx, it) })
                                                 1 -> PerfPage(vs, prefs, onReset = { service?.resetPeaks() }, control = linkControl)
                                                 2 -> TempsPage(vs, prefs, control = linkControl)
                                                 // settled: TRIP creates its map on the first visit; visible: off screen

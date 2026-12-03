@@ -245,6 +245,19 @@ private fun TripPageContent(
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result -> hasLocationPerm = result[Manifest.permission.ACCESS_FINE_LOCATION] == true }
+    // The permission can also arrive from outside TRIP (the auto-record ask, Android's settings): read it again each
+    // time TRIP is back in front
+    val permOwner = LocalLifecycleOwner.current
+    DisposableEffect(permOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasLocationPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }
+        permOwner.lifecycle.addObserver(observer)
+        onDispose { permOwner.lifecycle.removeObserver(observer) }
+    }
     // Location is asked at the first START (#773), not at launch: one line of why the first time, then Android's prompt
     val askLocation: () -> Unit = {
         permLauncher.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))

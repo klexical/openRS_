@@ -558,17 +558,7 @@ fun SettingsDialog(
                         onSelect = { selected ->
                             val newType = if (selected == "MeatPi Pro (S3)") "MEATPI_PRO" else "MEATPI_USB"
                             if (newType != adapterType) {
-                                if (newType == "MEATPI_PRO" &&
-                                    host == AppSettings.DEFAULT_HOST &&
-                                    port == AppSettings.DEFAULT_PORT.toString()) {
-                                    host = AppSettings.DEFAULT_HOST_MEATPI
-                                    port = AppSettings.DEFAULT_PORT_MEATPI.toString()
-                                } else if (newType == "MEATPI_USB" &&
-                                    host == AppSettings.DEFAULT_HOST_MEATPI &&
-                                    port == AppSettings.DEFAULT_PORT_MEATPI.toString()) {
-                                    host = AppSettings.DEFAULT_HOST
-                                    port = AppSettings.DEFAULT_PORT.toString()
-                                }
+                                FirstRun.movedAddress(newType, host, port.toIntOrNull())?.let { (h, p) -> host = h; port = p.toString() }
                                 adapterType = newType
                             }
                         },

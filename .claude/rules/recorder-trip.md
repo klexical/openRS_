@@ -84,3 +84,7 @@ paths:
   recorder test whose points should hold these values builds its state with `carValuesCurrent()`. Not covered: the fuel
   level, drive mode and temperatures of a point (their own rules), a bookmark's speed and RPM, and the lap timer's
   TOO_SLOW gate, which still reads the held speed. Sapphire must accept an empty `rpm` before such an export reaches it
+- **Location is asked where a drive can start (#773)** — nothing asks for location at launch. TRIP's START asks, and
+  "Auto-record drives" asks through `AutoRecordLocationGate` (MainActivity), because such a drive starts with no START
+  tap. Any new way to start a drive without START needs its own ask: without the permission the drive is saved with no
+  route and nothing says so (`ConnectStatesTest`). Android's own prompts were not run on a phone or an emulator

@@ -21,11 +21,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -167,38 +174,71 @@ object FirstRun {
     fun showSetupCard(setupDone: Boolean, link: LinkUi, demoActive: Boolean): Boolean =
         !setupDone && !demoActive && link != LinkUi.LIVE
 
-    /** The card's three steps as (title, text), for the saved adapter and connection method. Wording users see. */
-    fun steps(connectionMethod: String, adapterType: String): List<Pair<String, String>> {
-        val adapter = if (adapterType == "MEATPI_PRO") "MeatPi Pro (S3)" else "MeatPi USB (C3)"
+    /**
+     * The card's three steps as (title, text). Wording users see. On a new install the adapter and the connection method
+     * are the app's defaults, which nobody chose: step 2 is the choice itself (Settings' own picker, [ADAPTERS]), and
+     * step 3 says which method is set and where the other one is. Nothing is stated as a fact about the user's adapter.
+     */
+    fun steps(connectionMethod: String): List<Pair<String, String>> {
         val link = if (connectionMethod == "BLUETOOTH")
-            "BLUETOOTH" to "Choose your adapter in Settings › CONNECTION › BLUETOOTH DEVICE."
+            "The app is set to Bluetooth. Choose your adapter under BLUETOOTH DEVICE in the settings below, then tap the " +
+                "row at the top of this page. For Wi-Fi, change it in the settings below."
         else
-            "WI-FI" to "Join the adapter's Wi-Fi network in Android's Wi-Fi settings."
+            "The app is set to Wi-Fi. Join the adapter's Wi-Fi network in Android's Wi-Fi settings, then tap the row at " +
+                "the top of this page. For Bluetooth, change it in the settings below."
         return listOf(
-            "ADAPTER" to "Plug the adapter into the car's OBD port. Settings is set to $adapter.",
-            link,
-            "CONNECT" to "Tap ${ConnectWords.NOT_CONNECTED} above.",
+            "PLUG IN" to "Plug the adapter into the car's OBD port.",
+            ADAPTER_STEP to "Choose the adapter you have.",
+            "CONNECT" to link,
         )
+    }
+
+    /** The step that carries the adapter picker. */
+    const val ADAPTER_STEP = "ADAPTER"
+    const val ADAPTER_USB = "MeatPi USB (C3)"
+    const val ADAPTER_PRO = "MeatPi Pro (S3)"
+
+    /** Every adapter the app supports, as (saved type, the name Settings shows). */
+    val ADAPTERS = listOf("MEATPI_USB" to ADAPTER_USB, "MEATPI_PRO" to ADAPTER_PRO)
+
+    /**
+     * Switching adapter moves an address that is still one adapter's default to the other's; a typed address stays
+     * (null). One rule for Settings' picker and the setup card's ([AppSettings.chooseAdapter]).
+     */
+    fun movedAddress(newType: String, host: String, port: Int?): Pair<String, Int>? = when {
+        newType == "MEATPI_PRO" && host == AppSettings.DEFAULT_HOST && port == AppSettings.DEFAULT_PORT ->
+            AppSettings.DEFAULT_HOST_MEATPI to AppSettings.DEFAULT_PORT_MEATPI
+        newType == "MEATPI_USB" && host == AppSettings.DEFAULT_HOST_MEATPI && port == AppSettings.DEFAULT_PORT_MEATPI ->
+            AppSettings.DEFAULT_HOST to AppSettings.DEFAULT_PORT
+        else -> null
     }
 
     const val TITLE = "SET UP YOUR ADAPTER"
     const val SETTINGS_ACTION = "OPEN CONNECTION SETTINGS"
 }
 
-/** The three-step setup card; its button opens Settings on CONNECTION. */
-@Composable fun SetupCard(connectionMethod: String, adapterType: String, onOpenSettings: () -> Unit, modifier: Modifier = Modifier) {
+/**
+ * The three-step setup card. Step 2 is Settings' adapter picker ([onAdapter] gets the saved type, applied at once); the
+ * button opens Settings on CONNECTION.
+ */
+@Composable fun SetupCard(
+    connectionMethod: String, adapterType: String, onOpenSettings: () -> Unit, modifier: Modifier = Modifier,
+    onAdapter: (String) -> Unit = {},
+) {
     val accent = LocalThemeAccent.current
     Column(modifier.fillMaxWidth().instrumentSurface().padding(horizontal = 14.dp, vertical = 14.dp)) {
         Text(
             FirstRun.TITLE, color = textColor(Frost), fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold,
             fontSize = 17.sp, letterSpacing = 0.5.sp, modifier = Modifier.semantics { heading() },
         )
-        FirstRun.steps(connectionMethod, adapterType).forEachIndexed { i, (title, text) ->
+        FirstRun.steps(connectionMethod).forEachIndexed { i, (title, text) ->
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.Top) {
-                // The step number is a mark, not a control: neutral, the paint accent stays on the button (#781)
+                // The step number is a mark, not a control: neutral, the paint accent stays on the button (#781).
+                // Its circle is sized in sp: a fixed 24 dp cut the number at the phone's largest font size
                 Box(
-                    Modifier.size(24.dp).background(Surf3, CircleShape).border(1.dp, Brd.copy(alpha = borderAlpha(0.8f)), CircleShape),
+                    Modifier.size(with(LocalDensity.current) { 24.sp.toDp() }).background(Surf3, CircleShape)
+                        .border(1.dp, Brd.copy(alpha = borderAlpha(0.8f)), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) { Text("${i + 1}", color = textColor(Frost), fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
                 Spacer(Modifier.width(12.dp))
@@ -207,6 +247,15 @@ object FirstRun {
                     Text(text, color = textColor(Frost), fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, lineHeight = 17.sp,
                         modifier = Modifier.padding(top = 2.dp))
                 }
+            }
+            if (title == FirstRun.ADAPTER_STEP) {
+                // The card's full width, as in Settings: both names keep their model code at the largest font size
+                Spacer(Modifier.height(8.dp))
+                SegmentedPicker(
+                    options = FirstRun.ADAPTERS.map { it.second }, fill = true, minTarget = 48.dp,
+                    selected = FirstRun.ADAPTERS.firstOrNull { it.first == adapterType }?.second ?: FirstRun.ADAPTER_USB,
+                    onSelect = { name -> FirstRun.ADAPTERS.firstOrNull { it.second == name }?.let { onAdapter(it.first) } },
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -218,20 +267,77 @@ object FirstRun {
             contentAlignment = Alignment.Center,
         ) {
             Text(FirstRun.SETTINGS_ACTION, color = actionInk(accent), fontFamily = RajdhaniFamily, fontWeight = FontWeight.Bold,
-                fontSize = 15.sp, letterSpacing = 1.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                fontSize = 15.sp, letterSpacing = 1.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
         }
     }
 }
 
 // ── Permissions asked when first needed, with one line of why ──────────────────
 
+/** What to do about a permission that is needed now: nothing, the one line of why first, or Android's prompt directly. */
+enum class PermissionAsk { NONE, EXPLAIN, PROMPT }
+
 /** The one line shown before Android's own prompt (#773). Wording users see. */
 object PermissionReasons {
     const val NOTIFICATIONS = "openRS_ shows the adapter connection, and any drive it is recording, as a notification."
     const val LOCATION = "openRS_ uses your location to record this drive's route for the TRIP map and exports."
+    const val LOCATION_AUTO_RECORD = "openRS_ uses your location to record each drive's route for the TRIP map and exports."
 
-    /** Explain once, the first time the permission is needed and not granted; after that Android's prompt alone. */
+    /**
+     * Explain once, the first time the permission is needed and not granted. After that location goes to Android's
+     * prompt alone at each START; for notifications one "NOT NOW" stands (a connect is never held up twice), and
+     * Android's own settings turn them on.
+     */
     fun shouldExplain(granted: Boolean, explainedBefore: Boolean): Boolean = !granted && !explainedBefore
+
+    /**
+     * Location for "Auto-record drives": such a drive starts by itself, START is never tapped, and without the
+     * permission every drive would be saved with no route and nothing said. So: the line of why the first time
+     * auto-record is on without the permission, and Android's prompt directly each time the switch is turned on after
+     * that ([switchedOnNow]). Never again by itself at a later launch.
+     */
+    fun autoRecordLocation(autoRecordOn: Boolean, granted: Boolean, explainedBefore: Boolean, switchedOnNow: Boolean): PermissionAsk = when {
+        !autoRecordOn || granted -> PermissionAsk.NONE
+        !explainedBefore -> PermissionAsk.EXPLAIN
+        switchedOnNow -> PermissionAsk.PROMPT
+        else -> PermissionAsk.NONE
+    }
+
+    /**
+     * Notifications at a connection nobody tapped for (auto-connect): the line of why once a real connection is being
+     * made or is up. A tapped Connect explains before it starts ([shouldExplain]).
+     */
+    fun notificationsAtAutoConnect(link: LinkUi, demoActive: Boolean, granted: Boolean, explainedBefore: Boolean): Boolean =
+        !demoActive && (link == LinkUi.CONNECTING || link == LinkUi.LIVE) && shouldExplain(granted, explainedBefore)
+}
+
+/**
+ * Asks for location on behalf of "Auto-record drives" ([PermissionReasons.autoRecordLocation]). [hold]: wait while
+ * another dialog is up (Settings, What's New); a switch turned on meanwhile is asked about when it closes.
+ */
+@Composable fun AutoRecordLocationGate(
+    autoRecordOn: Boolean, hold: Boolean, granted: () -> Boolean, explainedBefore: () -> Boolean,
+    markExplained: () -> Unit, requestLocation: () -> Unit,
+) {
+    var reason by remember { mutableStateOf(false) }
+    // The switch as last acted on, from how the app opened; not snapshot state: nothing draws from it
+    val seen = remember { booleanArrayOf(autoRecordOn) }
+    LaunchedEffect(autoRecordOn, hold) {
+        if (hold) return@LaunchedEffect
+        val switchedOnNow = !seen[0] && autoRecordOn
+        seen[0] = autoRecordOn
+        when (PermissionReasons.autoRecordLocation(autoRecordOn, granted(), explainedBefore(), switchedOnNow)) {
+            PermissionAsk.EXPLAIN -> reason = true
+            PermissionAsk.PROMPT -> requestLocation()
+            PermissionAsk.NONE -> Unit
+        }
+    }
+    if (reason) PermissionReasonDialog(
+        PermissionReasons.LOCATION_AUTO_RECORD,
+        onContinue = { reason = false; markExplained(); requestLocation() },
+        onNotNow = { reason = false; markExplained() },
+    )
 }
 
 @Composable fun PermissionReasonDialog(text: String, onContinue: () -> Unit, onNotNow: () -> Unit) {
