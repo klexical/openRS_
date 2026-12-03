@@ -231,9 +231,10 @@ object DemoMode {
         return Result.success(Unit)
     }
 
-    private fun dtcsFor(scenario: DemoScenario): List<DtcResult> {
+    internal fun dtcsFor(scenario: DemoScenario): List<DtcResult> {
         fun dtc(module: String, code: String, status: DtcStatus) =
-            DtcResult(module, code, DtcDatabase.describe(code).ifEmpty { "Simulated fault" }, status)
+            // warningLamp = false: a simulated scan is a scan just made, so the flag is known (null is for saved scans, #745)
+            DtcResult(module, code, DtcDatabase.describe(code).ifEmpty { "Simulated fault" }, status, warningLamp = false)
         return when (scenario) {
             DemoScenario.WARNING -> listOf(
                 // Codes from the bundled DtcDatabase matching the WARN symptoms

@@ -32,8 +32,8 @@ import org.junit.Test
 /**
  * ISO-TP beyond the BCM happy path (#253 diagnostic and replay coverage) — through the real [IsoTpBuffer] and the
  * production [SlcanConnection] paths that reassemble: the BCM frame-loop buffer, the DTC scan's per-module buffers and
- * `assembleIsotpResponse` (DTC clear, freeze frames). A scripted transport feeds SLCAN lines after the handshake line,
- * which the connection consumes itself. JVM, virtual time, SYNTHETIC frames only — no adapter, no module.
+ * `assembleIsotpResponse` (DTC clear, freeze frames). A scripted transport feeds SLCAN lines after the frame that ends
+ * the handshake (a 0x090 frame no case reads). JVM, virtual time, SYNTHETIC frames only — no adapter, no module.
  *
  * The rule pinned throughout: a reply is delivered whole and byte-exact or not at all; a fault never delivers partial or
  * stitched bytes and never blocks the module's next reply. PCM / AWD replies have no reassembly and no flow control.
@@ -371,7 +371,7 @@ class IsoTpCoverageTest {
 
     // ── SlcanConnection harness ──────────────────────────────────────────────
 
-    /** Adapter double: the handshake line, then what a test injects. [onWrite] scripts a module's reaction to a request. */
+    /** Adapter double: the frame that ends the handshake, then what a test injects. [onWrite] scripts a module's reaction to a request. */
     private class Bus(private val scope: CoroutineScope, private val onWrite: (Bus, String) -> Unit = { _, _ -> }) : SlcanTransport {
         private val rx = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }
         val writes = mutableListOf<String>()
@@ -394,7 +394,7 @@ class IsoTpCoverageTest {
             ioDispatcher = StandardTestDispatcher(testScheduler), debugSink = {}, clock = { testScheduler.currentTime },
         ), bus, state)
         backgroundScope.launch { out.conn.connectHybrid({ out.state = it }, { out.state }).collect {} }
-        advanceTimeBy(100L)                                      // handshake line consumed; BCM polling starts at 5 s
+        advanceTimeBy(100L)                                      // the handshake is over; BCM polling starts at 5 s
         return out
     }
 

@@ -150,8 +150,10 @@ internal class RawLogStore(
                 return
             }
             // The session clock follows the phone's, which can be set back: a time well before the last check or flush
-            // must not put the next one off. "Well before": a request line carries a time taken before its write, so it
-            // is often a little earlier than the frames around it, and that is no clock change
+            // must not put the next one off. "Well before": a request line carries a time taken before its write, and a
+            // frame line the time its line was read (#767), so either is often a little earlier than the lines around
+            // it, and that is no clock change. A frame is behind by what the connection's buffer holds, far under
+            // CLOCK_BACK_MS unless the app itself stood still that long, and then the cost is a few early flushes
             if (lastFloorCheckMs == Long.MIN_VALUE || relMs - lastFloorCheckMs >= limits.floorCheckMs || relMs < lastFloorCheckMs - CLOCK_BACK_MS) checkFloor(relMs)
             if (paused) { pausedLines++; lowSpaceLines++; return }
             val out = gzip ?: openSegment(relMs)

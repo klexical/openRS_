@@ -93,7 +93,7 @@ import kotlin.math.roundToInt
 // Layout:  [FL card]          [RS wireframe]          [FR card]
 //          [RL card]          (diamond markers)       [RR card]
 //                    ⚠ LOW TIRE PRESSURE
-//          ────────── AWD — GKN TWINSTER ──────────
+//          ────────── AWD ──────────
 //          [torque bar] [metrics] [temps] [clutch]
 // ═══════════════════════════════════════════════════════════════════════════
 @Composable fun UnifiedChassisSection(vs: VehicleState, p: UserPrefs) {
@@ -372,9 +372,10 @@ private fun TyreCell(
 private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
     // Disconnected: torque / pump / clutch / wheel-speed dynamics render at rest; temps stay, marked STALE.
     val vs = held.liveOrRest()
-    val accent = LocalThemeAccent.current
-    // Left = paint accent, right = its mid tier (green reads as "OK" everywhere else in the app).
-    val rightColor = accentMid()
+    // Left = the neutral data mark, right = its mid tier: never the paint (green reads as "OK" everywhere else in the app,
+    // and a Race Red / Deep Orange paint read as an alert).
+    val mark = DataMark
+    val rightColor = DataMarkMid
     val density = LocalDensity.current
     // The diagram's figures at most at font 1.3: larger, "4 lb·ft" ran past the screen's edge (pictureTextDensity)
     val pictureDensity = pictureTextDensity()
@@ -397,9 +398,7 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
     val rightNm = if (live) p.torque(vs.awdRightTorque).text else "— ${p.torqueUnitText}"
     // PTU / RDU / clutch temperatures live in THERMAL's DRIVETRAIN panel — the diagram shows torque only.
 
-    // Clutch engagement: scale delivered torque against a realistic reference.
-    // GKN Twinster can deliver up to ~2500 Nm per side, but 1000 Nm saturates
-    // the visual range for aggressive driving (launch, hard cornering).
+    // Clutch engagement: the drawing's scale, full at 1000 Nm per side (a display choice, not a rating of the unit).
     val clutchRefNm = 1000.0
     val leftEngageTarget = (vs.awdLeftTorque / clutchRefNm).toFloat().coerceIn(0f, 1f)
     val rightEngageTarget = (vs.awdRightTorque / clutchRefNm).toFloat().coerceIn(0f, 1f)
@@ -439,7 +438,7 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
         )
     }
 
-    SectionLabel("AWD — GKN TWINSTER")
+    SectionLabel("AWD")
     Column(Modifier.fillMaxWidth().instrumentSurface().padding(horizontal = 12.dp, vertical = 12.dp)) {
 
     // ── Rear axle diagram ──
@@ -479,14 +478,14 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
 
         // Left torque arrow: RDU → left wheel
         drawRect(
-            color = accent.copy(alpha = 0.25f),
+            color = mark.copy(alpha = 0.25f),
             topLeft = Offset(leftWheelX + wheelR + 4.dp.toPx(), midY - leftArrowW / 2f),
             size = androidx.compose.ui.geometry.Size(
                 cltLX - cltW / 2f - leftWheelX - wheelR - 4.dp.toPx(), leftArrowW
             )
         )
         drawRect(
-            color = accent.copy(alpha = 0.25f),
+            color = mark.copy(alpha = 0.25f),
             topLeft = Offset(cltLX + cltW / 2f, midY - leftArrowW / 2f),
             size = androidx.compose.ui.geometry.Size(
                 rduLeft - cltLX - cltW / 2f, leftArrowW
@@ -557,7 +556,7 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx())
         )
         drawRoundRect(
-            color = accent.copy(alpha = 0.5f),
+            color = mark.copy(alpha = 0.5f),
             topLeft = Offset(rduLeft, midY - rduH / 2f),
             size = androidx.compose.ui.geometry.Size(rduW, rduH),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx()),
@@ -582,14 +581,14 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
         )
         if (leftEngage > 0.01f) {
             drawRoundRect(
-                color = accent.copy(alpha = 0.15f + 0.70f * leftEngage),
+                color = mark.copy(alpha = 0.15f + 0.70f * leftEngage),
                 topLeft = Offset(cltLX - cltW / 2f, midY - cltH / 2f),
                 size = androidx.compose.ui.geometry.Size(cltW, cltH),
                 cornerRadius = cltCornerR
             )
         }
         drawRoundRect(
-            color = accent.copy(alpha = 0.35f + 0.50f * leftEngage),
+            color = mark.copy(alpha = 0.35f + 0.50f * leftEngage),
             topLeft = Offset(cltLX - cltW / 2f, midY - cltH / 2f),
             size = androidx.compose.ui.geometry.Size(cltW, cltH),
             cornerRadius = cltCornerR,
@@ -622,9 +621,9 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
         // ── Wheels ──
         // Left wheel
         drawCircle(color = Surf3, radius = wheelR, center = Offset(leftWheelX, midY))
-        drawCircle(color = accent.copy(alpha = 0.5f), radius = wheelR,
+        drawCircle(color = mark.copy(alpha = 0.5f), radius = wheelR,
             center = Offset(leftWheelX, midY), style = Stroke(width = 2.dp.toPx()))
-        drawCircle(color = accent.copy(alpha = 0.3f), radius = wheelR * 0.4f,
+        drawCircle(color = mark.copy(alpha = 0.3f), radius = wheelR * 0.4f,
             center = Offset(leftWheelX, midY))
 
         // Right wheel
@@ -635,7 +634,7 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
             center = Offset(rightWheelX, midY))
 
         // ── Torque value labels below wheels ──
-        val leftNmM = textMeasurer.measure(leftNm, valueStyle.copy(color = accent))
+        val leftNmM = textMeasurer.measure(leftNm, valueStyle.copy(color = mark))
         // Kept inside the diagram: centred under a wheel, a long figure at a large font ran past the card's edge
         fun inside(x: Float, w: Int) = x.coerceIn(0f, maxOf(0f, size.width - w))
         drawText(leftNmM, topLeft = Offset(inside(leftWheelX - leftNmM.size.width / 2f, leftNmM.size.width),
@@ -841,11 +840,12 @@ internal fun awdDetailRows(vs: VehicleState, p: UserPrefs, live: Boolean, nowMs:
     }
     val reqReported = vs.fieldLastUpdateMs.containsKey("awdReqTorqueL") || vs.fieldLastUpdateMs.containsKey("awdReqTorqueR")
     val rows = buildList {
+        // No "REAR L/R" share: it read as a torque split nobody has confirmed (owner, UI review item 33); the diagram
+        // above shows the left and right torques in Nm
         add(listOf(
-            // L vs R of the rear torque fields (same signal, same reference) — not a front/rear figure
-            Triple("REAR L/R", dyn(vs.rearLeftRightBias), ""),
             Triple("L/R Δ", dyn(lrDisp), spdLabel),
             Triple("F/R Δ", dyn(frDisp), spdLabel),
+            Triple("", "", ""),
         ))
         if (reqReported) add(listOf(
             Triple("REQ L", req(vs.awdReqTorqueL, "awdReqTorqueL"), p.torqueUnitText),

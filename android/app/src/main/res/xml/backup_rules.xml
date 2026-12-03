@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 11 and earlier (#771): one list covers the cloud backup and the device transfer, so the diagnostics folder
+    is left out of both there (the cloud backup's size limit, see data_extraction_rules.xml); settings, saved drives and
+    the route pictures are carried by both. Change both files together (BackupRulesTest).
+-->
+<full-backup-content>
+    <exclude domain="file" path="diagnostics" />
+</full-backup-content>

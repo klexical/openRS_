@@ -47,13 +47,14 @@ import java.util.UUID
  *
  * Production path: SlcanParser; SlcanConnection → LinkSession (decode, stamps, peaks) over a line transport, or over the
  * real BleGattCore with a fake GATT where the bytes between lines matter; runDidProbeScan + the module ledgers for the
- * Mode 22 cases. JVM, virtual time. SYNTHETIC lines only. A connection's first line goes to the SLCAN handshake, so every
- * connection-level case opens with [SACRIFICE]; decode runs in a CAS update, so assertions read the final state.
+ * Mode 22 cases. JVM, virtual time. SYNTHETIC lines only. A connection's first well-formed frame ends the SLCAN handshake and is then
+ * applied like any other (#767); most connection-level cases open with [SACRIFICE], a 0x090 frame none of them reads.
+ * Decode runs in a CAS update, so assertions read the final state.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SlcanHexAndParserEdgesTest {
     private companion object {
-        const val SACRIFICE = "t09080000C1FF617D0000"       // taken by the handshake, never decoded
+        const val SACRIFICE = "t09080000C1FF617D0000"       // ends the handshake; a 0x090 frame no case here reads
         const val OIL_115 = "t0F8800BE0000000000AF"         // byte 1 0xBE − 50 = PTU 140, byte 7 0xAF − 60 = oil 115
         const val OIL_70 = "t0F88005A000000000082"          // oil 70, PTU 40
         val BAD_CHARS = listOf('G', 'g', 'x', ' ', '\t', '\n', '\r', '-', '+', '.', '٣', 'Ａ')
@@ -279,18 +280,20 @@ class SlcanHexAndParserEdgesTest {
         assertEquals("only the frames before the lock", 7, DiagnosticLogger.linkIntegrity.refusedFrameLines)
     }
 
-    @Test fun `control - exactly 8 timestamped frames after the handshake lock it, 7 do not - lower case`() = runTest {
-        Run(this, listOf(lower(ts(OIL_70, 0))) + (1..7).map { lower(ts(OIL_115, it)) })
+    /** The frame that ends the handshake is the first of the eight (#767). */
+    @Test fun `control - exactly 8 timestamped frames, the handshake's included, lock it, 7 do not - lower case`() = runTest {
+        Run(this, listOf(lower(ts(OIL_70, 0))) + (1..6).map { lower(ts(OIL_115, it)) })
         assertEquals("7 seen: still undecided", null, DiagnosticLogger.linkIntegrity.framingTimestamped)
         DiagnosticLogger.sessionStart("next", 0, prefs = null)
-        val vs = Run(this, listOf(lower(ts(OIL_70, 0))) + (1..8).map { lower(ts(OIL_115, it)) }).state.value
+        val vs = Run(this, listOf(lower(ts(OIL_70, 0))) + (1..7).map { lower(ts(OIL_115, it)) }).state.value
         assertEquals(true, DiagnosticLogger.linkIntegrity.framingTimestamped)
         assertEquals("the frame that locked it decodes", 115.0, vs.oilTempC, 0.0)
     }
 
     @Test fun `one lower-case plain frame inside the detection window locks plain, like an upper-case one`() = runTest {
         val tsLines = (0 until 3).map { lower(ts(OIL_115, it)) }
-        val vs = Run(this, listOf(SACRIFICE) + tsLines + lower(OIL_70) + (3 until 20).map { lower(ts(OIL_115, it)) }).state.value
+        // No plain first frame here: the handshake's frame is the window's first, and a plain one would lock plain at once
+        val vs = Run(this, tsLines + lower(OIL_70) + (3 until 20).map { lower(ts(OIL_115, it)) }).state.value
         assertEquals("the plain line decodes, nothing +4 does", 70.0, vs.oilTempC, 0.0)
         assertEquals(70.0, vs.session.peakOilTempC, 0.0)
         val li = DiagnosticLogger.linkIntegrity
@@ -338,7 +341,7 @@ class SlcanHexAndParserEdgesTest {
         assertEquals(refusedFrameLines.size, li.refusedFrameLines)
         assertEquals(0, li.refusedOtherShape)
         assertEquals("one connection, no reconnect", 1, run.factories)
-        assertEquals("only the good IDs in the inventory, no impossible ID", setOf(0x0F8), DiagnosticLogger.frameInventorySnapshot.keys)
+        assertEquals("only the good IDs in the inventory, no impossible ID", setOf(0x090, 0x0F8), DiagnosticLogger.frameInventorySnapshot.keys)
     }
 
     @Test fun `no sink prints a refused line - debug, events, export summary, export JSON, inventory`() = runTest {

@@ -83,6 +83,18 @@ paths:
   - Readers match frame lines anchored at the line's start (`check_export.py`, `tools/replay/candump_to_slcan.py`): keep
     that anchor. No build has been loaded in SavvyCAN, and Kayak was not read, so no text in the app names either as
     compatible until that load is done once (`RequestLogTest`, `RequestLogExportTest`, `SlcanLogTimeFieldTest`)
+- **A received frame's time in the raw log is when its line was read (#767)** — the frame loop takes the session time
+  as each line comes off the link and the frame carries it (`ReceivedFrame.atRelMs`) through the connection's buffer
+  and the readings' update to `logFrame` / `logUnknownFrame` / `logObdFrame`; the trace and the inventory's samples use
+  it too. A new path that logs a received frame passes that time, never "now" at the log call: the gap between the two
+  grows with load, which is when the times matter. So lines are not in time order across kinds either (a module reply
+  is logged by the frame loop, a broadcast frame by the collector): order by the time field.
+  - A frame refused as shorter than its ID's decoder reads (#551) is a `# RX (time) can0 ID#DATA refusedShort` comment
+    line, masked like a frame; it is in no inventory, trace or count but the refused ones. A line that does not parse
+    as a frame is still never written anywhere (#253). No header line starts with `# RX `.
+  - The session clock is still the phone's wall clock: a clock correction during a session moves every time after it.
+    The adapter's own frame timestamp is not kept: the app never asks for it (`Z1`), and a connection another client
+    left timestamped has its suffix checked and dropped (`FrameArrivalTimeTest`)
 - **UI timing in the export is counts only, per session (#421)** — `uiTiming` / UI TIMING counts main-thread lateness,
   frame durations by settled tab, link-lock waits and Bluetooth delivery; never a clock time, reset at `sessionStart`,
   additive (no schema bump; Sapphire ignores it). The listener sees the activity's window only: a dialog window's frames

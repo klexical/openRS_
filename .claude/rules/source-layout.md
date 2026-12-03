@@ -65,6 +65,7 @@ can/
                             value); DTC operations hold the gate while it is on
   AdapterState.kt         — Disconnected / Connecting / Connected / Reconnecting / Idle / Error (sealed, `label` = fixed
                             names for logs — R8 renames the classes) + LinkPhase (OFF/CONNECTING/CONNECTED/RECONNECTING/FAILED)
+  ReceivedFrame.kt        — one frame the connection passes on: ID, data and the session time its line was read (#767)
   SlcanParser.kt          — SLCAN frame tokenizer ('t'=standard, 'T'=extended); exact DLC × 2 data (+4 only when timestamped)
   SlcanFraming.kt         — per-connection framing mode (plain / timestamped, locked from the first 8 frames) + counters
   Mode22Frames.kt         — `Mode22`: request DID / positive DID / NRC helpers + `RawReply` (Frame / AmbiguousNrc) for probe matching
@@ -110,11 +111,13 @@ data/
                             (#207): the one boost rule for every consumer + what a recorded value is; see the boostKpa gotcha
   ChargeTarget.kt         — PCM 0x0304, the charging target (#365): the reply's stamps (+ RUNNING_TAG when decoded with the
                             engine running) and `showable` — the one rule for DRIVE's CHG cell and the Custom Dashboard
-  DriveDatabase.kt        — Room DB v16: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
+  DriveDatabase.kt        — Room DB v17: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
                             peakBoostSource/boostPolicy v13), DrivePointEntity (+ boostSource/baroKpa v13), KnockEventEntity
-                            (+ cylinder v11, boostSource v13), DtcCodeEntity (+ failureType v13), DriveDao, migrations
-                            v1→…→v13 (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =
-                            recorded before the rule; checked on the emulator from a real v12 DB)
+                            (+ cylinder v11, boostSource v13), DtcCodeEntity (+ failureType v13, warningLamp v17),
+                            DriveDao, migrations
+                            v1→…→v17 (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =
+                            recorded before the rule; checked on the emulator from a real v12 DB; v17's warningLamp
+                            nullable, never backfilled — null = saved before v17, not "no lamp")
   DriveState.kt           — Live drive state flow: `phase` (IDLE / STARTING / RECORDING / PAUSED) + `pauseReason` (HAND / LINK),
                             peaks, recentPoints, fuel; `isRecording` = open (recording or paused), `isPaused` (#316)
   DriveLabel.kt           — the one label for a drive (STARTING / REC / PAUSED / PAUSED · NO LINK / PAUSED · ENGINE OFF) and the
