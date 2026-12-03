@@ -78,8 +78,9 @@ internal fun ExportChoiceForm(
     Column(modifier.background(Bg, shape).border(Tokens.CardBorder, Brd, shape).padding(16.dp)) {
         UIText(ExportChoiceText.TITLE, 17.sp, Frost, FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
         Spacer(Modifier.height(6.dp))
-        UIText(ExportChoiceText.INTRO, 13.sp, Mid)
+        // The intro scrolls with the options: at a large font it would otherwise leave room for two of them.
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            UIText(ExportChoiceText.INTRO, 13.sp, Mid)
             if (offer.windows.isNotEmpty()) {
                 GroupLabel(ExportChoiceText.THIS_SESSION)
                 Column(Modifier.selectableGroup()) {
