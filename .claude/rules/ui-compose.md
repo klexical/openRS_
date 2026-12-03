@@ -52,7 +52,7 @@ paths:
   that changes height moves every page. The measured-only copies must stay out of the merged semantics tree, so TalkBack reads
   the control once (`EscHeaderPillTest` walks the merged tree; `HeaderFitMatrixTest` sweeps link and mode at the switch points).
 - **Side system bars (#231)** — the root Box pads `WindowInsets.safeDrawing.only(Horizontal)`; never a fixed margin.
-  Settings and the BLE picker are dialog windows that Android insets (emulator only). The app is portrait (#786, `PortraitLockTest`); Android 16 still rotates it on large screens, where rotating closes Settings (state not
+  Settings and the BLE picker are dialog windows that Android insets (emulator only). The app is portrait (#786, `PortraitLockTest`). The lock lifts on screens 600 dp and wider once the app targets API 36, and Android 14+ lets users override a large screen's aspect ratio; there rotating closes Settings (state not
   saved). Whether a head unit's sidebar is a reported system bar is unknown
 - **Snackbars go above the bottom nav and the Custom Dashboard (#268)** — the `SnackbarHost` is the LAST child of
   MainActivity's root Box, not the Scaffold's `snackbarHost`: `BottomNavBar` and the Custom Dashboard overlay are drawn

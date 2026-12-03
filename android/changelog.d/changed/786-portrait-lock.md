@@ -1,1 +1,1 @@
-- **Portrait only** — The app now stays upright when the phone turns: no screen has a landscape layout, and turning the phone closed Settings without saving. Android 16 still rotates on tablets and unfolded foldables. ([#786](https://github.com/klexical/openRS_/issues/786))
+- **Portrait only** — The app now stays upright when the phone turns: no screen has a landscape layout, and turning the phone closed Settings without saving. ([#786](https://github.com/klexical/openRS_/issues/786))

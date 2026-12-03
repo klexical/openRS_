@@ -11,7 +11,8 @@ import org.robolectric.RuntimeEnvironment
 
 /**
  * The app is locked to portrait (the owner's choice, UI review item 9): no screen has a landscape layout, and a rotation
- * closed Settings without saving. Android 16 ignores the lock on large screens (smallest width 600 dp and up).
+ * closed Settings without saving. Android 16 ignores the lock on screens 600 dp and wider only for apps that target
+ * API 36; this app targets 35, so it holds there until the target moves.
  */
 @RunWith(RobolectricTestRunner::class)
 class PortraitLockTest {
