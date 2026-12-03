@@ -79,12 +79,15 @@ class DataAndLogsSettingsTest {
         return (wmg.javaClass.getDeclaredField("mViews").apply { isAccessible = true }.get(wmg) as List<View>).toList()
     }
 
-    /** The Settings dialog's own Compose root: a dialog is a window of its own, and other classes can leave windows behind. */
+    /**
+     * The Settings dialog's own Compose root: a dialog is a window of its own, and other classes can leave windows behind.
+     * Found by its RESET action, shown on every page (search is on the first page only since #789).
+     */
     private fun findDialog(): ViewRootForTest? {
         fun find(v: View): ViewRootForTest? = v as? ViewRootForTest
             ?: (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
         return windows().asReversed().filter { it.isAttachedToWindow }.mapNotNull { find(it) }.firstOrNull { root ->
-            nodes(root.semanticsOwner.unmergedRootSemanticsNode).any { textOf(it) == "Search settings…" }
+            nodes(root.semanticsOwner.unmergedRootSemanticsNode).any { textOf(it) == "RESET" }
         }
     }
 
