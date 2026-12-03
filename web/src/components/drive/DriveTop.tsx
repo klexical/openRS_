@@ -1,5 +1,6 @@
 // The fixed top of a drive's page (#416 ticket 5; spec #389): the route map and the strip of the whole drive, shared by
-// the views drawn on the chart engine (Overview, Engine). Both read and write the page's one range and cursor.
+// the views drawn on the chart engine (Overview, Engine). Both read and write the page's one range and cursor. Readings
+// (#806) keeps the strip and leaves the map out ([map] false), so its chart is on the first screen.
 import { useMemo } from 'react'
 import type { TripData } from '../../types/session'
 import { useStore } from '../../store'
@@ -9,7 +10,7 @@ import { useUnitFormatters } from '../../lib/format'
 import { RangeStrip } from '../chart/RangeStrip'
 import { GpsMap } from '../charts/GpsMap'
 
-export function DriveTop({ trip }: { trip: TripData }) {
+export function DriveTop({ trip, map = true }: { trip: TripData; map?: boolean }) {
   const fmt = useUnitFormatters()
   const points = trip.points
   const range = useDriveRange(points)
@@ -20,8 +21,8 @@ export function DriveTop({ trip }: { trip: TripData }) {
     .find((c) => c.series.length > 0) ?? null, [points, fmt.unitSystem, fmt.boostUnit])
   return (
     <div className="a-top">
-      <GpsMap points={points} peakEvents={trip.summary.peakEvents} bookmarks={trip.bookmarks} height="clamp(140px, 26vh, 320px)"
-        range={range} cursor={cursor} />
+      {map && <GpsMap points={points} peakEvents={trip.summary.peakEvents} bookmarks={trip.bookmarks} height="clamp(140px, 26vh, 320px)"
+        range={range} cursor={cursor} />}
       <RangeStrip spec={strip} spanMs={spanMs} />
     </div>
   )

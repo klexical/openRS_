@@ -41,9 +41,9 @@ describe('#416 ticket 2: the address holds the view and the range', () => {
 })
 
 describe('#416 ticket 6: the views after Overview arrives (owner, 2026-11-29: the rest stays in "More charts")', () => {
-  it('a drive offers Overview, Engine (#416 ticket 7), More charts and Diagnostics; Overview is the first', async () => {
+  it('a drive offers Overview, Engine (#416 ticket 7), Readings (#806), More charts and Diagnostics; Overview is the first', async () => {
     const { DRIVE_VIEWS } = await import('./address')
-    expect([...DRIVE_VIEWS]).toEqual(['overview', 'engine', 'charts', 'diagnostics'])
+    expect([...DRIVE_VIEWS]).toEqual(['overview', 'engine', 'readings', 'charts', 'diagnostics'])
     expect(parseAddress('#/drive/a/engine?range=0-1000')).toEqual({ place: 'drive', id: 'a', view: 'engine', range: { from: 0, to: 1000 } })
   })
 

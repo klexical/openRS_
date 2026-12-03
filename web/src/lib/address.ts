@@ -19,9 +19,10 @@ export function parseRange(text: string): TimeRange | null {
 /**
  * The views of one drive, in the order the page offers them; the first is the one a bare drive address opens. Overview
  * replaces the Dashboard and Trip's route, speed, RPM and boost; Trip's other charts stay in "More charts" until slice 4
- * replaces them (#416 ticket 6; the owner's choice, 2026-11-29). Engine shows boost control (#416 ticket 7).
+ * replaces them (#416 ticket 6; the owner's choice, 2026-11-29). Engine shows boost control (#416 ticket 7). Readings
+ * charts any readings the drive recorded over time (#806).
  */
-export const DRIVE_VIEWS = ['overview', 'engine', 'charts', 'diagnostics'] as const
+export const DRIVE_VIEWS = ['overview', 'engine', 'readings', 'charts', 'diagnostics'] as const
 export type DriveView = typeof DRIVE_VIEWS[number]
 /** An address saved before Overview opens what took the old view's place. */
 const OLD_VIEWS: Record<string, DriveView> = { dashboard: 'overview', trip: 'charts' }

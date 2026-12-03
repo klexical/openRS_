@@ -33,6 +33,9 @@ export const ROLE_COLOR: Record<SeriesRole, string> = {
   wgdc: '#00E5FF',
 }
 
+/** A saved limit's line on a chart (#806): warning and critical, the colours the app warns in. */
+export const LIMIT_COLOR = { warn: '#FFCC00', crit: '#FF4D00' } as const
+
 /** A palette colour from the page's CSS custom properties (the canvas needs a value, not a var()). */
 export function cssColor(name: string, fallback: string): string {
   if (typeof document === 'undefined') return fallback

@@ -117,7 +117,7 @@ describe('#416 ticket 1: the page shows the drive its address names, read from t
     await boot('#/drive/a')
     await shows('Invented loop')
     const views = screen.getByRole('navigation', { name: 'Views of this drive' })
-    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'More charts', 'Diagnostics'])
+    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'Readings', 'More charts', 'Diagnostics'])
     fireEvent.click(within(views).getByRole('button', { name: 'More charts' }))
     // the view is in the address (ticket 2): the switch lands with the hash change
     await waitFor(() => expect(within(views).getByRole('button', { name: 'More charts' })).toHaveAttribute('aria-pressed', 'true'))

@@ -243,7 +243,7 @@ describe('#384 ticket 03: places and addresses', () => {
     await act(async () => { window.location.hash = link.getAttribute('href')! })
     expect(await screen.findByRole('heading', { level: 1, name: 'Evening loop' })).toBeInTheDocument()
     const views = screen.getByRole('navigation', { name: 'Views of this drive' })
-    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'More charts', 'Diagnostics'])
+    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'Readings', 'More charts', 'Diagnostics'])
     await waitFor(() => expect(useStore.getState().activeSession?.id).toBe('a'))
     // back to the list: the drive's points are let go
     await act(async () => { window.location.hash = '#/' })
