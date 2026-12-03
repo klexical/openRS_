@@ -4,7 +4,7 @@ Custom firmware for MeatPi WiCAN adapters, purpose-built for the Ford Focus RS M
 
 Forked from [`meatpiHQ/wican-fw`](https://github.com/meatpiHQ/wican-fw) — the proven WiFi/CAN/OTA stack is retained and a Focus RS module (`focusrs`) is layered on top.
 
-**Current versions:** USB v1.61-rc.1, PRO v1.2-rc.1 — release binaries in `firmware/release/`.
+**Current versions:** USB v1.61, PRO v1.2 (GitHub releases `fw-usb-v1.61` and `fw-pro-v1.2`) — release binaries in `firmware/release/`. These builds report themselves as `USB v1.61-rc.1` and `PRO v1.2-rc.1` (version string in `patches/apply_patches.py`, `firmware_version` in `release/BUILD_MANIFEST_*.json`).
 
 **Supported devices:** WiCAN USB-C3 (verified), WiCAN Pro (verified).
 
@@ -348,6 +348,7 @@ firmware/
 ├── release/                           ← flash-ready binaries
 │   ├── openrs-fw-usb_v1.61.bin      ← current (USB v1.61)
 │   ├── openrs-fw-pro_v1.2.bin       ← current (PRO v1.2)
+│   ├── openrs-fw-pro_v1.1.bin / openrs-fw-pro_v140.bin ← older Pro builds, not current
 │   ├── bootloader_usb.bin / bootloader_pro.bin
 │   ├── partition-table_usb.bin / partition-table_pro.bin
 │   ├── ota_data_initial_usb.bin / ota_data_initial_pro.bin
