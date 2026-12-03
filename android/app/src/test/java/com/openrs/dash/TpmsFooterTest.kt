@@ -14,7 +14,7 @@ import org.junit.Test
  */
 class TpmsFooterTest {
 
-    /** BCM 0x2813..0x2816 reply: raw 0x0200 → ((512 / 3) + 22 / 3) × 0.145 ≈ 25.8 psi. */
+    /** BCM 0x2813..0x2816 reply: raw 0x0200 → 512 / 20 = 25.6 psi. */
     private fun tpms(did: Int, raw: Int = 0x0200) =
         byteArrayOf(0x05, 0x62, (did shr 8).toByte(), did.toByte(), (raw shr 8).toByte(), raw.toByte(), 0, 0)
 
