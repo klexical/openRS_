@@ -106,6 +106,7 @@ internal class RawLogStore(
     private var heldDropped = 0L
 
     private var linesWritten = 0L
+    private var lastLineMs = 0L
     private var textBytes = 0L
     private var capDroppedLines = 0L
     private var startsAtMs = -1L
@@ -122,6 +123,9 @@ internal class RawLogStore(
     val isClosed: Boolean get() = closed
 
     val counts: Counts get() = Counts(linesWritten, textBytes, capDroppedLines, startsAtMs, lowSpaceLines, writeFailed, held.size, heldDropped)
+
+    /** The session-clock time of the latest line written: where "the last 15 minutes" of an export count back from. */
+    val endMs: Long get() = lastLineMs
 
     /** This session's folder once a frame has been received; null before, and for a session that recorded nothing. */
     val session: Session? get() = sessionDir?.let { read(it, current = true) }
@@ -157,6 +161,7 @@ internal class RawLogStore(
                 held.clear()
             }
             put(out, line)
+            if (relMs > lastLineMs) lastLineMs = relMs
             if (relMs - lastFlushMs >= limits.flushMs || relMs < lastFlushMs - CLOCK_BACK_MS) {
                 out.flush()
                 lastFlushMs = relMs
@@ -277,6 +282,19 @@ internal class RawLogStore(
             val first = segments.indexOfLast { it.startMs <= fromMs }.coerceAtLeast(0)
             return segments.drop(first)
         }
+        /**
+         * When the session began on the phone's clock, as its header says (`# Session started: <ms> ms epoch`); null
+         * when the header is missing or reads otherwise. For telling the user which session this is, nothing else.
+         */
+        val startedAtMs: Long? by lazy {
+            try {
+                File(dir, HEAD_FILE).useLines { lines ->
+                    lines.take(HEAD_LINES_READ).firstNotNullOfOrNull { STARTED_LINE.find(it)?.groupValues?.get(1)?.toLongOrNull() }
+                }
+            } catch (_: IOException) { null }
+        }
+        /** The phone-clock time of its last write: its newest segment's. 0 with no segment. */
+        val lastWriteMs: Long get() = segments.maxOfOrNull { it.file.lastModified() } ?: 0L
     }
 
     /** What [copy] wrote. [cutLines]: lines left out because a segment ended inside them (the process died mid-write). */
@@ -287,6 +305,8 @@ internal class RawLogStore(
         private const val SESSION_PREFIX = "s"
         private const val HEAD_FILE = "head.txt"
         private const val SEGMENT_SUFFIX = ".gz"
+        private const val HEAD_LINES_READ = 8
+        private val STARTED_LINE = Regex("""^# Session started: (\d+) ms epoch""")
         private const val COUNTER_FILE = "next"
         private const val GZIP_BUFFER = 16 * 1024
         private const val COPY_BUFFER = 64 * 1024
