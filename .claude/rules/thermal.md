@@ -36,3 +36,8 @@ paths:
   it (`tyrePanel()`). A held pressure is never judged: it keeps its value, its age and "WAS LOW" / "WAS HIGH", never a live alarm,
   the panel level or the imbalance spread. Don't read `vs.anyTireLow` / `vs.maxTirePressSpread` there: they have no freshness
   (DRIVE's tyre alerts read `currentTyrePressures()`, the same rule). The band on the wheel is the cue that does not rely on colour
+- **A temperature limit lives in the thermal profile, never in code (owner, #784)** — a reading the built-ins do not
+  judge has an optional warning / critical pair in a Custom profile (`ExtraTemp`, `ThermalProfile.extra`); with none it
+  reads in plain ink and says `NO_LIMIT_SET`, never amber / orange / COLD. A new temperature reading gets an `ExtraTemp`
+  entry (with its decoder's reporting range), not a fixed number; a default limit needs a named source or the owner's
+  data-based decision. A saved drive's map colours read its own record (`MapOilLimits.forDrive`)

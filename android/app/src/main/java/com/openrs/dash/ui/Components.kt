@@ -57,8 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.R
 import com.openrs.dash.data.BandPattern
-import com.openrs.dash.data.ThermalBand
-import com.openrs.dash.data.thermalBandForTire
 import com.openrs.dash.ui.anim.cardGlow
 import com.openrs.dash.ui.Tokens.CardBorder
 import com.openrs.dash.ui.Tokens.CardShape
@@ -434,72 +432,6 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
             MonoText(peak, 9.sp, accent, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         }
     }
-}
-
-/** Tire pressure card with optional temperature and delta trend — colour-coded by pressure/temp range */
-@Composable fun TireCard(
-    label: String, psi: Double, p: UserPrefs, lowThreshold: Double,
-    tempC: Double = -99.0,
-    deltaText: String = ""
-) {
-    val isMissing = psi < 0
-    val warnThreshold = p.tireWarnPsi.toDouble()
-    val highThreshold = p.tireHighPsi.toDouble()
-    val isLow     = psi in 0.0..(lowThreshold - 0.001)
-    val isWarn    = psi in lowThreshold..(warnThreshold - 0.001)
-    val tireColor = when {
-        isMissing       -> Dim
-        isLow           -> Orange        // critically under-inflated
-        isWarn          -> Warn          // getting low
-        psi > highThreshold -> Orange   // over-inflated
-        else            -> Ok            // optimal range
-    }
-    val hasTemp = tempC > -90
-    val tireBorderColor = when {
-        isMissing -> Brd.copy(alpha = 0.3f)
-        isLow     -> Orange.copy(alpha = 0.5f)
-        isWarn    -> Warn.copy(alpha = 0.3f)
-        psi > highThreshold -> Orange.copy(alpha = 0.3f)
-        else      -> Ok.copy(alpha = 0.15f)
-    }
-    Column(
-        Modifier.fillMaxWidth()
-            .cardGlow(color = tireColor, intensity = 0.04f, cornerRadius = Tokens.CardRadius)
-            .background(Surf2, CardShape)
-            .border(CardBorder, tireBorderColor, CardShape)
-            .padding(InnerV, 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        MonoLabel(label, 9.sp, Dim, letterSpacing = 0.12.sp)
-        Spacer(Modifier.height(4.dp))
-        HeroNum(if (isMissing) "—" else p.displayTire(psi), 18.sp, tireColor)
-        MonoLabel(p.tireLabel, 8.sp, Dim, letterSpacing = 0.1.sp)
-        if (deltaText.isNotEmpty()) {
-            val deltaColor = if (deltaText.startsWith("\u25B2")) Ok else Orange
-            MonoText(deltaText, 8.sp, deltaColor)
-        }
-        if (hasTemp) {
-            Box(Modifier.fillMaxWidth(0.7f).height(1.dp).padding(vertical = 0.dp)
-                .background(Brd))
-            Spacer(Modifier.height(3.dp))
-            MonoText(
-                p.displayTemp(tempC) + p.tempLabel,
-                10.sp,
-                tireTempColor(tempC)
-            )
-        }
-    }
-}
-
-fun tireTempColor(tempC: Double): Color = bandColor(thermalBandForTire(tempC))
-
-/** Maps a ThermalBand to its UI color in the current theme. Call from a
- *  composable scope — semantic colours (Ok/Warn/Orange) are mode-aware getters. */
-fun bandColor(band: ThermalBand): Color = when (band) {
-    ThermalBand.COLD -> Mid
-    ThermalBand.NOMINAL -> Ok
-    ThermalBand.HOT -> Warn
-    ThermalBand.CRITICAL -> Orange
 }
 
 /** The approved top-down Focus RS artwork — line art in ink, tyres in the paint accent (as in the sheet). */

@@ -24,11 +24,23 @@ data class ThermalProfile(
     val rduMinC: Double, val rduWarnC: Double, val rduCritC: Double,
     val clutchMinC: Double, val clutchWarnC: Double, val clutchCritC: Double,
     val intakeWarnC: Double, val intakeCritC: Double,
+    /**
+     * Optional warning / critical limits for the readings no built-in judges ([ExtraTemp]). A reading without an entry
+     * has no limit: it reads in plain ink and says "NO LIMIT SET" (owner, #781). No built-in sets any: openRS_ has no
+     * sourced value for them yet; data-based defaults come once exports cover warm weather and hard driving.
+     */
+    val extra: Map<ExtraTemp, TempLimits> = emptyMap(),
 ) {
     fun toJson(base: String): String = JSONObject().apply {
         put("base", base)
         FIELDS.forEach { f -> put(f.key, f.get(this@ThermalProfile)) }
+        if (extra.isNotEmpty()) put(EXTRA_KEY, JSONObject().apply {
+            extra.forEach { (t, l) -> put(t.key, JSONObject().put("warnC", l.warnC).put("critC", l.critC)) }
+        })
     }.toString()
+
+    /** The limits for [t], or null when none is set. */
+    fun limitsFor(t: ExtraTemp): TempLimits? = extra[t]
 
     companion object {
         // Warm-up minimums are the same in every built-in (VehicleState.rtrColdItems)
@@ -45,6 +57,8 @@ data class ThermalProfile(
             OIL_MIN, 100.0, 110.0, COOL_MIN, 95.0, 105.0, PTU_MIN, 75.0, 90.0, RDU_MIN, 70.0, 85.0,
             CLUTCH_MIN, CLUTCH_WARN_C, CLUTCH_CRIT_C, 45.0, 55.0)
 
+        private const val EXTRA_KEY = "extra"
+
         fun builtIn(id: String): ThermalProfile = when (id) { "race" -> RACE; "track" -> TRACK; else -> STREET }
 
         /** Saved custom profile + the built-in it was copied from; null when absent or unreadable. */
@@ -58,7 +72,14 @@ data class ThermalProfile(
                     if (!o.has(f.key)) return null
                     p = f.set(p, o.getDouble(f.key))
                 }
-                p to base
+                // Optional (profiles saved before #781 have none); an unreadable entry is dropped, never guessed
+                val ex = o.optJSONObject(EXTRA_KEY)
+                val extra = ExtraTemp.entries.mapNotNull { t ->
+                    val l = ex?.optJSONObject(t.key) ?: return@mapNotNull null
+                    val w = l.optDouble("warnC"); val c = l.optDouble("critC")
+                    if (w.isFinite() && c.isFinite() && c > w) t to TempLimits(w, c) else null
+                }.toMap()
+                p.copy(extra = extra) to base
             } catch (_: Exception) { null }
         }
 
@@ -119,6 +140,20 @@ enum class ThermalRow(val label: String, val minC: Double, val maxC: Double) {
     RDU("RDU", -40.0, 215.0),          // 0x1E8A byte − 40
     CLUTCH("AWD clutches", -40.0, 215.0), // 0x1E8B / 0x1E8C byte − 40
     INTAKE("Intake air", -127.0, 128.75), // 0x2F0 10-bit × 0.25 − 127
+}
+
+/**
+ * Readings whose limits are optional and set only in a Custom profile (#781). [minC]..[maxC] is the decoder's
+ * reporting range, as for [ThermalRow]: a reporting range, not a judgement of a safe value.
+ */
+enum class ExtraTemp(val key: String, val label: String, val minC: Double, val maxC: Double) {
+    TYRE("tyre", "Tyre air", -39.0, 120.0),           // BCM 0x280B TPMS: byte − 40, raw 0 and above 120 °C refused
+    CABIN("cabin", "Cabin", -45.0, 238.3),            // BCM DD04: byte × 10 / 9 − 45
+    AMBIENT("ambient", "Ambient", -40.0, 55.0),       // 0x1A4 byte4 × 0.25; above 55 °C is rejected (#185)
+    BATTERY("battery", "Battery", -40.0, 215.0),      // BCM 4029: byte − 40
+    CHARGE_AIR("chargeAir", "Charge air", -512.0, 511.98), // PCM 0461: signed 16-bit / 64
+    CATALYTIC("catalytic", "Catalytic", -40.0, 6513.5),   // PCM F43C: 16-bit / 10 − 40
+    TRANS_OIL("transOil", "Trans oil", -40.0, 215.0), // AWD 1E80: byte − 40
 }
 
 enum class ThermalKind(val label: String) { MIN("Warm-up"), WARN("Warning"), CRIT("Critical") }
@@ -192,3 +227,66 @@ fun validateThermalProfile(cells: Map<String, Double?>, unit: String): Map<Strin
     }
     return errors
 }
+
+// ── Optional limits (#781) ──────────────────────────────────────────────────
+
+val ExtraTemp.warnKey: String get() = "${key}WarnC"
+val ExtraTemp.critKey: String get() = "${key}CritC"
+
+/** An editor cell for an optional limit: empty text = no limit. Keeps the exact stored °C until edited, as [ThermalCell]. */
+data class OptionalLimitCell(val valueC: Double?, val text: String, val unit: String) {
+    val blank: Boolean get() = text.isBlank()
+    val edited: Boolean get() = text != (valueC?.let { thermalEditText(it, unit) } ?: "")
+    /** The °C this cell would save; null when empty or not a number ([blank] tells them apart). */
+    val resolvedC: Double? get() = if (!edited) valueC else parseThermalInput(text, unit)
+    fun withUnit(newUnit: String): OptionalLimitCell {
+        if (blank) return OptionalLimitCell(null, "", newUnit)
+        val c = resolvedC ?: return copy(unit = newUnit)   // keep unparseable text for the user to fix
+        return of(c, newUnit)
+    }
+    companion object {
+        fun of(c: Double?, unit: String) = OptionalLimitCell(c, c?.let { thermalEditText(it, unit) } ?: "", unit)
+    }
+}
+
+/** Editor cells for [p]'s optional limits, two per [ExtraTemp] (empty where none is set). */
+fun extraLimitCells(p: ThermalProfile, unit: String): Map<String, OptionalLimitCell> =
+    ExtraTemp.entries.flatMap { t ->
+        val l = p.limitsFor(t)
+        listOf(t.warnKey to OptionalLimitCell.of(l?.warnC, unit), t.critKey to OptionalLimitCell.of(l?.critC, unit))
+    }.toMap()
+
+/**
+ * Validation for the optional limits (°C): both empty (no limit) or both set, inside what the sensor can report,
+ * critical above warning. Returns field key → message.
+ */
+fun validateExtraLimits(cells: Map<String, OptionalLimitCell>, unit: String): Map<String, String> {
+    val errors = linkedMapOf<String, String>()
+    val deg = if (unit == "C") UnitText.DEG_C else UnitText.DEG_F
+    fun t(c: Double) = thermalEditText(c, unit) + deg
+    for (x in ExtraTemp.entries) {
+        val w = cells[x.warnKey] ?: OptionalLimitCell(null, "", unit)
+        val c = cells[x.critKey] ?: OptionalLimitCell(null, "", unit)
+        if (w.blank && c.blank) continue
+        for ((key, cell) in listOf(x.warnKey to w, x.critKey to c)) {
+            val v = cell.resolvedC
+            when {
+                cell.blank -> errors[key] = "enter both limits, or leave both empty for no limit"
+                v == null -> errors[key] = "enter a number"
+                v < x.minC || v > x.maxC -> errors[key] = "outside what the sensor can report (${t(x.minC)} to ${t(x.maxC)})"
+            }
+        }
+        val wv = w.resolvedC; val cv = c.resolvedC
+        if (wv != null && cv != null && x.warnKey !in errors && x.critKey !in errors && cv <= wv)
+            errors[x.critKey] = "must be above warning"
+    }
+    return errors
+}
+
+/** The optional limits from validated cells (callers check [validateExtraLimits] first); empty pairs are no limit. */
+fun extraLimitsFrom(cells: Map<String, OptionalLimitCell>): Map<ExtraTemp, TempLimits> =
+    ExtraTemp.entries.mapNotNull { x ->
+        val w = cells[x.warnKey]?.resolvedC ?: return@mapNotNull null
+        val c = cells[x.critKey]?.resolvedC ?: return@mapNotNull null
+        x to TempLimits(w, c)
+    }.toMap()

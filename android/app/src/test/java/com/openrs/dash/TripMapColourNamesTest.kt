@@ -38,10 +38,13 @@ class TripMapColourNamesTest {
 
     @Test fun `a point with no oil temperature is dim, and a cold reading is a reading (#749)`() {
         assertEquals(Dim, pointColor(point(oilC = -99.0), ColorMode.OIL_TEMP))
-        assertEquals("below zero is the legend's lowest band", Ok, pointColor(point(oilC = -10.0), ColorMode.OIL_TEMP))
-        assertEquals(Warn, pointColor(point(oilC = 95.0), ColorMode.OIL_TEMP))
-        val legend = colorLegend(ColorMode.OIL_TEMP, UserPrefs()).map { it.second }
-        assertTrue("every colour a reading is drawn in is in the legend", pointColor(point(oilC = -10.0), ColorMode.OIL_TEMP) in legend)
+        // Oil is judged only against a profile's limits (#781); with limits, below zero is below warning, a reading
+        val lim = com.openrs.dash.ui.trip.MapOilLimits.of(com.openrs.dash.data.TempLimits(110.0, 120.0))
+        assertEquals(com.openrs.dash.ui.Frost, pointColor(point(oilC = -10.0), ColorMode.OIL_TEMP, oilLimits = lim))
+        assertEquals(Warn, pointColor(point(oilC = 115.0), ColorMode.OIL_TEMP, oilLimits = lim))
+        val legend = colorLegend(ColorMode.OIL_TEMP, UserPrefs(), lim).map { it.second }
+        assertTrue("every colour a reading is drawn in is in the legend",
+            pointColor(point(oilC = -10.0), ColorMode.OIL_TEMP, oilLimits = lim) in legend)
     }
 
     @Test fun `the wheel-speed colouring is named for what it measures, with its unit (#749)`() {
