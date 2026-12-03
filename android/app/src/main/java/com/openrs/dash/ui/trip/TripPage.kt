@@ -709,11 +709,6 @@ private fun TripPageContent(
                     MonoText("REC", 10.sp, Orange, FontWeight.Bold)
                     if (tripStatsDesign == 1 && tripFigures != null) {
                         MonoText("${tripFigures.second}  \u00B7  ${tripFigures.first}", 11.sp, Frost, FontWeight.Bold)
-                        if (gpsFix != null) {
-                            MonoText("\u00B7", 11.sp, Dim)
-                            if (gpsColor != null) Box(Modifier.size(5.dp).clip(CircleShape).background(gpsColor))
-                            MonoLabel(gpsFix.accuracy, 9.sp, Dim)
-                        }
                     }
                 }
             }

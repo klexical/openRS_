@@ -39,6 +39,8 @@ internal var tripMapDesign = 0
 internal var tripMapPickerOpen = false
 /** PROTOTYPE: the trip stats on the map. 0 = today's card, 1 = in the REC chip, 2 = a short card, 3 = a strip. */
 internal var tripStatsDesign = 0
+/** PROTOTYPE: design 1 keeps SET S/F on the map (beside NOTE and MARK) instead of in the VIEW sheet. */
+internal var tripSfOnMap = false
 
 internal val TRIP_STRIP_HEIGHT = 40.dp
 
@@ -224,7 +226,11 @@ internal fun Design1Controls(ui: MapUi) {
 @Composable
 internal fun Design1Actions(ui: MapUi, modifier: Modifier = Modifier) {
     if (!ui.recording) return
+    val accent = LocalThemeAccent.current
     Row(modifier.padding(8.dp)) {
+        if (tripSfOnMap) Chip(if (ui.sfSet) "Clear start/finish line" else "Set start/finish line", ui.onSf, minWidth = 64.dp) {
+            MonoText(if (ui.sfSet) "CLEAR S/F" else "SET S/F", 11.sp, if (ui.sfSet) Orange else actionInk(accent), FontWeight.Bold)
+        }
         Chip("Add a note", ui.onNote, minWidth = 64.dp) { MonoText("✎ NOTE", 11.sp, Frost, FontWeight.Bold) }
         Chip("Bookmark this spot", ui.onMark, primary = true, minWidth = 88.dp) { MonoText("⚑ MARK", 12.sp, Frost, FontWeight.Bold) }
     }
@@ -270,7 +276,7 @@ private fun Design1Sheet(ui: MapUi, onDismiss: () -> Unit) {
                     fill = true, minTarget = 48.dp, group = false,
                 )
             }
-            if (ui.recording) {
+            if (ui.recording && !tripSfOnMap) {
                 Spacer(Modifier.height(10.dp))
                 InstrumentLabel("LAP TIMER")
                 val shape = RoundedCornerShape(8.dp)

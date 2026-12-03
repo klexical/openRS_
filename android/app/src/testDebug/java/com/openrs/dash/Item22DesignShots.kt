@@ -36,6 +36,7 @@ import com.openrs.dash.ui.trip.TripPage
 import com.openrs.dash.ui.trip.tripMapDesign
 import com.openrs.dash.ui.trip.tripMapPickerOpen
 import com.openrs.dash.ui.trip.tripStatsDesign
+import com.openrs.dash.ui.trip.tripSfOnMap
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import org.junit.After
@@ -59,7 +60,7 @@ import java.util.TimeZone
 @Config(qualifiers = "w360dp-h720dp-xxhdpi", application = OpenRSDashApp::class)
 class Item22DesignShots {
     @After fun tearDown() {
-        TripPreview.set(null); tripMapDesign = 0; tripMapPickerOpen = false; tripStatsDesign = 0
+        TripPreview.set(null); tripMapDesign = 0; tripMapPickerOpen = false; tripStatsDesign = 0; tripSfOnMap = false
         OpenRSDashApp.instance.liveTelemetry.showForTest(VehicleState())
         RuntimeEnvironment.setFontScale(1f); UserPrefsStore.resetForTest(); idle(8)
     }
@@ -102,6 +103,18 @@ class Item22DesignShots {
             captureScreenRoboImage(f, RoborazziOptions(taskType = RoborazziTaskType.Record))
         } finally {
             controller.pause().stop().destroy(); idle(8); TripPreview.set(null)
+        }
+    }
+
+    @Test fun picked() {
+        shot(0, 1.0f, TripPreview.Mode.RECORDING, false, "warmup")
+        tripStatsDesign = 1
+        for (sf in listOf(false, true)) {
+            tripSfOnMap = sf
+            for (font in listOf(1.0f, 2.0f)) {
+                shot(1, font, TripPreview.Mode.RECORDING, false, "picked_sf${sf}_rec")
+                shot(1, font, TripPreview.Mode.RECORDING, true, "picked_sf${sf}_open")
+            }
         }
     }
 
