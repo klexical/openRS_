@@ -334,7 +334,7 @@ fun DriveSummarySheet(
                         .heightIn(min = 48.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    MonoText("SHARE", 13.sp, Bg, FontWeight.Bold)
+                    MonoText("EXPORT", 13.sp, Bg, FontWeight.Bold)   // one name for the export, #770
                 }
                 Box(
                     Modifier.weight(1f)

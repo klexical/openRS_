@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -131,7 +132,6 @@ import com.openrs.dash.ui.anim.StaggeredColumn
         val rduA     = avail(vs.rduTempC,            "rduTempC")
         val ambA     = avail(vs.ambientTempC,        "ambientTempC")
         val chargeA  = avail(vs.chargeAirTempC,      "chargeAirTempC")
-        val manifA   = avail(vs.manifoldChargeTempC, "manifoldChargeTempC")
         val catA     = avail(vs.catalyticTempC,      "catalyticTempC")
         val cabinA   = avail(vs.cabinTempC,          "cabinTempC")
         val battA    = avail(vs.batteryTempC,        "batteryTempC")
@@ -198,15 +198,12 @@ import com.openrs.dash.ui.anim.StaggeredColumn
                 40.0, 50.0, subFor(ambA, ""),
                 avail = ambA),
         )
+        // No MANIFOLD cell: manifoldChargeTempC has no decoder, so it could only ever read "— —" (#770)
         val detailItems = listOf(
             TempSpec("CHARGE AIR",
                 if (vs.chargeAirTempC > -90) p.displayTemp(vs.chargeAirTempC) else "— —", p.tempLabel,
                 vs.chargeAirTempC, 60.0, 80.0, subFor(chargeA, ""),
                 peakStr(vs.session.peakChargeAirTempC), chargeA, peakC = vs.session.peakChargeAirTempC),
-            TempSpec("MANIFOLD",
-                if (vs.manifoldChargeTempC > -90) p.displayTemp(vs.manifoldChargeTempC) else "— —", p.tempLabel,
-                vs.manifoldChargeTempC, 60.0, 90.0, subFor(manifA, ""),
-                avail = manifA),
             TempSpec("CATALYTIC",
                 if (vs.catalyticTempC > -90) p.displayTemp(vs.catalyticTempC) else "— —", p.tempLabel,
                 vs.catalyticTempC, 700.0, 800.0, subFor(catA, ""),
@@ -670,14 +667,20 @@ private fun ThermalAlertBanner(
             if (alsoReached.isNotEmpty()) MonoLabel("Also at/above critical: ${alsoReached.joinToString(" · ")}", 8.sp, Mid)
             if (alsoForecast.isNotEmpty()) MonoLabel("Also forecast: ${alsoForecast.joinToString(" · ")}", 8.sp, Mid)
         }
+        // The chip keeps its size; the tap target around it is 48 dp (#770: the chip alone was about 24 dp tall)
         Box(
-            Modifier
-                .background(Surf3, RoundedCornerShape(6.dp))
-                .border(Tokens.CardBorder, Brd, RoundedCornerShape(6.dp))
-                .clickable { onDismiss() }
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(onClickLabel = "Dismiss the forecast for 2 minutes") { onDismiss() },
+            contentAlignment = Alignment.Center,
         ) {
-            MonoLabel("DISMISS", 8.sp, Dim)
+            Box(
+                Modifier
+                    .background(Surf3, RoundedCornerShape(6.dp))
+                    .border(Tokens.CardBorder, Brd, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                MonoLabel("DISMISS", 8.sp, Dim)
+            }
         }
     }
 }

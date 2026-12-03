@@ -94,6 +94,24 @@ class GarageOnePageTest {
         assertEquals("the export first, tools last: $said", order.sorted(), order)
     }
 
+    /**
+     * #770 (UI review item 1): before any charging-target reply, the CAR card's CHG cell read "0.00 V" marked STALE, from
+     * `batteryVoltage`'s 0.0 start value. With no reading it reads "— —" and no STALE, never connected and connected alike;
+     * a stamped reply still shows its volts.
+     */
+    @Test fun `no charging figure before a reading - never 0_00 V STALE`() {
+        for (vs in listOf(VehicleState(), live)) {
+            val said = garageSays(vs)
+            assertTrue("no 0.00 V (connected=${vs.isConnected}): $said", said.none { it.startsWith("0.00") })
+            assertTrue("no STALE without a reading (connected=${vs.isConnected}): $said", "STALE" !in said)
+            val label = said.indexOf(com.openrs.dash.data.ChargeTarget.DIAG_LABEL)
+            assertTrue("the CHG cell is there: $said", label >= 0)
+            assertEquals("the CHG cell reads no value: $said", "— —", said[label + 1])
+        }
+        val read = live.copy(batteryVoltage = 14.2, fieldLastUpdateMs = mapOf("batteryVoltage" to System.currentTimeMillis()))
+        assertTrue("control - a stamped reply shows: ${garageSays(read)}", "14.20 V" in garageSays(read))
+    }
+
     /** Each fact once: the link state is the header pill's, and the fault-code result is the CAR card's headline. */
     @Test fun `GARAGE says nothing twice - no LIVE status, one fault-code line, one charging figure`() {
         val said = garageSays(live.copy(rduEnabled = true, batteryVoltage = 14.2))

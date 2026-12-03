@@ -229,6 +229,50 @@ fun SettingsDialog(
         onDismiss()
     }
 
+    // RESET ALL TO DEFAULTS (ABOUT, #770): stages every default in local state only. Nothing is written to UserPrefsStore
+    // here — the "tap SAVE to apply" hint above the buttons is literal, and CANCEL after it is a true no-op: the user's
+    // previous settings remain intact.
+    val resetAll: () -> Unit = {
+        host          = AppSettings.DEFAULT_HOST
+        port          = AppSettings.DEFAULT_PORT.toString()
+        // Units: the phone's own region, as on a new install (#464); thresholds back to defaults
+        val phoneUnits = Region.unitsForCountry(java.util.Locale.getDefault().country)
+        stageUnits(phoneUnits)
+        tireLow       = TyreThreshold.of(AppSettings.DEFAULT_TIRE_LOW_PSI, phoneUnits.tyre)
+        tireWarn      = TyreThreshold.of(AppSettings.DEFAULT_TIRE_WARN_PSI, phoneUnits.tyre)
+        tireHigh      = TyreThreshold.of(AppSettings.DEFAULT_TIRE_HIGH_PSI, phoneUnits.tyre)
+        screenOn      = AppSettings.DEFAULT_SCREEN_ON
+        autoReconnect = AppSettings.DEFAULT_AUTO_RECONNECT
+        reconnectSec  = AppSettings.DEFAULT_RECONNECT_INTERVAL.toString()
+        maxDiagZips   = AppSettings.DEFAULT_MAX_DIAG_ZIPS.toString()
+        autoRecordDrives = AppSettings.DEFAULT_AUTO_RECORD_DRIVES
+        autoScanDtcs = AppSettings.DEFAULT_AUTO_SCAN_DTCS
+        maxSavedDrives = AppSettings.DEFAULT_MAX_SAVED_DRIVES.toString()
+        adapterType   = AppSettings.DEFAULT_ADAPTER_TYPE
+        connectionMethod = AppSettings.DEFAULT_CONNECTION_METHOD
+        meatPiMicroSd = AppSettings.DEFAULT_MEATPI_MICROSD
+        edgeShiftLight    = AppSettings.DEFAULT_EDGE_SHIFT_LIGHT
+        edgeShiftColor    = AppSettings.DEFAULT_EDGE_SHIFT_COLOR
+        edgeShiftIntensity = AppSettings.DEFAULT_EDGE_SHIFT_INTENSITY
+        edgeShiftRpm      = AppSettings.DEFAULT_EDGE_SHIFT_RPM.toString()
+        updateChannel = AppSettings.DEFAULT_UPDATE_CHANNEL
+        navTabIdentity = AppSettings.DEFAULT_NAV_TAB_IDENTITY
+        livePillQuiet  = AppSettings.DEFAULT_LIVE_PILL_QUIET
+        gearModeTint   = AppSettings.DEFAULT_GEAR_MODE_TINT
+        // Live-preview prefs also stage-only on RESET. Their
+        // pickers read themeModeLocal / classicFontsLocal /
+        // themeIdLocal, so the UI will
+        // reflect the staged defaults immediately while the
+        // actual applied theme stays at its current value
+        // until SAVE.
+        themeModeLocal     = AppSettings.DEFAULT_THEME_MODE
+        classicFontsLocal  = AppSettings.DEFAULT_CLASSIC_FONTS
+        themeIdLocal       = AppSettings.DEFAULT_THEME_ID
+
+        error         = null
+        resetConfirm  = true
+    }
+
     // ═══ Build NavSection list (bodies capture state vars by closure) ══════
     val demoStatus by com.openrs.dash.demo.DemoMode.status.collectAsState()
     val sections: List<NavSection> = listOf(
@@ -919,6 +963,14 @@ fun SettingsDialog(
                 ctx.startActivity(Intent(Intent.ACTION_VIEW, "https://klexical.github.io/openRS_/".toUri()))
             }
         },
+        NavSection(
+            SettingsCategory.ABOUT,
+            "RESET",
+            listOf("reset", "defaults", "default", "restore"),
+        ) {
+            // Out of the CANCEL / SAVE row (#770): it named no object there and sat between the two exits on every page
+            SettingsAction(RESET_ALL_LABEL, Modifier.fillMaxWidth(), tone = ActionTone.NEUTRAL) { resetAll() }
+        },
     ) + if (!com.openrs.dash.demo.DemoMode.AVAILABLE) emptyList() else listOf(
         NavSection(
             SettingsCategory.DEVELOPER,
@@ -1116,59 +1168,6 @@ fun SettingsDialog(
                     Text("CANCEL", Modifier.shrinkToFit(), fontFamily = ShareTechMono, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                         maxLines = 1, softWrap = false)   // one line at any font size, drawn smaller to fit
                 }
-                TextButton(
-                    onClick = {
-                        // RESET stages defaults in local state only. Nothing
-                        // is written to UserPrefsStore here — the "hit SAVE to
-                        // apply" hint below the button is literal. This means
-                        // Cancel after RESET is a true no-op: the user's
-                        // previous settings remain intact.
-                        host          = AppSettings.DEFAULT_HOST
-                        port          = AppSettings.DEFAULT_PORT.toString()
-                        // Units: the phone's own region, as on a new install (#464); thresholds back to defaults
-                        val phoneUnits = Region.unitsForCountry(java.util.Locale.getDefault().country)
-                        stageUnits(phoneUnits)
-                        tireLow       = TyreThreshold.of(AppSettings.DEFAULT_TIRE_LOW_PSI, phoneUnits.tyre)
-                        tireWarn      = TyreThreshold.of(AppSettings.DEFAULT_TIRE_WARN_PSI, phoneUnits.tyre)
-                        tireHigh      = TyreThreshold.of(AppSettings.DEFAULT_TIRE_HIGH_PSI, phoneUnits.tyre)
-                        screenOn      = AppSettings.DEFAULT_SCREEN_ON
-                        autoReconnect = AppSettings.DEFAULT_AUTO_RECONNECT
-                        reconnectSec  = AppSettings.DEFAULT_RECONNECT_INTERVAL.toString()
-                        maxDiagZips   = AppSettings.DEFAULT_MAX_DIAG_ZIPS.toString()
-                        autoRecordDrives = AppSettings.DEFAULT_AUTO_RECORD_DRIVES
-                        autoScanDtcs = AppSettings.DEFAULT_AUTO_SCAN_DTCS
-                        maxSavedDrives = AppSettings.DEFAULT_MAX_SAVED_DRIVES.toString()
-                        adapterType   = AppSettings.DEFAULT_ADAPTER_TYPE
-                        connectionMethod = AppSettings.DEFAULT_CONNECTION_METHOD
-                        meatPiMicroSd = AppSettings.DEFAULT_MEATPI_MICROSD
-                        edgeShiftLight    = AppSettings.DEFAULT_EDGE_SHIFT_LIGHT
-                        edgeShiftColor    = AppSettings.DEFAULT_EDGE_SHIFT_COLOR
-                        edgeShiftIntensity = AppSettings.DEFAULT_EDGE_SHIFT_INTENSITY
-                        edgeShiftRpm      = AppSettings.DEFAULT_EDGE_SHIFT_RPM.toString()
-                        updateChannel = AppSettings.DEFAULT_UPDATE_CHANNEL
-                        navTabIdentity = AppSettings.DEFAULT_NAV_TAB_IDENTITY
-                        livePillQuiet  = AppSettings.DEFAULT_LIVE_PILL_QUIET
-                        gearModeTint   = AppSettings.DEFAULT_GEAR_MODE_TINT
-                        // Live-preview prefs also stage-only on RESET. Their
-                        // pickers read themeModeLocal / classicFontsLocal /
-                        // themeIdLocal, so the UI will
-                        // reflect the staged defaults immediately while the
-                        // actual applied theme stays at its current value
-                        // until SAVE.
-                        themeModeLocal     = AppSettings.DEFAULT_THEME_MODE
-                        classicFontsLocal  = AppSettings.DEFAULT_CLASSIC_FONTS
-                        themeIdLocal       = AppSettings.DEFAULT_THEME_ID
-
-                        error         = null
-                        resetConfirm  = true
-                    },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    contentPadding = ActionPadding,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Mid),
-                ) {
-                    Text("RESET", Modifier.shrinkToFit(), fontFamily = ShareTechMono, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                        maxLines = 1, softWrap = false)   // one line at any font size, drawn smaller to fit
-                }
                 Button(
                     onClick = {
                         val p = port.toIntOrNull()
@@ -1254,8 +1253,11 @@ fun SettingsDialog(
     }
 }
 
+/** The one reset action's label, in ABOUT (#770). */
+internal const val RESET_ALL_LABEL = "RESET ALL TO DEFAULTS"
+
 /**
- * CANCEL / RESET / SAVE padding: three buttons share the dialog's width, and Material's 24 dp a side left CANCEL too
+ * CANCEL / SAVE padding (CANCEL / RESET / SAVE until #770): three buttons shared the dialog's width, and Material's 24 dp a side left CANCEL too
  * little room at 360 dp, font 1.3 (#508). 8 dp a side, as the picker chips.
  */
 private val ActionPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)

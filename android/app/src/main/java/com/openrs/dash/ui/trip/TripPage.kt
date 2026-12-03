@@ -1766,11 +1766,11 @@ private fun DriveCard(
                 }
 
                 Spacer(Modifier.height(10.dp))
-                // Actions: SUMMARY / REPLAY (look at the drive) take the accent; SHARE / RENAME / COMPARE are
+                // Actions: SUMMARY / REPLAY (look at the drive) take the accent; EXPORT / RENAME / COMPARE are
                 // neutral. REPLAY used to be amber, which reads as a warning. 44 dp tall (were 36).
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (drive.endTime > 0) CardAction("SUMMARY", primary = true, Modifier.weight(1f), onSummary)
-                    CardAction("SHARE", primary = false, Modifier.weight(1f), onExport)
+                    CardAction("EXPORT", primary = false, Modifier.weight(1f), onExport)
                     CardAction("RENAME", primary = false, Modifier.weight(1f), onRename)
                 }
                 if (drive.endTime > 0 && drive.hasGps) {
