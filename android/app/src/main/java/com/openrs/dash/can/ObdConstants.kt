@@ -167,8 +167,9 @@ object ObdConstants {
      */
     const val PCM_INITIAL_DELAY_MS  = 20_000L
     /**
-     * Engine running at connect (#358): the fast group's first batch after this long, once the first firmware-probe window
-     * (`SlcanConnection.PROBE_TIMES_MS`, 3 s) is over, so that window stays free of polling as before. A chosen value.
+     * Engine running at connect (#358): the fast group's first batch no sooner than this, and only once the firmware probe
+     * has settled (see [PcmPollSchedule.awaitFirstBatch]). A chosen value: the end of the first probe window
+     * (`SlcanConnection.PROBE_TIMES_MS`).
      */
     const val PCM_RUNNING_START_MS  =  3_000L
     /** Fast group only runs above this RPM (engine running). */
