@@ -45,7 +45,12 @@ class SavedLogsExportTest {
         h.start()
         DiagnosticExporter.clearExportError()
     }
-    @After fun tearDown() { h.close(); DiagnosticLogger.resetRawLogSeams(); root.deleteRecursively() }
+    @After fun tearDown() {
+        SavedLogs.resetForTest()
+        h.close(); DiagnosticLogger.resetRawLogSeams(); root.deleteRecursively()
+        com.openrs.dash.ui.UserPrefsStore.resetForTest()
+        app.getSharedPreferences("openrs_settings", 0).edit().clear().commit()
+    }
 
     private fun frames(n: Int) { repeat(n) { DiagnosticLogger.logUnknownFrame(0x123, byteArrayOf(it.toByte())) }; DiagnosticLogger.flushSlcan() }
     private fun zips() = dir.listFiles { f -> f.name.endsWith(".zip") }.orEmpty().map { it.name }
@@ -98,6 +103,23 @@ class SavedLogsExportTest {
         assertEquals(emptyList<String>(), zips())
         assertFalse(item(LogStorage.Kind.RAW_LOG).exported)
         assertFalse(item(LogStorage.Kind.EVENT_LOG).exported)
+    }
+
+    /**
+     * The application starts the storage check before anything has loaded the saved settings. Before: the first check
+     * ran on the defaults (30 days, 1 GB) and deleted what the user's own choice keeps.
+     */
+    @Test fun `the first check at app start uses the saved settings, not the defaults`() {
+        com.openrs.dash.ui.UserPrefsStore.update(ctx) { it.copy(logKeepDays = 0, logStorageLimitMb = 5120) }
+        com.openrs.dash.ui.UserPrefsStore.resetForTest()                    // a new process: nothing loaded yet
+        val old = File(dir, "openrs_diag_20260101_000000.zip").also { it.writeText("x"); it.setLastModified(System.currentTimeMillis() - 40 * LogStorage.DAY_MS) }
+        SavedLogs.init(ctx)
+        SavedLogs.awaitIdle()
+        assertTrue("kept: the user chose Until storage is full", old.exists())
+
+        com.openrs.dash.ui.UserPrefsStore.update(ctx) { it.copy(logKeepDays = 30) }
+        SavedLogs.request(); SavedLogs.awaitIdle()
+        assertFalse("and a 30-day choice deletes it", old.exists())
     }
 
     @Test fun `clearing takes the log files, the connection history and the fault-scan history, and no saved drive`() {

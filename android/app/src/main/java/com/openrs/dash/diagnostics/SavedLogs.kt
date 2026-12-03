@@ -19,19 +19,35 @@ internal object SavedLogs {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "saved-logs").apply { isDaemon = true } }
     private val pending = AtomicBoolean(false)
     @Volatile private var dir: File? = null
+    @Volatile private var appCtx: Context? = null
 
     internal fun diagnosticsDir(ctx: Context) = File(ctx.filesDir, "diagnostics")
 
     /** Once, from the application: where the logs are, and the first check. */
     fun init(ctx: Context) {
-        dir = diagnosticsDir(ctx.applicationContext)
+        appCtx = ctx.applicationContext
+        dir = diagnosticsDir(ctx)
         DiagnosticLogger.onRawLogGrew = ::request
         request()
     }
 
     internal fun running() = LogStorage.Running(DiagnosticLogger.rawLogRunningDir, EventLog.runningFile)
 
-    internal fun policy(): LogStorage.Policy = UserPrefsStore.prefs.value.let { LogStorage.Policy.of(it.logKeepDays, it.logStorageLimitMb) }
+    /**
+     * The user's two limits. The application starts this before any screen or service has loaded the saved settings,
+     * and until then the store holds the defaults: a check made on those would delete what "Until storage is full" or a
+     * larger limit keeps. So the saved settings are loaded here first (from the worker thread; the store locks itself).
+     */
+    internal fun policy(): LogStorage.Policy {
+        appCtx?.let { UserPrefsStore.ensureLoaded(it) }
+        return UserPrefsStore.prefs.value.let { LogStorage.Policy.of(it.logKeepDays, it.logStorageLimitMb) }
+    }
+
+    /** Tests: waits until every check asked for so far has run. */
+    internal fun awaitIdle() { worker.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+
+    /** Tests: back to "not started". */
+    internal fun resetForTest() { awaitIdle(); dir = null; appCtx = null; DiagnosticLogger.onRawLogGrew = {} }
 
     /**
      * Asks for the limits to be applied soon. Safe from any thread and never blocks (the raw log calls it from the
