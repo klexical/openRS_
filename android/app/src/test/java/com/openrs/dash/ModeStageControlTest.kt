@@ -23,15 +23,13 @@ import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
-import com.openrs.dash.data.StartStop
-import com.openrs.dash.ui.ModeStageRules
-import com.openrs.dash.can.FirmwareStartStop
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.ModeStage
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -106,7 +104,7 @@ class ModeStageControlTest {
         assertEquals(emptyList<Int>(), r.drive); assertEquals(emptyList<Int>(), r.esc)
     }
 
-    private fun open(vs: VehicleState, sender: FirmwareCommandSender, startStopFirmware: Boolean = true): ComponentActivity {
+    private fun open(vs: VehicleState, sender: FirmwareCommandSender): ComponentActivity {
         live = vs
         OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
         ShadowChoreographer.setPaused(true)
@@ -116,7 +114,7 @@ class ModeStageControlTest {
             val snack = remember { SnackbarHostState() }
             Box(Modifier.fillMaxSize()) {
                 ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack,
-                    startStopSupported = startStopFirmware, onClose = { closes++ }, wallClock = { wallMs })
+                    onClose = { closes++ })
             }
         }
         idleFrames(400)
@@ -226,87 +224,29 @@ class ModeStageControlTest {
         assertEquals("the hold must not outlive the connection", emptyList<Int>(), r.esc)
     }
 
-    // ── Start-stop (#642): one tap each way, only to change what 0x2D8 reports ─────────────────────────────────────
     private fun tap(a: ComponentActivity, tag: String) {
         node(a, tag).config[SemanticsActions.OnClick].action!!.invoke()
         idleFrames(200)
     }
-    /** The stage's wall clock: fixed, so a 0x2D8 frame stamped at it stays fresh however long the render takes. */
-    private var wallMs = 1_700_000_000_000L
-    /** The car after one 0x2D8 frame through the production decode and stamping; null = no 0x2D8 on this connection. */
-    private fun withStartStop(latched: Boolean?): VehicleState {
+
+    private fun find(n: SemanticsNode, tag: String): SemanticsNode? =
+        if (n.config.getOrNull(SemanticsProperties.TestTag) == tag) n else n.children.firstNotNullOfOrNull { find(it, tag) }
+
+    /** Start-stop left the Mode stage for GARAGE's tile (the owner's decision, #799): nothing here shows or sends it. */
+    @Test fun `the stage has no start-stop control, with the car's start-stop report in hand`() {
         val base = car(DriveMode.NORMAL, EscStatus.ON)
-        if (latched == null) return base
-        val decoded = CanDecoder.decode(0x2D8, byteArrayOf(if (latched) 0x80.toByte() else 0x00, 0), base)!!
-        return CanDecoder.stampFresh(0x2D8, base, decoded, wallMs)
+        val now = System.currentTimeMillis()
+        val vs = CanDecoder.stampFresh(0x2D8, base, CanDecoder.decode(0x2D8, byteArrayOf(0x00, 0), base)!!, now)
+        val a = open(vs, Recorder())
+        assertNull(find(root(a), "startStopButton_ON"))
+        assertNull(find(root(a), "startStopButton_OFF"))
+        assertFalse(hasTextContaining(root(a), "start-stop"))
     }
 
-    @Test fun `0x2D8 stopped with the link up - the held state is unknown, buttons off, nothing sends (#748)`() {
-        val r = Recorder()
-        val a = open(withStartStop(latched = true), r)
-        assertFalse(disabled(a, "startStopButton_ON"))
-        assertTrue("the car's report is shown while it arrives", hasText(root(a), "Car reports start-stop off"))
-        wallMs += StartStop.FRESH_MS + 100L          // no 0x2D8 frame since
-        live = live.copy(rpm = 900.0)                // any other frame recomposes the stage
-        idleFrames(40)
-        assertTrue(disabled(a, "startStopButton_ON"))
-        assertTrue(disabled(a, "startStopButton_OFF"))
-        assertFalse("a held report is not shown as the car's", hasText(root(a), "Car reports start-stop off"))
-        press(a, "startStopButton_ON", 60)
-        assertEquals(emptyList<Boolean>(), r.startStop)
-    }
-
-    @Test fun `start-stop on - one tap on OFF sends off`() {
-        val r = Recorder()
-        val a = open(withStartStop(latched = false), r)
-        tap(a, "startStopButton_OFF")
-        assertEquals(listOf(false), r.startStop)
-    }
-
-    @Test fun `start-stop off - one tap on ON sends on`() {
-        val r = Recorder()
-        val a = open(withStartStop(latched = true), r)
-        tap(a, "startStopButton_ON")
-        assertEquals(listOf(true), r.startStop)
-    }
-
-    @Test fun `start-stop off - a tap on OFF sends off to save the choice (the adapter presses nothing)`() {
-        val r = Recorder()
-        val a = open(withStartStop(latched = true), r)
-        assertFalse("the reported state saves the choice", disabled(a, "startStopButton_OFF"))
-        tap(a, "startStopButton_OFF")
-        assertEquals(listOf(false), r.startStop)
-    }
-
-    @Test fun `start-stop unknown (no 0x2D8) - both buttons off, nothing sends`() {
-        val r = Recorder()
-        val a = open(withStartStop(latched = null), r)
-        assertTrue(disabled(a, "startStopButton_ON"))
-        assertTrue(disabled(a, "startStopButton_OFF"))
-        press(a, "startStopButton_OFF", 60)
-        assertEquals(emptyList<Boolean>(), r.startStop)
-    }
-
-    @Test fun `firmware without the start-stop command - buttons off, says which firmware it needs`() {
-        val r = Recorder()
-        val a = open(withStartStop(latched = false), r, startStopFirmware = false)
-        assertTrue(disabled(a, "startStopButton_OFF"))
-        assertTrue(disabled(a, "startStopButton_ON"))
-        press(a, "startStopButton_OFF", 60)
-        assertEquals(emptyList<Boolean>(), r.startStop)
-        assertTrue("the firmware line is shown", hasText(root(a), FirmwareStartStop.NEEDS_FIRMWARE))
-        assertFalse("no claim that a choice is kept", hasText(root(a), ModeStageRules.START_STOP_KEEP_NOTE))
-    }
-
-    private fun hasText(n: SemanticsNode, text: String): Boolean =
-        n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true || n.children.any { hasText(it, text) }
-
-    @Test fun `not connected - start-stop buttons off whatever the last report`() {
-        val r = Recorder()
-        val a = open(withStartStop(latched = false).copy(isConnected = false), r)
-        assertTrue(disabled(a, "startStopButton_OFF"))
-        assertTrue(disabled(a, "startStopButton_ON"))
-    }
+    private fun hasTextContaining(n: SemanticsNode, part: String): Boolean =
+        n.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(part, ignoreCase = true) } == true ||
+            n.config.getOrNull(SemanticsProperties.ContentDescription)?.any { it.contains(part, ignoreCase = true) } == true ||
+            n.children.any { hasTextContaining(it, part) }
 
     // ── #252: the event log holds what the driver asked and what came of it ───────────────────────────────────────────
 
@@ -332,16 +272,6 @@ class ModeStageControlTest {
         val result = h.events().last()
         assertEquals("cmd.result", result.getString("k")); assertEquals("abandoned", result.getString("outcome"))
         assertEquals(sent[0].getLong("tap"), result.getLong("tap")); assertEquals(sent[1].getLong("id"), result.getLong("id"))
-    }
-
-    @Test fun `a start-stop tap that changes nothing in the car is in the event log as already`() = withEventLog { h ->
-        val a = open(withStartStop(latched = true), com.openrs.dash.can.LoggedCommandSender(Recorder()))
-        tap(a, "startStopButton_OFF")
-        val events = h.events()
-        assertEquals(listOf("ui", "cmd.sent", "cmd.reply", "cmd.result"), events.map { it.getString("k") })
-        assertEquals(listOf("startStop", "startStop", "startStop", "startStop"), events.map { it.getString("what") })
-        assertEquals("off", events[0].getString("target")); assertEquals("already", events[3].getString("outcome"))
-        assertEquals(events[1].getLong("id"), events[3].getLong("id"))
     }
 
     @Test fun `an ESC request the app refuses is in the event log with no command`() = withEventLog { h ->

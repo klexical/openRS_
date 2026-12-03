@@ -115,6 +115,9 @@ class OpenRSDashApp : Application() {
         com.openrs.dash.diagnostics.EventLog.position = {
             if (recorderHolder.isInitialized()) driveRecorder.freshFix()?.let { it.latitude to it.longitude } else null
         }
+        // The start-stop tile's totals (stops counted, engine auto-stops seen) outlive the process
+        com.openrs.dash.data.AutoStopRecord.load = { com.openrs.dash.ui.AppSettings.autoStopTotals(this) }
+        com.openrs.dash.data.AutoStopRecord.save = { com.openrs.dash.ui.AppSettings.setAutoStopTotals(this, it) }
         createNotificationChannel()
         com.openrs.dash.ui.StartupTrace.mark("Application.onCreate end")
     }

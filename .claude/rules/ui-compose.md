@@ -74,16 +74,23 @@ paths:
   source in `ModeStageRules` (owner: no guessed car facts). The stage closes on Back, a tab change, the header control
   or a swipe up (the owner's ask, #668): only a drag the stage's own scroll did not use counts (`StageSwipeUp`), and a
   close during a wait ends it with no verdict
-- **Start-stop on the Mode stage follows the car's report (#642, owner decisions)** — the START-STOP row is shown on
-  every car (no CAN sign of a tune) and its chips are off until 0x2D8 has arrived on this connection and while its
-  latest frame is older than `StartStop.FRESH_MS` (a held value is not the car's report, #748), and on adapter
+- **Start-stop is a GARAGE tile that follows the car's report (#642, #799, owner decisions)** — start-stop's one control
+  is `StartStopTile` in GARAGE's RS FEATURES card (owner: it is set once and seldom looked at); the Mode stage has none.
+  The tile is shown on every car with the link up and its options are off until 0x2D8 has arrived on this connection and
+  while its latest frame is older than `StartStop.FRESH_MS` (a held value is not the car's report, #748), and on adapter
   firmware older than USB v1.63 / PRO v1.4 (`FirmwareStartStop`: older Wi-Fi firmware answers OK to the unknown key, so
-  nothing may claim a saved choice there). Either chip then
+  nothing may claim a saved choice there). Either option then
   sends one request: the adapter saves it as the choice it applies at every drive start (owner: the choice persists)
   and presses only when the car reads the other state; only a 0x2D8 change held 400 ms confirms a change, also for
-  a request whose answer was lost (`StartStopCommand`, `ModeStageRules`). The lit chip is the car's report, never the saved choice (the app does not
-  read it back). The meaning of the bit (set = off) comes from the owner's light check and Ford's Focus manual, cited
-  in `ModeStageRules`
+  a request whose answer was lost (`StartStopCommand`, `StartStopRules`). The selected option is the car's report, never
+  the saved choice (the app does not read it back). The meaning of the bit (set = off) comes from the owner's light
+  check and Ford's Focus manual, cited in `StartStopRules`.
+  - 0x2D8 is the switch, not the feature: on the one car checked a tune removes start-stop and the switch still flips,
+    so the tile's state line says "SWITCH ON / OFF" and no text may say start-stop is on, off, working or removed.
+  - What the tile says about the engine comes from `AutoStopRecord` as counts, never a verdict (the car has its own
+    conditions for stopping the engine). `AutoStopWatch`'s reading of an auto-stop (0x090 keeps arriving, reads the
+    engine stopped, then running) is not checked on a car where start-stop runs, and its 5 s / 1 s thresholds are chosen
+    values (#799). The tile's wording is the owner's
 - **Header motion stays out of tests** — the closed control's breathing edge and arrow ripple run only while
   `AppHeader(stageHint = true)`, which MainActivity passes until the stage has been opened twice (`ModeStageHints`). The
   default is off so header goldens and fit tests never capture a moving frame (the LIVE pill's pulse already needs a mask)
