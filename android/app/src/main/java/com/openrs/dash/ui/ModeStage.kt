@@ -83,8 +83,6 @@ import androidx.compose.ui.unit.sp
 import com.openrs.dash.can.DriveCommandResult
 import com.openrs.dash.can.DriveModeOffer
 import com.openrs.dash.can.EscCommand
-import com.openrs.dash.can.FirmwareStartStop
-import com.openrs.dash.can.StartStopCommand
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.can.askDriver
 import com.openrs.dash.can.driveModePending
@@ -154,9 +152,7 @@ internal fun ModeStage(
     firmwareApi: FirmwareCommandSender?,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
-    startStopSupported: Boolean = false,
     onClose: () -> Unit = {},
-    wallClock: () -> Long = System::currentTimeMillis,   // the clock 0x2D8's receipt is stamped by; tests replace it
 ) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -174,7 +170,6 @@ internal fun ModeStage(
     var pendingEsc by remember { mutableStateOf<EscStatus?>(null) }
     var escFrom by remember { mutableStateOf(EscStatus.UNKNOWN) }
     var escAt by remember { mutableLongStateOf(0L) }
-    var pendingSs by remember { mutableStateOf<Boolean?>(null) }   // start-stop asked on (true) / off (false), waiting (#642)
     var hold by remember { mutableFloatStateOf(0f) }
     var landedAt by remember { mutableLongStateOf(0L) }
     var missAt by remember { mutableLongStateOf(0L) }
@@ -206,7 +201,7 @@ internal fun ModeStage(
     val connected = vs.isConnected
     val current = if (connected) vs.driveMode else null
     val canTap = canControl && firmwareApi != null && connected
-    val busy = pendingMode != null || pendingEsc != null || pendingSs != null
+    val busy = pendingMode != null || pendingEsc != null
 
     // Countdown and header line
     val modeCountdown = pendingMode?.let { ModeStageRules.countdown(tick - pendingAt, ModeStageRules.confirmEstimateMs(pendingFrom, it)) }
@@ -286,28 +281,6 @@ internal fun ModeStage(
             } finally {
                 if (!verdict) CommandLog.result(CarControl.ESC, tap, CommandLog.ABANDONED)
                 pendingEsc = null
-            }
-        }
-    }
-
-    fun requestStartStop(on: Boolean) {
-        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-        pendingSs = on
-        val tap = CommandLog.tap(CarControl.START_STOP, CarControl.startStopTarget(on))
-        scope.launch {
-            var verdict = false
-            try {
-                DiagnosticLogger.event("SS_CMD", "Sending startStop=${if (on) "on" else "off"}")
-                // The adapter's OK is acceptance only: the car confirms on CAN 0x2D8 (#642)
-                val outcome = StartStopCommand.execute(firmwareApi, on, { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value },
-                    clock = wallClock, supported = { startStopSupported })
-                DiagnosticLogger.event("SS_CMD", StartStopCommand.describe(on, outcome))
-                CommandLog.result(tap, outcome); verdict = true
-                pendingSs = null                      // before the message, which suspends until it ends
-                ModeStageRules.startStopOutcomeMessage(on, outcome)?.let { snackbarHostState.showSnackbar(it) }
-            } finally {
-                if (!verdict) CommandLog.result(CarControl.START_STOP, tap, CommandLog.ABANDONED)
-                pendingSs = null
             }
         }
     }
@@ -396,30 +369,6 @@ internal fun ModeStage(
                                 Spacer(Modifier.height(6.dp))
                                 InstrumentMeta("Waiting for the car’s ESC report (CAN 0x1C0) — buttons off until it arrives", color = Mid)
                             }
-                            Spacer(Modifier.height(10.dp))
-                            SectionRule(icon = false, title = "START-STOP")
-                            Spacer(Modifier.height(6.dp))
-                            // The car's report while 0x2D8 keeps arriving; a held value reads as unknown (#748)
-                            val latched = if (connected) com.openrs.dash.data.StartStop.reported(vs, wallClockMs(500L, wallClock)) else null
-                            StartStopButtons(
-                                latched = latched, accent = accent, pending = pendingSs,
-                                enabledFor = { !busy && ModeStageRules.startStopChipEnabled(latched, canTap, firmwareApi != null && startStopSupported) },
-                                onTap = { requestStartStop(it) },
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            when {
-                                !connected -> {}
-                                !startStopSupported -> InstrumentMeta(FirmwareStartStop.NEEDS_FIRMWARE, color = Mid)
-                                latched == null && pendingSs == null ->
-                                    InstrumentMeta("Waiting for the car’s start-stop report (CAN 0x2D8) — buttons off until it arrives", color = Mid)
-                                else -> ModeStageRules.startStopLine(latched, pendingSs)?.let { InstrumentMeta(it, color = Mid) }
-                            }
-                            if (startStopSupported) {
-                                Spacer(Modifier.height(2.dp))
-                                InstrumentMeta(ModeStageRules.START_STOP_KEEP_NOTE)
-                            }
-                            Spacer(Modifier.height(2.dp))
-                            InstrumentMeta(ModeStageRules.START_STOP_TUNE_NOTE)
                             Spacer(Modifier.height(12.dp))
                             SectionRule(icon = false, title = "MODE SETS",
                                 note = "PER FORD, NOT LIVE" + (current?.let { ModeStageRules.fordTractionNote(it, vs.escStatus, connected) }?.let { " · $it" } ?: ""))
@@ -703,45 +652,6 @@ private fun EscButtons(
                     }, if (on) FontWeight.Bold else FontWeight.Normal, 1.2.sp, fit = true)
                     if (isOff) MonoLabel("HOLD", 8.sp, if (on) textColor(Orange) else Dim, letterSpacing = 1.4.sp, fit = true)
                 }
-            }
-        }
-    }
-}
-
-/** Start-stop: On and Off, one tap each; the lit one is what the car reports on 0x2D8, never the last tap (#642). */
-@Composable
-private fun StartStopButtons(
-    latched: Boolean?, accent: Color, pending: Boolean?,
-    enabledFor: () -> Boolean,
-    onTap: (Boolean) -> Unit,
-) {
-    val reportedOn = ModeStageRules.startStopOn(latched)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(true, false).forEach { chipOn ->
-            val on = reportedOn == chipOn
-            val isPending = pending == chipOn
-            val enabled = enabledFor()
-            val edge by animateColorAsState(if (on || isPending) accent else Brd, tween(250), label = "ssEdge")
-            Box(
-                Modifier.weight(1f).heightIn(min = 48.dp)
-                    .clip(ButtonShape)
-                    .background(if (on) Brush.verticalGradient(listOf(accent.copy(alpha = pillBgAlpha(.22f)), accent.copy(alpha = pillBgAlpha(.08f))))
-                        else Brush.verticalGradient(listOf(Surf2, Surf2)))
-                    .border(if (isPending) 1.5.dp else 1.dp, edge, ButtonShape)
-                    .pressClick(enabled = enabled) { onTap(chipOn) }
-                    .semantics {
-                        role = Role.Button; selected = on
-                        contentDescription = "Start-stop: ${if (chipOn) "on" else "off"}"
-                        if (!enabled) disabled()
-                    }
-                    .testTag("startStopButton_${if (chipOn) "ON" else "OFF"}"),
-                contentAlignment = Alignment.Center,
-            ) {
-                MonoLabel(if (chipOn) "ON" else "OFF", 11.sp, when {
-                    on -> textColor(actionInk(accent))
-                    enabled -> Mid
-                    else -> Dim.copy(alpha = .7f)
-                }, if (on) FontWeight.Bold else FontWeight.Normal, 1.2.sp, modifier = Modifier.clearAndSetSemantics { }, fit = true)
             }
         }
     }

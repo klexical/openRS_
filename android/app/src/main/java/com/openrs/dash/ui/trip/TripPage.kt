@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
@@ -1632,6 +1633,11 @@ private fun DriveCard(
     val durationStr = driveDurationLabel(drive)
     val isActive = drive.endTime == 0L
 
+    // ≥ 95 % of a critical limit saved with the drive (the profile in effect while recording, Custom included), the
+    // summary's TEMP FLAG lines: never today's settings (DriveThermalReview)
+    val thermalFlag = remember(drive.thermalPeaksJson) { DriveThermalReview.from(drive.thermalPeaksJson).flagged }
+    var tempExplained by remember(drive.id) { mutableStateOf(false) }
+
     // Animate selection transitions so the card visually "lifts" into focus
     // instead of snapping — matches the premium feel of the rest of the app.
     // Design pass: the instrument surface like every other panel; selection = an accent edge.
@@ -1672,12 +1678,21 @@ private fun DriveCard(
                 // Badges only for states worth noticing — every finished drive used to say COMPLETE (green)
                 if (isActive) CardBadge("ACTIVE", Orange)
                 if (!drive.hasGps) CardBadge("NO GPS", Dim)
-                // ≥ 95 % of the critical limit saved with the drive — the summary's TEMP FLAG lines (DriveThermalReview)
-                val thermalFlag = remember(drive.thermalPeaksJson) { DriveThermalReview.from(drive.thermalPeaksJson).flagged }
-                if (thermalFlag) CardBadge("TEMP", Warn)
+                // Tapping it says what it means, in one sentence under the title (#796)
+                if (thermalFlag) CardBadge("TEMP", Warn, onClick = { tempExplained = !tempExplained },
+                    onClickLabel = if (tempExplained) "Hide what TEMP means" else "What TEMP means")
             }
 
             MonoText(durationStr, 12.sp, Mid, FontWeight.Medium)
+        }
+
+        if (thermalFlag && tempExplained) {
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Warn.copy(alpha = pillBgAlpha(0.10f)))
+                .clickable(onClickLabel = "Hide what TEMP means") { tempExplained = false }
+                .padding(horizontal = 10.dp, vertical = 6.dp)) {
+                UIText(TEMP_BADGE_EXPLAINED, 12.sp, Frost)
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -1794,15 +1809,20 @@ private fun DriveCard(
     }
 }
 
-/** Small status chip on a drive card (tinted surface, 10 sp). */
+/** Small status chip on a drive card (tinted surface, 10 sp); [onClick] makes it a button. */
 @Composable
-private fun CardBadge(text: String, color: Color) {
+private fun CardBadge(text: String, color: Color, onClick: (() -> Unit)? = null, onClickLabel: String? = null) {
     Box(
         Modifier.clip(RoundedCornerShape(5.dp))
             .background(color.copy(alpha = pillBgAlpha(0.12f)))
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, role = Role.Button, onClick = onClick) else Modifier)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) { MonoLabel(text, 10.sp, color, FontWeight.Bold) }
 }
+
+/** What a drive card's TEMP badge means, shown when the badge is tapped (#796, the owner's wording). */
+internal const val TEMP_BADGE_EXPLAINED =
+    "TEMP: a temperature reached 95 % of its critical limit during this drive. SUMMARY shows which one."
 
 /**
  * Drive card action: a 44 dp visible button (accent-tinted primary or neutral) centred in a 48 dp-tall touch
