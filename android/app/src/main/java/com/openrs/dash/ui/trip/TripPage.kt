@@ -66,6 +66,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -407,14 +408,16 @@ private fun TripPageContent(
     var historyChosen by remember(liveAvailable, driveState.isRecording, historyPreview) { mutableStateOf(historyPreview) }
     val isLive = liveAvailable && !historyChosen
     val panelSwitch: @Composable () -> Unit = {
-        if (liveAvailable) TripPanelSwitch(history = historyChosen) { history ->
-            if (!history && historyChosen) {   // back to LIVE: the map follows the live drive again, not a picked one
-                selectedDriveId = null
-                selectedDrive = null
-                selectedDrivePoints = emptyList()
-                mapBookmarks = emptyList()
-            }
-            historyChosen = history
+        if (liveAvailable) TripPanelSwitch(history = historyChosen) { history -> historyChosen = history }
+    }
+    // A drive picked in HISTORY belongs to HISTORY: whenever the panel shows LIVE (a tap on LIVE, or the switch's own
+    // return at a connection or a drive's start / end) the pick is dropped, so the map follows the live drive
+    LaunchedEffect(isLive) {
+        if (isLive) {
+            selectedDriveId = null
+            selectedDrive = null
+            selectedDrivePoints = emptyList()
+            mapBookmarks = emptyList()
         }
     }
     val cameraPositionState = rememberCameraPositionState()
@@ -1930,6 +1933,10 @@ private fun DriveCardMenu(
 ) {
     val accent = LocalThemeAccent.current
     var open by remember { mutableStateOf(false) }
+    // The menu is a popup window: like every modal inside TRIP it shows only while TRIP is seen (recorder-trip rule;
+    // TripPage caps its lifecycle below STARTED when hidden), and leaving TRIP closes it
+    val seen = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
+    LaunchedEffect(seen) { if (!seen) open = false }
     val ended = drive.endTime > 0
     Box(modifier) {
         Box(
@@ -1942,7 +1949,7 @@ private fun DriveCardMenu(
             MonoText("\u22EF", 20.sp, Mid, FontWeight.Bold, modifier = Modifier.clearAndSetSemantics {})
         }
         androidx.compose.material3.DropdownMenu(
-            expanded = open,
+            expanded = open && seen,
             onDismissRequest = { open = false },
             containerColor = Surf2,
         ) {

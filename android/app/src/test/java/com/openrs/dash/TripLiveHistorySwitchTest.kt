@@ -1,5 +1,11 @@
 package com.openrs.dash
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.test.core.app.ApplicationProvider
+import com.openrs.dash.data.DriveDatabase
+import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePhase
 import com.openrs.dash.data.DriveState
 import com.openrs.dash.data.VehicleState
@@ -56,4 +62,28 @@ class TripLiveHistorySwitchTest {
             assertTrue("the history: $t", "DRIVE HISTORY" in t)
             assertFalse("no LIVE choice: $t", "LIVE" in t)
         }
+
+    /**
+     * A drive picked in HISTORY while another records belongs to HISTORY: when the panel goes back to LIVE on its own (the
+     * recording ends), the pick is dropped with it, so LIVE's map never shows a saved drive's route and HISTORY opens
+     * with no card picked. (Review of #783: only a tap on LIVE used to drop it.)
+     */
+    @Test fun `a drive picked in HISTORY is dropped when the panel returns to LIVE on its own`() {
+        val dao = DriveDatabase.getInstance(ApplicationProvider.getApplicationContext()).driveDao()
+        java.util.concurrent.Executors.newSingleThreadExecutor().submit {   // Room refuses the main thread
+            dao.insertDrive(DriveEntity(startTime = 1_000_000L, endTime = 2_800_000L, name = "Saved drive", distanceKm = 20.0,
+                hasGps = true, maxSpeedKph = 100.0))
+        }.get()
+        var drive by mutableStateOf(DriveState(phase = DrivePhase.RECORDING, startTime = 1L, driveId = 7))
+        TripUiProbe.with({ TripPage(drive, connected, UserPrefs(), settled = false) }) {
+            tap("HISTORY")
+            tapNode(nodeWithText("DIST")!!)         // the card itself: picks the drive (the selected card shows REPLAY)
+            assertTrue("the drive is picked: ${allTexts()}", "REPLAY" in allTexts())
+            drive = DriveState()                    // the recording ends (auto-record's stop): the panel goes back to LIVE
+            settle()
+            assertTrue("back on LIVE: ${allTexts()}", "START" in allTexts())
+            tap("HISTORY")
+            assertFalse("the pick was dropped with the return to LIVE: ${allTexts()}", "REPLAY" in allTexts())
+        }
+    }
 }

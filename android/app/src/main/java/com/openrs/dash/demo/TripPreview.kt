@@ -109,6 +109,13 @@ object TripPreview {
     private val PTU = DriveThermalSensor.PTU; private val RDU = DriveThermalSensor.RDU
 
     /**
+     * The clock the sample history is dated from: the wall clock, or a fixed instant the screenshot goldens set so the
+     * sample cards' dates and times are the same on every run (#772). Debug preview only.
+     */
+    @Volatile var fixedNowMs: Long? = null
+    fun now(): Long = fixedNowMs ?: System.currentTimeMillis()
+
+    /**
      * Eight past drives across today, yesterday, this week and earlier. Thermal records cover each basis: Custom (oil
      * flag under its own 124 °C limit), STREET → RACE mid-drive (peak under STREET, flag from RACE), TRACK (oil critical,
      * RDU flag, coolant just under the 95 % line), a legacy fixed-limit array, none (temps, no record), and an early
@@ -117,13 +124,6 @@ object TripPreview {
      * Drives 7 and 8 are recorded at 1 Hz with one stretch of no samples ([GAPS]) for #285's time axis: 8 is longer than
      * 36 min, so its 360 drawn samples are more than 5 s apart.
      */
-    /**
-     * The clock the sample history is dated from: the wall clock, or a fixed instant the screenshot goldens set so the
-     * sample cards' dates and times are the same on every run (#772). Debug preview only.
-     */
-    @Volatile var fixedNowMs: Long? = null
-    fun now(): Long = fixedNowMs ?: System.currentTimeMillis()
-
     fun drives(now: Long = now()): List<DriveEntity> {
         val today = now - (now % DAY_MS) + 7 * 3_600_000L      // ~07:00 UTC-ish anchor; only relative dates matter
         fun d(id: Long, start: Long, mins: Int, km: Double, block: (DriveEntity) -> DriveEntity) =
