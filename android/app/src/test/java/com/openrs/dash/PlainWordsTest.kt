@@ -34,11 +34,13 @@ class PlainWordsTest {
         listOf("ETC ACT", "ETC DES", "TIP ACT", "TIP DES", "WGDC", "DENS ALT", "OAR").forEach { assertNull(it, perfInfo(it)) }
     }
 
-    @Test fun `the BOOST sentence names no throttle inlet (owner, #207) and SPARK says it is unconfirmed`() {
+    @Test fun `the BOOST sentence names no throttle inlet (owner, #207) and SPARK and CYL 2-4 say they are unconfirmed`() {
         assertTrue(perfInfo("BOOST")!!.contains("BOOST on DRIVE"))
         listOf("BOOST", "BOOST TARGET").forEach { assertTrue(it, !perfInfo(it)!!.contains("inlet", ignoreCase = true)) }
         assertTrue(perfInfo("SPARK")!!.contains("not confirmed"))
         assertTrue(perfInfo("CYL 3")!!.contains("cylinder 3"))
+        listOf("CYL 2", "CYL 3", "CYL 4").forEach { assertTrue(it, perfInfo(it)!!.contains("not confirmed")) }
+        assertTrue(!perfInfo("CYL 1")!!.contains("not confirmed"))
     }
 
     @Test fun `Settings - the adapter help and the default notes name no protocol`() {

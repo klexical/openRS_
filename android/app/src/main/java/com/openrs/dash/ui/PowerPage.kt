@@ -347,7 +347,11 @@ internal fun perfInfo(label: String): String? = when {
     label == "SPARK" -> "A spark advance value from the engine computer, in degrees. What it measures is not confirmed yet."
     label == "VCT INTAKE" -> "Intake camshaft timing angle, in degrees, from the engine computer."
     label == "VCT EXHAUST" -> "Exhaust camshaft timing angle, in degrees, from the engine computer."
-    label.startsWith("CYL ") -> "Timing the engine computer has taken out of cylinder ${label.removePrefix("CYL ")} because of knock, in degrees. Above 1° counts as knock."
+    // Cylinders 2 to 4 are unverified (obd-polling.md, "KR sign convention"): their sentence says so, like SPARK's.
+    label.startsWith("CYL ") -> label.removePrefix("CYL ").let { n ->
+        "Timing taken out of cylinder $n because of knock, in degrees. Above 1° counts as knock." +
+            if (n == "1") "" else " This reading is not confirmed yet."
+    }
     label == "SHORT FT" -> "Short-term fuel trim: the engine computer's quick correction to the fuel it adds, in percent."
     label == "LONG FT" -> "Long-term fuel trim: the correction the engine computer has learned over time, in percent."
     label == BARO_LABEL -> "Outside air pressure, absolute, from the engine computer."

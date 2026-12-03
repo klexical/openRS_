@@ -37,14 +37,17 @@ paths:
   - Which pressure byte 5 measures and TIP ≈ MAP at WOT are unverified on the car.
   - MAP 0xF40B follows only the cycle's first TIP; TIP's second request (#736) has none beside it, so a recorded point's
     TIP can be up to 0.75 s newer than its MAP. A TIP / MAP comparison (#271) uses steady readings, not one point.
-- **Live gauge name vs recorded source labels (#207)** — the live gauge (DRIVE hero, HUD, TRIP live readouts, PERF's
-  BOOST / BOOST TARGET cells (#808), Custom Dashboard `boostKpa`, incl. saved layouts that say "TIP") is labelled plain **BOOST** — no qualifier, subtitle or
-  help text (owner's direction; a "THROTTLE INLET" line was rejected; PERF's tap sentence, approved with #808, says only
-  that it is DRIVE's BOOST) — via `liveGaugeLabel()` /
+- **Live gauge name vs recorded source labels (#207)** — the live gauge (DRIVE hero, HUD, TRIP live readouts, Custom
+  Dashboard `boostKpa`, incl. saved layouts that say "TIP") is labelled plain **BOOST** — no qualifier, subtitle or
+  help text (owner's direction; a "THROTTLE INLET" line was rejected) — via `liveGaugeLabel()` /
   `dashCellLabel()` in `ui/BoostLabels.kt`. It names the *live* rule only: TIP 0x033E − measured baro,
   TIP ≤ `BoostRule.TIP_FRESH_MS` (3.3 s, #357, #736), otherwise "—" — never CAN. Recorded / mixed-source views name each point's source (`read()`: **TIP** for
   0x033E, **BOOST** for CAN 0x0F8 when TIP isn't current), and exports keep the source IDs. So "BOOST" means TIP live but
   CAN 0x0F8 in a recorded drive — don't "unify" them by relabelling history or exports. Recorded views have no display-only
   "BOOST (CAN)" label. The label is display only: no decode, scale, baro, freshness,
   recording, export or schema change
+  - PERF's BOOST / BOOST TARGET cells (#808) take the same label (`LiveBoostLabel.TITLE`) and the same TIP, but are
+    polled cells, not the live gauge: past freshness they show the held value dimmed with STALE and its age (#217), and
+    with baro unknown they show absolute pressure (`tipText` in `PowerPage.kt`) where the gauge shows "—". Their tap
+    sentence, approved with #808, says only that it is the reading DRIVE calls BOOST
 - **TIP is `raw / 128` kPa absolute** — 0x033E/0x0466 (DigiCluster, on-car verified). `/903.81` is the Ford-DID **psi** formula; using it hid TIP and starved BOOST SWEEP ([#198](https://github.com/klexical/openRS_/issues/198)). Do not reintroduce 903.81
