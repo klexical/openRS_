@@ -421,6 +421,7 @@ private fun TripPageContent(
         }
     }
     val cameraPositionState = rememberCameraPositionState()
+    val protoUi = remember { arrayOfNulls<MapUi>(1) }   // PROTOTYPE: design 2's bar sits under the map
 
     // #293: at large fonts the live map's 55 % share left its overlays no room; it keeps LIVE_MAP_MIN while the readings
     // below keep LIVE_HUD_MIN (their panel scrolls). At the default font the share is enough and the weights stand.
@@ -428,7 +429,9 @@ private fun TripPageContent(
     // While the replay covers the page, TalkBack must not reach the page under it (its texts read as if on screen)
     val replayShown = replayDrive != null && replayPoints.isNotEmpty()
     BoxWithConstraints(Modifier.fillMaxSize().then(if (replayShown) Modifier.clearAndSetSemantics {} else Modifier)) {
-    val liveMapH = if (isLive) liveMapHeight(maxHeight - navClearance - TRIP_PANEL_SWITCH_HEIGHT) else null
+    val liveMapH0 = if (isLive) liveMapHeight(maxHeight - navClearance - TRIP_PANEL_SWITCH_HEIGHT) else null
+    // PROTOTYPE design 2: the bar under the map takes its height from the panel, not from the map
+    val liveMapH = liveMapH0 ?: if (tripMapDesign == 2 && isLive) (maxHeight - navClearance - TRIP_PANEL_SWITCH_HEIGHT) * 0.55f else null
     Column(Modifier.fillMaxSize().background(Bg).padding(bottom = navClearance)) {
         // ── Map section ──────────────────────────────────────────────
         // pointerInput tracks touch state so the parent HorizontalPager
@@ -510,7 +513,40 @@ private fun TripPageContent(
                 (if (driveState.currentWeather != null) 48.dp else 0.dp)
             val chipSize = if (compactMap) 36.dp else 40.dp
             val ink = actionInk(accent)   // DAY: darker paint for text on the light chips; NIGHT: the paint
+            // PROTOTYPE (UI review item 22): the candidate designs read the same state through MapUi
+            val protoNote = remember(recorder) { NoteFormState(recorder::markNow, recorder::addBookmark) }
+            var protoNoteShown by remember { mutableStateOf(false) }
+            if (protoNoteShown) ObserverNoteDialog(
+                onSave = { protoNote.save(it); protoNoteShown = false },
+                onDismiss = { protoNote.close(); protoNoteShown = false })
+            val legendTitle = legendUnit(colorMode, prefs).let { unit ->
+                val l = legendLabel(colorMode, mapPoints,
+                    if (driveState.isRecording) com.openrs.dash.data.OilPtuMapping.CURRENT else selectedDrive?.oilPtuMapping)
+                    .let { if (it == colorMode.label) colorMode.fullName() else it }
+                if (unit.isEmpty()) l else "$l $unit"
+            }
+            val ui = MapUi(
+                colorMode = colorMode, onColor = { colorModeIndex = it.ordinal },
+                mapType = mapType, onMapType = { mapType = it },
+                onZoomIn = { scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomIn()) } },
+                onZoomOut = { scope.launch { cameraPositionState.animate(CameraUpdateFactory.zoomOut()) } },
+                onLocate = if (currentLat != null && currentLng != null) ({
+                    scope.launch { cameraPositionState.animate(CameraUpdateFactory.newLatLngZoom(LatLng(currentLat, currentLng), 15f), 500) }
+                }) else null,
+                recording = driveState.isRecording, sfSet = lapTimer.startFinish != null,
+                onSf = {
+                    if (preview == null) { if (lapTimer.startFinish != null) lapTimer.clearStartFinish()
+                        else onSetStartFinish(recorder, SfCue(), System.currentTimeMillis()) }
+                },
+                onMark = { if (preview == null) recorder.addBookmark() },
+                onNote = { if (preview == null) { protoNote.open(); protoNoteShown = true } },
+                hasRoute = mapPoints.isNotEmpty(), legendTitle = legendTitle, prefs = prefs,
+            )
+            protoUi[0] = ui
             MapOverlayLayout(Modifier.matchParentSize(), controls = {
+            if (tripMapDesign == 1) Design1Controls(ui)
+            else if (tripMapDesign == 3) Design3Rail(ui)
+            else if (tripMapDesign == 0)
             Column(
                 Modifier.padding(if (compactMap) 4.dp else 8.dp)
                     .pointerInput(Unit) {
@@ -684,7 +720,11 @@ private fun TripPageContent(
 
             }
             }, bottom = {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val statsAndLegend: @Composable (@Composable () -> Unit) -> Unit = { c ->
+                if (tripMapDesign == 3) Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) { c() }
+                else Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { c() }
+            }
+            statsAndLegend {
             // ── Route stats overlay (bottom-start) ──────────────────
             val showStats = driveState.isRecording || selectedDriveId != null
             if (showStats) {
@@ -759,10 +799,12 @@ private fun TripPageContent(
             }
 
             // ── Color legend strip (bottom-center of the space beside the controls; wraps when it is narrower) ──
-            if (mapPoints.isNotEmpty()) {
+            if (tripMapDesign == 3) Design3Legend(ui)
+            if (tripMapDesign == 0 && mapPoints.isNotEmpty()) {
                 @OptIn(ExperimentalLayoutApi::class)
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 FlowRow(
-                    Modifier.align(Alignment.CenterHorizontally)
+                    Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .background(Surf.copy(alpha = 0.85f))
                         .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -787,13 +829,21 @@ private fun TripPageContent(
                         }
                     }
                 }
+                }
             }
             }
             })
+            if (tripMapDesign == 1) Design1Actions(ui, Modifier.align(Alignment.BottomEnd))
             }
             }
         }
 
+        if (tripMapDesign == 2) protoUi[0]?.let {
+            val base = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides mapOverlayDensity(base),
+                androidx.compose.material3.LocalTextStyle provides androidx.compose.material3.LocalTextStyle.current.let { st ->
+                    if (base.fontScale > 1f) st.copy(lineHeight = MAP_OVERLAY_LINE_HEIGHT) else st }) { Design2Bar(it) }
+        }
         // Debug preview: say plainly that this is sample data and nothing is saved.
         if (preview != null) {
             Box(
