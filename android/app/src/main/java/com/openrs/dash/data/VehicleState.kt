@@ -263,9 +263,10 @@ data class VehicleState(
     // No front/rear split (#226): the rear-unit torque fields (0x2C0) and 0x070 engine torque sit at different, partly
     // unknown points of the drivetrain — their ratio is not a physical split. Withdrawn until a reference is established.
 
+    /** Left / right share of the rear torque fields; "—" when none is reported: a split nobody measured is not shown (#752). */
     val rearLeftRightBias: String get() {
         val total = totalRearTorque
-        if (total <= 0) return "50/50"
+        if (total <= 0) return "—"
         val l = ((awdLeftTorque / total) * 100).toInt()
         return "$l/${100 - l}"
     }
@@ -403,7 +404,28 @@ data class VehicleState(
 data class StartStop(
     val buttonPressed: Boolean = false,
     val latched: Boolean? = null,
-)
+) {
+    companion object {
+        /** Receipt of the latest 0x2D8 frame, stamped at most once a second (CanDecoder.stampFresh). */
+        const val TAG = "startStop2D8"
+        /**
+         * [latched] is the car's report only while 0x2D8 keeps arriving (#748): a stamp older than this is a held value.
+         * A chosen value: the app's 1 s stamp throttle plus room for two late frames. On one car, parked, over
+         * Bluetooth, 0x2D8 came about every 0.1 s with gaps up to 1.1 s while the link was up, so a stamp can be 2.1 s old
+         * while the car is heard (#748). The adapter applies its own limit (a frame under 1 s old) before it presses.
+         */
+        const val FRESH_MS = 3_000L
+
+        /**
+         * What the car reports now: [latched] while its frame is at most [FRESH_MS] old, else null (unknown). The Mode
+         * stage and [com.openrs.dash.can.StartStopCommand] read this, never the held value; DIAG shows the held value raw.
+         */
+        fun reported(vs: VehicleState, nowMs: Long): Boolean? {
+            val at = vs.fieldLastUpdateMs[TAG] ?: return null
+            return if (nowMs - at in 0L..FRESH_MS) vs.startStop.latched else null
+        }
+    }
+}
 
 /**
  * Cluster warning lamps (#199). `null` = unknown. The six IPC lamps (Mode 22 via the IPC ECU, DIDs not yet known) have no

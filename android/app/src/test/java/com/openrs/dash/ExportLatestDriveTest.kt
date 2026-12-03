@@ -55,6 +55,26 @@ class ExportLatestDriveTest {
         assertNull(pick(recording = true, active = null))
     }
 
+    /**
+     * A saved drive can be from another connection or day than the session log and fault-code scan it travels with, so
+     * the manifest says which drive the ZIP holds; a reader must not tie the session's findings to a saved drive.
+     */
+    @Test fun `the manifest says whether the export's drive is the recording or a saved one`() {
+        fun manifestOf(snapshot: Pair<DriveEntity, List<DrivePointEntity>>?, kind: String?): org.json.JSONObject {
+            val ctx = ApplicationProvider.getApplicationContext<Application>()
+            val dir = java.io.File(ctx.filesDir, "diagnostics")
+            dir.listFiles()?.filter { it.name.endsWith(".zip") }?.forEach { it.delete() }
+            DiagnosticExporter.export(ctx, snapshot, kind)
+            val zip = dir.listFiles()!!.single { it.name.endsWith(".zip") }
+            java.util.zip.ZipFile(zip).use { z ->
+                return org.json.JSONObject(z.getInputStream(z.getEntry("manifest.json")).readBytes().toString(Charsets.UTF_8))
+            }
+        }
+        assertEquals("saved", manifestOf(pair(3), DiagnosticExporter.DRIVE_SAVED).getString("drive"))
+        assertEquals("recording", manifestOf(pair(9), DiagnosticExporter.DRIVE_RECORDING).getString("drive"))
+        assertEquals("no drive in the ZIP, no key", false, manifestOf(null, DiagnosticExporter.DRIVE_SAVED).has("drive"))
+    }
+
     @Test fun `a demo session adds no saved drive`() {
         assertNull(pick(recording = false, demo = true))
     }
