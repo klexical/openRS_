@@ -76,7 +76,7 @@ class RequestCaptureTest {
         DiagnosticLogger.sessionClock = { 1_000_000L + testScheduler.currentTime }
         DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = dir)
     }
-    private fun log(): List<String> { DiagnosticLogger.flushSlcan(); return DiagnosticLogger.slcanLogFile!!.readLines() }
+    private fun log(): List<String> = DiagnosticLogger.rawLogLines()
     private fun ms(l: String) = Math.round(Regex("""\(\s*([\d.]+)\)""").find(l)!!.groupValues[1].toDouble() * 1000)
     private fun timeouts() = log().filter { it.startsWith("# CAPTURE-TIMEOUT ") }
 
