@@ -1,162 +1,16 @@
 # openRS_
 
 Native Android telemetry dashboard for the Ford Focus RS MK3.
-Kotlin 2.0.21 + Jetpack Compose (Material3). Current: v2.2.6 (versionCode 32).
+Kotlin 2.0.21 + Jetpack Compose (Material3).
+
+**Releases:** stable **v2.2.6** on main. Release candidates are tagged on staging; the current one is on the GitHub Releases
+page and in `android/CHANGELOG.md`. This file holds durable guidance only: no release status and no work log.
 Android app → `android/`  |  Firmware → `firmware/`  |  Sapphire (web dashboard) → `web/`  |  Docs → `docs/`  |  Feature pipeline → `docs/feature-roadmap.md`
 
 ## Source Layout
 
-All source under `android/app/src/main/java/com/openrs/dash/`:
-
-```
-OpenRSDashApp.kt          — App singleton: vehicleState: MutableStateFlow<VehicleState>,
-                            debugLines, isOpenRsFirmware, firmwareVersionLabel, driveDb, driveRecorder, driveState
-can/
-  CanDecoder.kt           — 22 passive HS-CAN decoders. decode(id,data,state)→VehicleState?
-                            Call resetSessionState() on EVERY new connection (resets modeDetail420 + has420Arrived)
-                            has420Arrived gate: Sport/Track resolution blocked until first 0x420 frame received
-                            modeDetail420Hex: public accessor for diagnostics logging
-  ObdConstants.kt         — All SLCAN query strings, ECU request/response IDs, poll intervals
-  ObdResponseParser.kt    — Mode 22 DID dispatch by module (PCM/BCM/AWD/PSCM/FENG/RSProt/HVAC/IPC)
-  PidRegistry.kt          — Data-driven catalog decoder; builds index from ForscanCatalog on first load
-                            Fallback for ObdResponseParser when DID not hardcoded; stores in genericValues
-  SlcanTransport.kt       — Transport interface: open/readLine/writeLine/close
-  TcpSlcanTransport.kt    — MeatPi Pro: raw TCP 192.168.0.10:35000
-  WebSocketSlcanTransport.kt — MeatPi USB: WebSocket ws://192.168.80.1:80/ws
-  BleSlcanTransport.kt    — BLE GATT transport: service 0xFFE0, RX char FFE1, TX char FFE2
-                            Auto-reconnect (autoConnect=true after first success), MTU 247 w/ fallback
-  BleDeviceScanner.kt     — BLE device discovery filtered to service UUID 0xFFE0
-                            WARNING: 0xFFE0 is shared by many cheap BLE devices (LED controllers, HM-10 clones)
-  SlcanConnection.kt      — Shared connection: retry, SLCAN init, firmware probe, OBD pollers,
-                            frame dispatch, DTC scan/clear, ISO-TP reassembly, FPS tracking.
-                            SLCAN handshake: waits 3s for valid frame after init before declaring Connected
-                            Constructor takes transportFactory: () -> SlcanTransport
-                            Command response channel routes +FRS: lines separately from SLCAN frames
-  AdapterState.kt         — Disconnected / Connecting / Connected / Idle / Error (sealed class)
-  SlcanParser.kt          — SLCAN frame tokenizer ('t'=standard, 'T'=extended)
-  IsoTpBuffer.kt          — ISO-TP SF/FF/CF reassembly; caller sends BCM_FLOW_CONTROL after FF
-  FirmwareApi.kt          — FirmwareCommandSender interface + WiFiFirmwareApi (REST /api/frs) +
-                            BleFirmwareApi (AT+FRS= over SLCAN transport). Both throw BusyException
-  DriveCommand.kt         — Shared drive mode command flow: executeDriveModeChange() suspend function
-                            Accepts FirmwareCommandSender → 2s settle → 15s CAN poll → auto-correct
-                            Returns DriveCommandResult sealed class; used by MorePage + DriveModeDock
-data/
-  VehicleState.kt         — Immutable data class ~95 fields. See sentinel rules below.
-  DashLayout.kt           — Custom dashboard layout: DashCell grid, AVAILABLE_FIELDS catalog; JSON via AppSettings
-  DriveDatabase.kt        — Room DB v3: DriveEntity (with name column), DrivePointEntity, DriveDao, migrations v1→v2→v3
-  DriveState.kt           — Live drive state flow: isRecording, isPaused, peaks, recentPoints, fuel
-  DtcResult.kt            — module, code, description, status (ACTIVE/PENDING/PERMANENT/UNKNOWN)
-  DtcModuleSpec.kt        — name, requestId, responseId for DTC scan targets
-  ForscanCatalog.kt       — Lazy loader for assets/pids/forscan_modules.json (1,149 PIDs)
-  FuelEconomy.kt          — Real-time fuel economy: 60s rolling window, instant/avg, distance-to-empty
-  PerformanceTimer.kt     — 0-60 / 0-100 timer using CAN speed: IDLE → ARMED → RUNNING → FINISHED
-  SessionDatabase.kt      — Room DB for session snapshots: SessionEntity, SnapshotEntity, SessionDao
-  TripState.kt            — PeakType enum (RPM/BOOST/LATERAL_G/SPEED) + PeakEvent data class
-  WeatherData.kt          — OpenWeatherMap snapshot: temp, wind, humidity, icon-to-emoji mapping
-diagnostics/
-  DtcScanner.kt           — UDS 0x19/02 scan across PCM(7E0)/BCM(726)/ABS(760)/AWD(703)/PSCM(730)
-  DiagnosticLogger.kt     — Thread-safe singleton: frame inventory (opt B), decode trace, SLCAN log (opt C)
-                            Pre-allocated hex lookup table; hex conversion outside lock for reduced contention
-                            sessionTransport field: transport label for diagnostic reports and share intents
-  DiagnosticExporter.kt   — ZIP orchestrator + share intents + crash history; delegates format generation
-                            to DiagnosticReportBuilder and DriveExportBuilder
-  DiagnosticReportBuilder.kt — Diagnostic summary text + JSON detail (JSONObject/JSONArray, no hand-rolled strings)
-  DriveExportBuilder.kt   — Pure-function builders: GPX track, CSV telemetry, drive summary, DTC report
-  DtcDatabase.kt          — 873-code bundled Ford DTC lookup (from res/raw/dtc_database.json)
-  CrashReporter.kt        — Installs UncaughtExceptionHandler; persists CrashTelemetryBuffer to disk
-  CrashTelemetryBuffer.kt — 100-snapshot ring buffer of VehicleState; flushed on crash to JSON
-service/
-  CanDataService.kt       — Foreground service; WiFi/BLE-gated auto-reconnect; owns connection lifecycle
-                            Transport selected by connectionMethod (WiFi vs BLE) + adapterType (TCP vs WebSocket)
-                            Auto-record integration: starts/stops DriveRecorder on connect/disconnect (if setting enabled)
-  DriveRecorder.kt        — Room-backed drive recorder: start/stop/pause/resume, 1 Hz GPS + telemetry
-                            FusedLocationProviderClient @ 1 Hz; batch writes (30 points/flush); peak tracking
-  WeatherRepository.kt    — OpenWeatherMap /data/2.5/weather (BuildConfig.OPENWEATHER_API_KEY)
-  HudOverlayService.kt    — Floating HUD overlay (boost/RPM/oil temp); piggybacks CanDataService notification
-ui/
-  MainActivity.kt         — 7-tab Compose host (DASH/POWER/CHASSIS/TEMPS/MAP/DIAG/MORE)
-                            Binds CanDataService via LocalBinder; passes callbacks to child composables
-                            Location + BLE permissions; REC indicator + BT indicator in AppHeader
-                            Quick Mode Dock: tap MODE pill in status bar → dropdown drive mode selector
-                            WiFi coexistence banner: warns when BLE active but phone connected to adapter WiFi
-                            Navigation: HorizontalPager (swipe) + BottomNavBar overlay outside Scaffold
-                            MAP tab: pager swipe disabled while touching map (onMapTouched callback + mapTouched state)
-                            Scaffold uses contentWindowInsets=statusBars (content extends behind nav bar)
-                            hazeSource on content Box inside Scaffold (NOT outer Box — see Haze gotcha)
-                            enableEdgeToEdge with transparent navigation bar style
-  DashPage.kt              — DASH tab: RPM, boost, speed heroes + supporting data cells
-  PowerPage.kt             — POWER tab: AFR, spark advance, fuel trims, torque
-  ChassisPage.kt           — CHASSIS tab: AWD torque split, tire pressures, wheel speeds, CarDiagram
-  TempsPage.kt             — TEMPS tab: coolant, oil, intake, charge air, PTU, RDU temperatures
-  DiagPage.kt              — DIAG tab: DTC scan/clear, PID browser, DID prober, diagnostic export
-  MorePage.kt              — MORE tab: drive mode selector, perf timer, fuel economy, settings
-  CustomDashPage.kt        — Custom dashboard: user-configurable gauge grid from DashLayout
-  BottomNavBar.kt         — Custom bottom nav: 7 vector icons, frosted glass via Haze (hazeEffect),
-                            spring-animated neon indicator, stamped bevel gradient, pressClick + haptics
-                            Height: 38dp (icons) + sysNavPad (gesture area). Tokens.NavBarHeight = 38dp
-  DriveModeDock.kt        — Quick-access drive mode dock (N/S/T/D) with staggered entrance animation
-                            Drops down from header via AnimatedVisibility; auto-dismisses on success
-  AppSettings.kt          — SharedPreferences wrapper; prefs file: "openrs_settings"
-                            adapterType ("MEATPI_USB"/"MEATPI_PRO") + connectionMethod ("WIFI"/"BLUETOOTH")
-                            Legacy migration: "WICAN"→"MEATPI_USB", "MEATPI"→"MEATPI_PRO", "BLUETOOTH"(adapter)→USB+BLE
-                            BLE device prefs: saveBleDevice/getBleDeviceAddress/clearBleDevice
-                            rememberSectionExpanded() composable for persistent collapsible sections
-  UserPrefs.kt            — Observable prefs data class + unit-conversion helpers
-                            UserPrefsStore object: MutableStateFlow<UserPrefs>
-                            Fields: adapterType, connectionMethod, host, port, + all unit/UI prefs
-  Components.kt           — Shared composables: HeroCard (valueFraction glow), DataCell, BarCard,
-                            TireCard, GfCard, WheelCell, AfrCard, SectionLabel (animated chevron),
-                            NeonDivider, FocusRsOutline, tireTempColor()
-                            All cards use cardGlow() for ambient depth + CardBorder (0.5dp) borders.
-                            HeroCard glow scales with valueFraction (0=dormant, no accent glow).
-                            DataCell/BarCard values use AggressiveNum (Orbitron Bold).
-                            HeroCard uses plain HeroNum (instant display, no animation)
-  DesignTokens.kt         — Tokens object: PagePad, CardGap, SectionGap, InnerH/V, NavBarHeight(38dp),
-                            CardShape(12dp), HeroShape(14dp), CardRadius, HeroRadius, CardBorder(0.5dp)
-  Theme.kt                — Color tokens (brightness-scaled, see below), typography (Orbitron/JetBrains/ShareTech/Barlow)
-                            setBrightness(Float) / getBrightness() — 0.0=Night, 0.5=Day, 1.0=Sun
-                            7 base colors (Bg/Surf/Surf2/Surf3/Brd/Dim/Mid) are computed getters via lerp
-                            Typography: HeroNum (large Orbitron), AggressiveNum (mid-size Orbitron, 0.5sp spacing),
-                            MonoLabel (JetBrains Mono, 0.2sp spacing), MonoText (Share Tech Mono), UIText (Barlow)
-  BleDevicePickerDialog.kt — BLE device picker: scan filtered to 0xFFE0, RSSI bars, dark neon aesthetic
-                            Runtime BLE permission request (BLUETOOTH_SCAN + BLUETOOTH_CONNECT on API 31+)
-                            Unknown device hint: orange "not a known adapter" for non-WiCAN/MeatPi names
-                            Permission-denied UI state with retry button
-  SettingsSheet.kt        — Settings drawer: units, TPMS threshold, shift light, adapter, connection,
-                            reconnect, drives (auto-record, max saved), diag, theme picker (RS paint colours)
-                            Visibility section: NIGHT/DAY/SUN presets + continuous brightness slider
-                            2-way adapter picker (MeatPi USB / Pro) + connection method toggle (WiFi / Bluetooth)
-                            Accent left-bar titles, gradient section backgrounds, animated SegmentedPicker
-  anim/
-    EdgeShiftLight.kt     — Peripheral shift light: multi-zone edge glow overlay (breathing → fill → flash)
-                            Three phases keyed to shiftRpm: 70% breathing, 81% progressive, 95.5% flash
-    GlowModifiers.kt      — bloomGlow (double-layer radial) for connection dot,
-                            cardGlow (outer shadow + top specular) for ambient card depth
-    GForcePlot.kt         — 2D scatter plot: rectangular grid, corner brackets, auto-scaling axes,
-                            120-dot trail (blue→white age gradient), peak labels, RingBuffer history
-    Sparkline.kt          — Inline trend chart with glow line + live endpoint dot + gradient fill
-    StaggeredEntrance.kt  — StaggeredColumn: fade+slide-up with 40ms stagger delay per child
-    InteractionModifiers.kt — pressClick() modifier: clickable + scale-down press feedback combined
-    RingBuffer.kt           — Fixed-capacity generic ring buffer: push/toList/clear; used by GForcePlot
-    ShiftLightBar.kt        — Horizontal LED-style shift indicator: green→yellow→red fill, redline flash
-    CarDiagram.kt           — Focus RS wireframe with tire highlights at wheel positions
-  PidBrowserSection.kt    — DIAG tab: expandable FORScan catalog per module with coverage bar
-  DidProberSection.kt     — DIAG tab: interactive Mode 22 scanner for any ECU+DID
-  WhatsNewDialog.kt       — Version changelog dialog; shown on first launch after update
-  trip/
-    DrivePage.kt          — MAP tab: live mode (Google Maps + HUD + controls) + history mode (drive list)
-                            Hoists cameraPositionState; floating controls: color mode, map type, weather,
-                            zoom in (+), zoom out (−), locate/recenter (◎)
-                            onMapTouched callback: signals parent pager to disable swipe while map is touched
-    DriveMap.kt           — Google Maps Compose wrapper: 6 color modes (SPD/MODE/BOOST/THRTL/G-LAT/TEMP),
-                            start/finish flags, pause markers, peak markers (RPM/boost/lat-G/speed),
-                            zoom-to-fit, map type cycling, blue dot location, color legend
-update/
-  UpdateManager.kt        — In-app update orchestrator: check → download → install via GitHub Releases API
-  UpdateChecker.kt        — GitHub Releases API client; compares installed vs latest version per channel
-  AppVersion.kt           — Semver + RC/beta parsing and comparison for update eligibility
-  UpdateState.kt          — Sealed class: Idle / Checking / Available / Downloading / ReadyToInstall / Error
-```
+The per-file map of `android/app/src/main/java/com/openrs/dash/` is `.claude/rules/source-layout.md`, with the `ui/` folder
+in `.claude/rules/source-layout-ui.md`; Claude Code loads both when any file under `android/` is read or edited. It is not complete: list the folder for files it does not name.
 
 ## ECU Addresses
 
@@ -170,35 +24,53 @@ update/
 | FENG   | 0x727   | 0x72F    | extended                        |
 | RSProt | 0x731   | 0x739    | extended                        |
 | GFM    | 0x7D2   | 0x7DA    | default (DTC scanning only)     |
-| IPC    | 0x720   | 0x728    | scaffolded — not yet active     |
-| HVAC   | 0x733   | 0x73B    | scaffolded — not yet active     |
+| IPC    | 0x720   | 0x728    | not polled                      |
+| HVAC   | 0x733   | 0x73B    | not polled                      |
 
 ## Active CAN IDs (HS-CAN 500 kbps)
 
 ```
 0x010  steering angle (Motorola 15-bit + sign)
+0x040  SRS/airbag frame — byte2 bits 7:6 == 0xC0 → lamp ON (DigiCluster v1.0.73 reference)
 0x070  torque at trans (Motorola 11-bit bits 37-47, offset −500 Nm) + RS suspension button (byte7 bit7)
-0x076  throttle % (byte0 × 0.392)
-0x080  accel pedal (bits 0-9 LE × 0.1%), reverse (bit 5)
+0x076  throttle % (byte0 × 0.392) — ABSENT on some RS PCMs (the owner's car among them); use VehicleState.throttleOrPedalPct
+0x080  accel pedal (byte0 bits 1–0 + byte1, Motorola 1|10, × 0.1 %), reverse (byte0 bit 5)
 0x090  RPM (bytes 4-5) + baro (byte2 × 0.5 kPa)
 0x0C8  gauge brightness (bits 0-4), e-brake (byte3 bit 6), ignition (byte2 bits 3-6)
-0x0F8  oil temp (byte1−50°C), boost kPa absolute (byte5+baro), PTU temp (byte7−60°C)
+0x0F8  engine oil temp (byte7−60°C), boost (byte5, gauge — see the boost gotcha), PTU temp (byte1−50°C)
+       — one car, against ICM DID 0x6017 and PCM DID 0x070D (#229); the reverse of RS_HS.dbc's names; not validated on other
+         cars. Recorded drives: can-decoding.md, "Oil / PTU byte mapping"
 0x130  speed (bytes 6-7 BE × 0.01 kph)
+0x138  clutch pedal % (17|10 × 0.1) — decoded for diagnostics only; NOT shown on DRIVE (#225)
 0x160  longitudinal G (bits 48-57 LE)
 0x180  lateral G + yaw rate + vertical G
 0x190  wheel speeds FL/FR/RL/RR (4 × Motorola 15-bit × 0.011343 km/h)
-0x1A4  ambient temp from MS-CAN bridge (byte4 signed × 0.25°C)
+0x1A4  ambient temp from MS-CAN bridge — byte4 **UNSIGNED** × 0.25°C (DigiCluster v1.0.46 fix); > 55°C rejected (#185)
 0x1B0  drive mode nibble (byte6>>4); combine with 0x420 to distinguish Sport vs Track
-0x1C0  ESC mode (2-bit at bit position 10)
-0x225  launch control engaged (byte5 bit3)
+0x1C0  ESC setting (2-bit at bit position 10): 0 Normal, 1 Off, 2 Sport; 3 unrecognized → unknown (#125, #288;
+       can-decoding.md, "ESC names and raw 3"); while unknown the app sends no ESC command (owner decision, #288)
+0x225  launch control (byte5 bit3) — MS-CAN per DigiCluster, never seen in an HS capture; diagnostics only, never on
+       screen (#289)
 0x230  gear (4-bit) — does NOT broadcast on this car
 0x252  brake pressure (12-bit Motorola)
-0x2C0  AWD left/right torque (12-bit each at bits 0, 12)
+0x2C0  AWD actual left/right torque Nm — RS_HS.dbc AWDmsg02 19|12 / 51|12 Motorola (MSB-first 20 / 52); requested L/R at
+       3|12 / 35|12 not decoded; drivetrain reference point undocumented (#226). The DBC excerpt in
+       android/app/src/test/resources/dbc/ checks the extraction arithmetic only, not the physical meaning. Front/rear %
+       is WITHDRAWN everywhere (not a physical split); saved dashboard cells read "WITHDRAWN …"
+       (`DashLayout.WITHDRAWN_FIELDS`), never deleted
+0x2D8  start-stop state (byte0 bit7) — flips once per 0x260 byte0 bit0 start-stop press (one car, stationary, #642); set =
+       start-stop switched off (the button lit in the owner's car check; Ford's general Focus manual: a lit switch = off).
+       Not checked on a car where start-stop runs. DIAG shows it raw (SET / CLEAR)
 0x2F0  coolant + intake air temp (10-bit each)
+0x300  battery/charging fault — reserved; bit mapping unknown
 0x340  PCM ambient (byte7 signed × 0.25°C) — NOT TPMS
-0x360  odometer (bytes [3:5] 24-bit BE) + engine status (byte0)
+0x360  odometer (bytes [3:5] 24-bit BE) + engine state (byte7; one car, #328) — byte0 is NOT an engine status
+       (can-decoding.md, "0x360 engine state is byte 7")
 0x380  fuel level (Motorola 10-bit × 0.4%, clamped 0-100)
-0x420  drive mode detail + launch control flag (byte6/7, ~600 ms broadcast; bit0=0→Sport, bit0=1→Track)
+0x420  drive mode detail + launch control flag (byte6/7, ~600 ms broadcast; bit0=0→Sport, bit0=1→Track). Byte 6 bit 2
+       (DBC LaunchControlStatus, unverified against the cluster) is the only source of "LC" (connection-link.md, "Launch
+       control has one rule", #289)
+0x435  per-zone airbag status — **INTENTIONALLY NOT DECODED**: crosstalks with passenger-occupancy and false-triggers SRS lamp (DigiCluster v1.0.73)
 ```
 
 ## VehicleState Rules
@@ -206,15 +78,16 @@ update/
 **Sentinel values:**
 - `-99.0` = not yet received — temps (coolant, oil, tires, charge air, PTU, RDU, cabin, etc.)
 - `-1.0` / `-1L` = not yet polled — OBD scalars (oilLife, tirePressures, odometer, batterySoc, etc.)
+- `sparkAdvance` = `-99.0` until received — negative advance is valid (#205)
 - `0L` = not yet received — timestamps (tpmsLastUpdate)
-- `null` = unknown — Boolean? fields (rduEnabled, pdcEnabled, fengEnabled, lcArmed, assEnabled, IPC/HVAC warning lamps)
+- `null` = unknown — Boolean? fields (rduEnabled, pdcEnabled, fengEnabled, lcArmed, assEnabled, escOffButtonPressed, IPC/HVAC warning lamps)
 
 **Rules:**
 - VehicleState is **immutable** — always `.copy(...)`, never mutate directly
 - `CanDecoder.decode()` returns `null` if data is too short — callers must null-check
 - `CanDecoder.resetSessionState()` MUST be called on every new connection (resets modeDetail420 + has420Arrived)
 - `genericValues: Map<String, Double>` — populated by PidRegistry for catalog DIDs without a dedicated field
-- HVAC/IPC fields in VehicleState are scaffolded (v2.2.5) but not yet reliably populated
+- HVAC/IPC fields in VehicleState are scaffolded and not reliably populated — treat them as unknown
 
 ## OBD Mode 22 Response Layout
 
@@ -229,227 +102,162 @@ data[5] = B5,  data[6] = B6 …
 
 ## Known Gotchas
 
-- `0x340` is PCMmsg17 (PCM ambient temp), **NOT** a TPMS broadcast — TPMS only via BCM Mode 22 DIDs 0x2813/14/15/16
-- Drive mode needs **both** `0x1B0` (nibble) **AND** `0x420` (bytes 6-7) — `0x1B0` alone cannot distinguish Sport from Track. **Polarity: bit0=0→Sport (0xCC), bit0=1→Track (0xCD).** Button cycle order: Normal→Sport→Track→Drift
-- Skip `0x1B0` frames where byte4 ≠ 0 (button-event transition frames; steady-state has byte4 == 0)
-- `0x230` (gear) and `0x3C0` (battery voltage) do **NOT** broadcast on this car — battery from PCM DID 0x0304. Gear is estimated from RPM/speed in `VehicleState.derivedGear`
-- **Gear detection dual final drive** — MMT6 has final drive 4.063 (gears 1-4) and 2.955 (gears 5-6). Official ratios from 2016 Ford Focus RS Owner's Manual p242. The `GEAR_FACTOR` constant uses 3.82 in the denominator but thresholds are calibrated against the true overall ratios — do not recalibrate with a single final drive
-- `boostKpa` is **absolute** pressure (not gauge) — gauge pressure = `boostKpa − 101.325`
-- TPMS PID `0x280B` is multi-frame ISO-TP — send `BCM_FLOW_CONTROL` after receiving First Frame
-- Extended session (`0x10 0x03`) required before: RDU_STATUS (AWD 0x703), PDC (PSCM 0x730), FENG (0x727), RSProt (0x731)
-- Firmware drive mode is **hybrid scroll-then-wait** (v1.61+) — pre-calculates scroll count, sends all presses open-loop, waits up to 6s for auto-confirm. Do NOT revert to closed-loop press-and-poll (v1.6 bug) or pure open-loop press counting (v1.5 bug). The Focus RS mode selector GUI requires ~4s of inactivity to auto-confirm — CAN does not update during scrolling
-- Firmware REST POST `/api/frs` returns `{"ok":false,"busy":true}` when a drive mode change is in progress — app must handle this
-- `fengTimedOut` / `rsprotTimedOut` = true after 3 failed probe cycles — do not suggest retrying indefinitely
-- **Drive mode cold-start gate** — `has420Arrived` flag in CanDecoder prevents Sport/Track resolution until the first `0x420` frame is received. Without this gate, `0x1B0` nibble=1 resolves against stale `modeDetail420` default during the 0-600ms blind window after connection, causing wrong mode flashes. The drive mode confirmation loop in MorePage adds a 2s post-command settling delay, a 15s timeout, and auto-correction if the car lands on the wrong mode (sends a corrective command automatically).
-- Android 10+ silently routes new sockets through cellular when WiFi has no internet — `WiFiFirmwareApi` uses `Network.socketFactory` via `ConnectivityManager` to force all traffic on WiFi. BLE transport avoids this entirely (not a "network" in Android's routing model)
-- **BLE 0xFFE0 UUID is NOT unique to WiCAN** — many cheap BLE peripherals (SP105E LED controllers, HM-10 clone modules) advertise the same 0xFFE0 service with FFE1/FFE2 characteristics. The BLE scan filter passes them through. `BleDevicePickerDialog` shows an orange "not a known adapter" hint for unrecognized device names. `SlcanConnection` has a 3s SLCAN handshake that rejects non-SLCAN devices before declaring Connected
-- **BLE auto-reconnect** — `autoConnect=true` on `connectGatt()` after first successful connection. Android handles reconnection when device returns to range. 15s timeout covers slow auto-reconnect; on timeout, `SlcanConnection` retry logic takes over
-- **BLE MTU** — `requestMtu(247)` requested after service discovery. If `requestMtu()` returns false (unsupported), proceeds with 23-byte default. SLCAN frames mostly fit; longer frames arrive as multiple BLE notifications and are reassembled by `lineBuffer`
-- **BLE permissions must be requested at scan time** — `BleDevicePickerDialog` handles runtime permission requests (BLUETOOTH_SCAN + BLUETOOTH_CONNECT on API 31+). Do NOT rely solely on `MainActivity.onCreate()` permission requests — the user may switch to Bluetooth after app startup. `BleDeviceScanner.startScan()` also has a SecurityException safety net
-- **Foreground service start from background** — `CanDataService.startConnection()` wraps `goForeground()` in try/catch because WiFi/Bluetooth callbacks can fire when the app is backgrounded. `MainActivity.startSvc()` also catches `ForegroundServiceStartNotAllowedException`
-- **Brightness colors are computed getters** — `Bg`, `Surf`, `Surf2`, `Surf3`, `Brd`, `Dim`, `Mid` in Theme.kt are `val ... get() = lerp(base, bright, brightness)` backed by `mutableFloatStateOf`. They are NOT static vals. Compose snapshot system tracks reads automatically. Call `setBrightness()` to change; all composables recompose. Do not cache these colors in non-composable contexts
-- **MAP tab camera state is hoisted** — `cameraPositionState` lives in `DrivePage`, passed to `DriveMap` as a parameter. This allows DrivePage to control zoom and recenter. Google Maps native My Location button is disabled; custom `◎` button replaces it
-- **Navigation swipe + MAP tab isolation** — `HorizontalPager` with swipe between all tabs. MAP tab (page 4): pager swipe is dynamically disabled while the user touches the map area via `onMapTouched` callback from `DrivePage` → `mapTouched` state → `userScrollEnabled = !(selectedTab == 4 && mapTouched)`. `nestedScroll` does NOT work for this — Google Maps is an `AndroidView` that doesn't dispatch Compose nested scroll events. The `pointerInput` on the map Box monitors (does NOT consume) touches. Google logo cannot be removed (Maps Platform ToS requirement)
-- **Haze frosted glass placement** — `hazeSource` MUST be on the content composable (inside Scaffold), NOT on a parent Box that also contains the `hazeEffect` composable (BottomNavBar). If hazeEffect is inside the hazeSource tree, blur fails silently with no error. Also: Haze tint with `Bg.copy(alpha > 0.5f)` on a dark theme makes blur invisible — start at 0.0 and increase
-- **Bottom nav bar insets** — `Scaffold(contentWindowInsets = WindowInsets.statusBars)` drops the bottom inset so content extends behind the nav bar overlay. `enableEdgeToEdge(navigationBarStyle = SystemBarStyle.dark(TRANSPARENT))` removes the system nav bar scrim. Pages add `Tokens.NavBarHeight` as bottom scroll padding
+The gotchas live in `.claude/rules/` as path-scoped Claude Code rules, one file per area. In Claude Code each file loads on
+demand when a file matching its `paths:` globs is read or edited; the globs start with `**/` so they also match from a
+workspace that holds this repository in a subfolder. Whether they load by themselves depends on the session, so open
+every file whose globs match a file you will touch before the first edit, even where it may already have loaded. Rules
+for editing them:
 
-## Theme Colors
+- A new gotcha goes at the end of its area's file as `- **Title** — rule`; a cross-cutting one goes to
+  `android-general.md`. An entry states the rule, its reason and the test or issue that holds the evidence. Dates, commit
+  ids, measurements and the story of the fix go to the issue; status ("pending", "undecided", "follow-up") is written as
+  the decision or a pointer to the issue that holds it.
+- When an entry's facts change (a decision landed, a mapping was confirmed), correct the entry in a commit whose message
+  names each corrected line. Restructuring an entry without changing its meaning (splitting it into sub-bullets, removing
+  history) is a docs change of its own, read by QA against the old text line by line.
+- A rule loads through the file tools (Read / Write / Edit, or `cat` / `head` of one file); a `git diff` or `git show` loads
+  nothing — when reviewing a change that way, read the area's rule file explicitly first.
+- Keep every rules file under 40,000 characters (`wc -m`): the Claude Code docs give that as the per-file limit for
+  path-scoped rules and subdirectory CLAUDE.md files on a 200K context window (150,000 on 1M) — split an area into two
+  files rather than trim it.
+- The ECU / CAN ID tables, VehicleState rules and the Mode 22 layout above stay in this file: every session needs them.
+- A rule file holds what no check enforces (the owner's decision, best-practices talk list item 3). A rule that a unit
+  test or a CI check fails on when it is broken is not kept here: the test is the rule, and its name and KDoc carry the
+  reason. An entry stays when its rule binds code not yet written ("any new writer …"), when it records evidence or an
+  unverified point (hardware, emulator-only, a source read but not run), when an owner decision behind it is not in a
+  test, or when `CODING_STANDARDS.md` points at it.
+- `CODING_STANDARDS.md` points at rule-file entries by file and title, and the CI reviewer reads the entry a standard
+  points to. Renaming or removing an entry it reaches changes a review rule: change `CODING_STANDARDS.md` in
+  the same round (it is a twin, see "Branch / Release Workflow").
 
-Bg/Surf/Surf2/Surf3/Brd/Dim/Mid are brightness-scaled via `lerp(Night, Sun, brightness)`.
-Frost, accents, and semantic colors (Ok/Warn/Orange) are fixed.
-
-```
-Night (0.0):  Bg #05070A  Surf #0A0D12  Surf2 #0F141C  Surf3 #141B26  Brd #162030  Dim #547A96  Mid #7A9AB8
-Sun   (1.0):  Bg #1A2535  Surf #1F2A3A  Surf2 #253445  Surf3 #2B3A4E  Brd #2E4560  Dim #8AAABB  Mid #B0D0E8
-Frost   #E8F4FF   Dim     #547A96   Mid    #7A9AB8   Brd    #162030
-Accent  #0091EA   AccentD #006DB3   Orange #FF4D00   Ok     #00FF88   Warn #FFCC00
-```
-
-RS paint themes (`themeId`): `cyan`=Nitrous Blue, `red`=Race Red, `orange`=Deep Orange,
-`grey`=Stealth Grey, `black`=Shadow Black, `white`=Frozen White
-
-## AppSettings Defaults
-
-```
-Speed: MPH  |  Temp: °F  |  Boost: PSI  |  Tire: PSI  |  TireLowPsi: 30
-MeatPi USB (C3): 192.168.80.1:80 (WebSocket)    MeatPi Pro (S3): 192.168.0.10:35000 (TCP)
-ScreenOn: true  |  AutoReconnect: true  |  MaxDiagZips: 5
-AdapterType: "MEATPI_USB"  (alt: "MEATPI_PRO")
-ConnectionMethod: "WIFI"  (alt: "BLUETOOTH")
-EdgeShiftLight: false  |  EdgeShiftColor: "accent"  |  EdgeShiftIntensity: "high"  |  EdgeShiftRpm: 6800
-AutoRecordDrives: false  |  MaxSavedDrives: 50
-UpdateChannel: "stable"  (alt: "beta")
-Brightness: 0.0  (0.0=Night, 0.5=Day, 1.0=Sun)
-Prefs file: "openrs_settings"
-```
-
-**Adapter vs connection method:** `adapterType` identifies the hardware (determines protocol: WebSocket for USB, TCP for Pro). `connectionMethod` selects the transport (WiFi or BLE GATT). Both adapters support both WiFi and Bluetooth.
+| File | Area | Loads when a matching file is read / edited |
+|---|---|---|
+| `source-layout.md` | Source Layout (the android/ source map, every folder but `ui/`) | any file under `android/` |
+| `source-layout-ui.md` | Source Layout, the `ui/` folder | any file under `android/` |
+| `android-general.md` | Android, any file | any file under `android/app/src/` |
+| `can-decoding.md` | CAN decoding and VehicleState | `CanDecoder.kt`, `VehicleState.kt`, `DemoSimulator.kt`, `PullTracker.kt`, `Knock*.kt`, `data/Drive*.kt`, `OilPtuMapping*`, `DriveRecorder.kt`, their tests, `test/resources/dbc/` |
+| `obd-polling.md` | OBD Mode 22 polling, decoders and freshness | `Obd*.kt`, `PcmPollSchedule.kt`, `PidRegistry.kt`, `NrcTracker.kt`, `CanDecoder.kt`, `SlcanConnection.kt`, `CanDataService.kt`, `ObdMerge.kt`, `FreshnessGate.kt`, `VehicleState.kt`, `*ModeProvenance*`, `PowerPage.kt`, `CustomDashPage.kt`, the PID assets, their tests |
+| `boost.md` | Boost / TIP rule (#207) | any `*Boost*` file, `DrivePage.kt`, `CustomDashPage.kt`, `HudOverlayService.kt`, `DriveRecorder.kt`, `KnockScatter.kt`, `KnockCapture.kt`, `ui/trip/`, `web/src/lib/boost.ts` |
+| `connection-link.md` | Connection, SLCAN link, service ownership, firmware commands | `Slcan*.kt`, transports, `AdapterProbe.kt`, `AdapterNetworkFinder.kt`, `ReceptionStall.kt`, `ObdResponseParser.kt`, `PidRegistry.kt`, `FirmwareApi.kt`, `DriveCommand.kt`, `EscCommand.kt`, `CanDataService.kt`, `Link*.kt`, `ConnectionSetup.kt`, `CanDecoder.kt`, `ObdMerge.kt`, `DemoSimulator.kt`, `ModeStage*.kt`, `MorePage.kt`, `SettingsSheet.kt`, `BleDeviceDraft.kt`, `MainActivity.kt`, `ObdConstants.kt`, `ForegroundController.kt`, `firmware/`, their tests |
+| `ble.md` | BLE GATT transport and picker | `Ble*.kt`, `BleDevicePickerDialog.kt`, `SlcanConnection.kt`, `*Ledger*`, `WriteOutcome.kt`, their tests |
+| `recorder-trip.md` | Drive recorder, laps and the TRIP tab | `DriveRecorder.kt`, `data/Drive*.kt`, lap files, `ui/trip/` (incl. `TripPage.kt`), `TripPreview.kt`, `MainActivity.kt`, `DriveExportBuilder.kt`, their tests |
+| `diagnostics.md` | DTC scans, DID prober, diagnostic export | `diagnostics/`, `DiagPage.kt`, `SlcanConnection.kt`, `*Ledger*`, `CanDataService.kt`, `DidProberSection.kt`, `PidBrowserSection.kt`, `data/Dtc*.kt`, their tests |
+| `ui-compose.md` | Compose UI (layout, theme, navigation) | any file under `ui/` or `res/`, `HudOverlayService.kt` |
+| `thermal.md` | Thermal readiness, temperature freshness, drive thermal record | any `*Thermal*` file, `TempsPage.kt` (home of `TempAvail`), `ChassisPage.kt`, `DrivePage.kt`, `DriveRecorder.kt`, their tests |
+| `demo-mode.md` | Demo mode (debug builds) | any file under `com/openrs/dash/` (its rules bind every writer of live telemetry) |
+| `build-release.md` | Build, release identity, CI, private builds, test runtime; RCs, nightlies, stable, the release checklist, changelog format, release notes | Gradle files, `android/scripts/`, `android/CHANGELOG.md`, `android/changelog.d/`, `robolectric.properties`, `update/`, `BuildInfo*`, `*Version*`, `.github/workflows/` |
+| `sapphire.md` | Sapphire, the web dashboard | any file under `web/` |
 
 ## Assets
 
 ```
-android/app/src/main/assets/pids/combined_catalog.json   — 136 KB merged PID catalog
-android/app/src/main/assets/pids/forscan_modules.json    — 185 KB FORScan catalog (1,149 PIDs)
-android/app/src/main/res/raw/dtc_database.json           — 873-code Ford DTC descriptions
+android/app/src/main/assets/pids/combined_catalog.json   — merged PID catalog
+android/app/src/main/assets/pids/forscan_modules.json    — FORScan catalog
+android/app/src/main/res/raw/dtc_database.json           — Ford DTC descriptions
 android/app/src/main/res/raw/google_map_style_dark.json  — Google Maps dark style (openRS_ palette)
-android/app/src/main/res/raw/map_style_dark.json         — Legacy OSMDroid dark map style (unused)
 ```
 
-Regenerate catalogs: `python3 android/scripts/gen_forscan_catalog.py`
+Regenerate the FORScan catalog: `python3 android/scripts/gen_forscan_catalog.py` (writes forscan_modules.json only)
 
 ## Build
 
 ```bash
 cd android
 ./gradlew assembleDebug                    # → openRS_v{ver}-staging-debug.apk
-./gradlew assembleRelease                  # → openRS_v{ver}.apk  (main release)
-./gradlew assembleRelease -PrcSuffix=rc.5  # → openRS_v{ver}-rc.5.apk
-./gradlew test                             # 327 unit tests across 11 files
-bash scripts/install-debug.sh              # quick build + ADB install + launch
+./gradlew assembleRelease                  # → openRS_v{releaseName}.apk (e.g. openRS_v2.2.7-rc.7.apk; set in app/build.gradle.kts)
+./gradlew test                             # unit tests, both variants
+./gradlew lint                             # report: app/build/reports/lint-results-debug.txt
+bash scripts/install-debug.sh              # quick build + ADB install + launch (extra args → am start)
 ```
 
-Requires `android/local.properties` (`OPENWEATHER_API_KEY=...`) and `android/keystore.properties` for release signing.
-Version display format: `openRS_ v2.2.6` or `openRS_ v2.2.6-rc.1` (set via `-PrcSuffix=rc.1`).
-RC builds MUST use `-PrcSuffix` so the APK filename reflects the RC version.
+### Emulator / demo-mode workflow
+
+```bash
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+export PATH="$PATH:$HOME/Library/Android/sdk/platform-tools"     # adb is not on PATH by default
+adb devices -l                                                  # the running emulator's serial
+
+cd android
+bash scripts/install-debug.sh                     # build → install → cold-start (normal, auto-connects)
+bash scripts/install-debug.sh --es demo driving   # same, but straight into demo mode
+# APK: app/build/outputs/apk/debug/openRS_v<releaseName>-staging-debug.apk   App ID: com.openrs.dash.debug
+
+# Control a running debug app (onNewIntent needs --activity-single-top):
+adb shell am start --activity-single-top -n com.openrs.dash.debug/com.openrs.dash.ui.MainActivity --es demo warning
+#   demo = idle | driving | warning | loss | cooldown | launch | pause | reset | off
+#   demo = at:<seconds> — replay the current scenario and pause at that time (repeatable screenshot frames;
+#          DRIVING at:9.5 = mid-pull 3rd gear, at:2.5 = idle on the brake; WARNING at:50 = all alerts)
+#   demo = collapse | expand — fold the control strip to a 2 dp amber line (header DEMO pill toggles it too)
+#   trippreview = history | selected | recording | paused | summary | compare | replay | export | off — TRIP with in-memory sample drives
+#          summary:N — sample drive N's summary (thermal records: 1 Custom · 2 STREET → RACE · 3 TRACK · 4 legacy · 5 none ·
+#          6 early record: START missing, END above the peak → "—")
+#          recording:N — a recording with N recent points at 1 Hz (recording:3600 = #520's hour-long drive)
+#          (demo/TripPreview.kt; negative ids, every write path no-ops for them; nothing reaches Room)
+# Smaller phone check: adb shell wm size 1080x2160 && adb shell wm density 480  (360×720 dp; `reset` both after)
+# Cold start with an extra: am start -S -n … --es demo idle   (without -S the intent is only brought to front)
+```
+
+In demo mode the header pill always says DEMO (`DEMO · RCN` during LOSS) — never drop the simulation label.
+
+On a pull request, the label `emulator-smoke` runs the same demo-mode walk on an API 36 emulator in GitHub Actions
+(`.github/workflows/emulator-smoke.yml`, `android/scripts/demo-smoke.sh`; `.claude/rules/build-release.md`), reports TRIP's
+frame timing against DRIVE's (#520) and keeps demo screenshots as a 7-day run artifact.
+
+Keys: `android/local.properties` (`MAPS_API_KEY`, `OPENWEATHER_API_KEY`) or the same names in the environment — optional for
+local builds (#235); `android/keystore.properties` for release signing.
+Version display format: `openRS_ v<releaseName> · Build <versionCode>` (Settings) — the release name comes from
+`app/build.gradle.kts` (see the Release identity gotcha).
 
 ## Tests
 
-```
-android/app/src/test/java/com/openrs/dash/
-  CanDecoderTest.kt           — 75 tests: all 23 CAN ID decoders (incl. 0x225 LC engaged, 0x070 suspension button)
-  ObdResponseParserTest.kt    — 48 tests: PCM/BCM/AWD/PSCM/FENG/RSProt DIDs (incl. spark advance, charging voltage)
-  DriveStateTest.kt           — 39 tests: fuel economy, averages, haversine, peaks, sentinels
-  VehicleStateTest.kt         — 31 tests: conversions, AWD split, peaks, TPMS, RTR
-  AppVersionTest.kt           — 30 tests: version code/name, RC suffix, build config
-  DtcScannerTest.kt           — 28 tests: SAE J2012 DTC decoding, UDS status bit priority, payload parsing
-  SlcanParserTest.kt          — 20 tests: standard/extended frames, error cases
-  PidRegistryTest.kt          — 18 tests: catalog loading, DID lookup, fallback decoding
-  UserPrefsTest.kt            — 16 tests: conversion math (temp, speed, boost, tire), sentinel edge cases
-  IsoTpBufferTest.kt          — 12 tests: SF/FF/CF reassembly, edge cases
-  RingBufferTest.kt           — 10 tests: capacity, overflow, iteration
-```
+Unit tests live in `android/app/src/test/java/com/openrs/dash/` (JVM, plus Robolectric on SDK 35 for the Room-backed tests) and
+in `web/src/` (`*.test.ts`, `*.test.tsx`) for Sapphire. Run one class with `./gradlew test --tests '*ClassName*'`. For the
+per-class catalog, list the folder.
+
+Screenshot tests of the main screens (Roborazzi, debug only) live in `android/app/src/testDebug/`; every `./gradlew test`
+compares them. Re-recording after a layout change: `.claude/rules/ui-compose.md`, "Screenshot goldens".
+
+Counts are not kept here. To count: `./gradlew clean test lint --no-build-cache` on Temurin 17 (a plain run can restore
+results from the Gradle build cache); one test is skipped by decision (`#251 outlier policy`). Sapphire:
+`web/node_modules/.bin/vitest run` and `tsc -b`.
+
+## Issue tracking and field evidence
+
+- When a new defect, safety-sensitive control ambiguity, or unresolved telemetry discrepancy is found, search open *and closed* issues, then update the matching issue or file a narrowly scoped one. Do this at triage, even when it came up during an RC. A private evidence note alone does not complete triage.
+- Record the build/source, transport, expected vs observed behavior, evidence class (owner report, captured, reproduced, or hypothesis), priority, component, verification owner and acceptance test. Use only sanitized facts on GitHub. Keep raw captures, human/device identifiers, routes and secrets local.
+- If GitHub writes are unavailable or not yet approved, keep a private pending ledger; reconcile each entry to an actual issue URL and status as soon as access returns. Do not report drafts as filed. Link issues in fixes, regression evidence and changelog. Carry unresolved work into the next milestone; close only the shipped and verified scope.
+- For vehicle controls, a matching broadcast after a request is an observation, not proof of causation when factory controls or another client could have set that state.
 
 ## Branch / Release Workflow
 
 ```
-feature/* → staging → main          (code, tests, android/CHANGELOG.md)
+feature/* → staging → main          (code, tests, android/changelog.d/ fragments)
 docs/*    → main    (direct)        (README.md, assets/, docs/, firmware/README.md)
+                                    CLAUDE.md, .claude/rules/ and GLOSSARY.md follow the code route (staging)
 Release tags: android-v*  (triggers CI signing + GitHub Release)
-Rolling RC: one pre-release per version stream; tag/APK updated in place as RCs progress
+RCs: one pre-release per RC tag (android-v<ver>-rc.N), tagged on staging; stable tags on main; rc.8 is the last RC
+Nightlies (#363): android-v<ver>-nightly.YYYYMMDD, from staging's tip
 ```
 
-Docs branches skip staging entirely — branch from main, PR to main.
-Never route README.md, assets/, or docs/ through staging.
+**main** carries stable Android and Sapphire; nightlies build from staging's tip. Sapphire reaches main `web/`-only.
 
-**Release checklist (staging → main):**
-1. Scan open GitHub issues for any fixed by commits in the release (`gh issue list --state open` vs commit history)
-2. Close standalone issues that shipped — comment with commit SHA
-3. Update umbrella issue checklists — check off shipped sub-items with version annotation
-4. Close umbrella issues only when ALL sub-items are checked off
-5. Add/update `versionHighlights` entry in `WhatsNewDialog.kt` for the new version — dialog falls back to the latest entry if missing, but every release should have its own highlights
+`CODING_STANDARDS.md` (the standards `.github/workflows/claude-review.yml` reviews against) is kept byte-identical on
+staging and main: a change lands on both in one round (two PRs), or on staging alone with main taking it at stable.
 
-**Stable release cleanup (run as the FINAL step before reporting "shipped"):**
-6. **Delete superseded RC pre-releases AND their tags:**
-   ```
-   gh release delete android-v{ver}-rc.{N} --yes --cleanup-tag
-   gh release delete fw-usb-v{ver}-rc.{N}  --yes --cleanup-tag   # if firmware RC shipped
-   gh release delete fw-pro-v{ver}-rc.{N}  --yes --cleanup-tag   # if firmware RC shipped
-   ```
-   `--cleanup-tag` removes the rolling-RC git tag so it doesn't linger.
-7. **Mark the Android release as Latest** (NOT firmware — most users only care about the app):
-   ```
-   gh release edit android-v{ver} --latest
-   ```
-   GitHub auto-marks the most recently published release as Latest. If firmware was the last to publish, you MUST override or the app appears stale on the repo landing page.
-8. **Verify with `gh release list --limit 10`:** no `Pre-release` rows for this version, Android shows `Latest`, no orphaned RC tags. If the user has to point this out, the release flow was incomplete.
+Commits carry the committer's GitHub noreply e-mail (`<id>+<login>@users.noreply.github.com`). The owner's account blocks
+pushes that would publish a private address (GH007), and fixing that afterwards means rewriting commits. The Commit
+identity check (`.github/workflows/commit-identity.yml`) fails a pull request whose new commits are not the owner's
+noreply identity or carry a `Claude-Session:` line.
 
-## Changelog Format (`android/CHANGELOG.md`)
+Release procedures, the release checklist, the changelog format and release notes: `.claude/rules/build-release.md`.
+Release facts live in `android/CHANGELOG.md` and on the Releases page, open work in the issue tracker; this file takes no
+dated status or work-log entries.
 
-Every release follows the same structure. Consistency matters — do not deviate.
+Docs branches (root `README.md`, `assets/`, `docs/`) branch from main and PR to main, never through staging. `CLAUDE.md`,
+`.claude/rules/` and `GLOSSARY.md` describe the code on staging, so they take the code route, and a change that makes one
+of them wrong corrects it in the same branch. Documentation under `android/` that describes a code change travels with
+that code (`android/README.md` and `android/CONTRIBUTING.md` included).
 
-**Entry template:**
-```
-- **Short title** — Description of what changed and why. ([#N](https://github.com/klexical/openRS_/issues/N))
-```
+## Sapphire (`web/`)
 
-**Rules:**
-1. **Sections** — use only these four, in this order: `Added`, `Fixed`, `Changed`, `Removed`. No synonyms (not "Improved", "Refactored", "Stability", "Performance").
-2. **RC sub-sections** — append `(rc.N)` to the section header when a version has multiple RCs: `### Fixed (rc.3)`. Add a short label after the RC number for context: `### Added (rc.4 — visual polish)`.
-3. **Issue links are mandatory** — every entry that originated from or addresses a GitHub issue MUST end with the issue link: `([#N](url))`. If it addresses a sub-item in an umbrella issue, use: `(addresses [#N](url))`. Entries for bugs found and fixed within the same RC (no issue exists) are exempt.
-4. **One format for links** — always `[#N](https://github.com/klexical/openRS_/issues/N)`. Never bare `(#N)`, never `Fixes #N` or `Addresses sub-item in #N` inline.
-5. **Entry length** — 1-3 sentences. Lead with what changed, then why. Include the file/class name when it helps locate the change. Do not write paragraphs — the commit message has the full detail.
-6. **Never shorten or rewrite previous RC entries** — when adding a new RC section, append it. Do not edit, condense, or rephrase entries from earlier RCs.
-7. **Every fix shipped in a commit gets a changelog entry** — if a commit touches code that fixes something, it goes in the changelog, even if the commit's primary purpose was a feature.
-
-## GitHub Release Notes
-
-Release notes are a **condensed highlight reel**, not a copy of the changelog.
-
-**Format:**
-- "What's new in rc.N" — bullet list of user-facing highlights (1 line each, no implementation details)
-- "Previous RCs" — one-liner per prior RC summarizing its theme, with issue links
-- "Testing notes" — quick checklist of what to verify
-- Link back to `android/CHANGELOG.md` for full detail
-
-**Rule:** `CHANGELOG.md` is the authoritative record. Release notes summarize it. Never put detail in release notes that isn't in the changelog.
-
-## Sapphire — Web Analytics Dashboard (`web/`)
-
-Post-session analysis dashboard replacing the old Mission Control HTML export.
-Named after the Ford Sierra Sapphire RS Cosworth + Nitrous Blue gemstone connection.
-
-**Tech stack:** Vite + React 19 + TypeScript + Tailwind CSS + Recharts + Zustand.
-Pure client-side (no server). Deployed as static files to GitHub Pages.
-
-**Data contract:** Android app exports ZIP → user imports into Sapphire via drag-and-drop.
-ZIP contains: `trip_*.csv`, `diagnostic_detail_*.json`, `diagnostic_summary_*.txt`, `did_probe_*.csv`.
-Sapphire parses these and stores sessions in browser IndexedDB.
-
-**Design:** Dark "Void" aesthetic matching the openRS_ in-app palette. Nav rail + panel layout.
-
-```
-web/
-  src/
-    components/
-      layout/          — Shell, NavRail, Header
-      panels/          — DashboardPanel, TripPanel, DiagnosticsPanel, ComparePanel,
-                         SessionsPanel, ImportPanel, SettingsPanel
-      charts/          — TimeSeriesChart, GpsMap, ComparisonChart, GaugeChart, Sparkline,
-                         ModeTimeline (Recharts + Leaflet)
-      ui/              — MetricCard, SectionLabel, SearchBar, ExportDropdown, DeltaCard,
-                         TpmsSummaryCard, EmptyState
-    store/
-      index.ts         — Zustand store (sessions, panels, compare, nav)
-      settings.ts      — Settings store (units, theme) — localStorage persisted
-    lib/
-      import.ts        — ZIP import pipeline (drive_*.csv + drive_summary_*)
-      db.ts            — IndexedDB (idb) CRUD
-      format.ts        — Formatters + useUnitFormatters() hook
-      units.ts         — Metric/imperial conversion (speed, distance, temp, boost, tire, fuel)
-      export.ts        — CSV/JSON session export + browser download
-      compare.ts       — Multi-session KPI deltas + time normalization
-      mapColors.ts     — GPS map color mode thresholds
-    styles/            — Design tokens (openRS_ palette)
-    types/             — Session, trip, diagnostic, vehicle state types
-```
-
-```bash
-cd web
-pnpm install                  # install dependencies
-pnpm dev                      # local dev server (Vite)
-pnpm build                    # production build → dist/
-pnpm preview                  # preview production build
-```
-
-Old `MissionControlHtmlBuilder.kt` + `mission_control.html` remain as a "lite" fallback
-until Sapphire reaches feature parity.
-
-## Near-Horizon Work
-
-```
-2.1  Knock event logger       — KR cyl 1-4 (0x03EC-EF) scatter plot: RPM vs boost
-2.2  Fuel trim drift tracker  — STFT (PID 0x06) + LTFT (PID 0x07) per session, line chart
-2.3  Boost target vs actual   — TIP desired/actual, WGDC (0x0462), boost across RPM sweep
-```
-
-See `docs/feature-roadmap.md` for full pipeline.
+The Sapphire web dashboard's guidance (data contract, design, scripts, testing notes, the staging ↔ main merge runbook) is in `.claude/rules/sapphire.md`.
