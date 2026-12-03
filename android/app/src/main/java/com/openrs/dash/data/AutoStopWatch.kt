@@ -6,7 +6,7 @@ package com.openrs.dash.data
  * flip with every press, so the report cannot show whether start-stop works. The engine can: it stops and runs again
  * while the car stands, with the ignition on.
  *
- * A **stop** is a standstill of at least [MIN_STAND_MS] that began with the engine running and kept the switch reported
+ * A **stop** is a standstill of at least [MIN_STAND_MS] (or any in which an auto-stop was read) that began with the engine running and kept the switch reported
  * on throughout; it is counted when it ends. An **auto-stop** is seen inside one when 0x090 reads the engine stopped for
  * at least [MIN_OFF_MS] and then running again, with 0x090 arriving all the while: the firmware's drive watch reads an
  * ignition-off the same way, as 0x090 silent for 10 s (`FRS_SS_OFF_GAP_MS`).
@@ -67,7 +67,8 @@ class AutoStopWatch {
         }
         // Moving off, or the switch no longer reads on: the standstill ends here
         val stood = nowMs - standSince
-        if (stood >= MIN_STAND_MS) out += Event.Stop(stood, autoStops)
+        // A standstill in which the engine stopped and ran again is counted whatever its length: the totals stay one story
+        if (stood >= MIN_STAND_MS || autoStops > 0) out += Event.Stop(stood, autoStops)
         reset()
         return out
     }

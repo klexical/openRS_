@@ -74,8 +74,17 @@ class StartStopRulesTest {
             StartStopRules.seenLine(AutoStopRecord.Totals(stops = 1)))
         assertEquals("No engine auto-stop in 12 stops with the switch on. A tune can remove start-stop and leave the switch working.",
             StartStopRules.seenLine(AutoStopRecord.Totals(stops = 12)))
-        assertEquals("one auto-stop seen ends the tune note for good", "Engine auto-stop seen on this car",
+        // One stall restarted in place reads as an auto-stop: the line states what was read, never "seen" (#799 review)
+        assertEquals("Engine stopped and restarted 1 time in 40 stops with the switch on. A stall reads the same.",
             StartStopRules.seenLine(AutoStopRecord.Totals(stops = 40, autoStops = 1)))
+        assertEquals("Engine stopped and restarted 3 times in 1 stop with the switch on. A stall reads the same.",
+            StartStopRules.seenLine(AutoStopRecord.Totals(stops = 1, autoStops = 3)))
+        assertEquals("before its standstill has ended", "Engine stopped and restarted 1 time with the switch on. A stall reads the same.",
+            StartStopRules.seenLine(AutoStopRecord.Totals(stops = 0, autoStops = 1)))
+        for (n in listOf(0, 1, 7)) for (m in listOf(0, 1, 7)) {
+            val line = StartStopRules.seenLine(AutoStopRecord.Totals(stops = m, autoStops = n))
+            assertFalse("no verdict in \"$line\"", line.contains("seen on this car") || line.contains("✓") || line.contains("works"))
+        }
     }
 
     @Test fun `outcome messages - none on success, the car's state when it didn't flip`() {

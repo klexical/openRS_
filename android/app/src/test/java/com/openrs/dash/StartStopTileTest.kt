@@ -216,7 +216,7 @@ class StartStopTileTest {
         assertTrue(hasText(root(a), "SWITCH ON"))
     }
 
-    @Test fun `what was seen - not yet, then stops counted with the tune note, then an auto-stop`() {
+    @Test fun `what was seen - not yet, then stops counted with the tune note, then an engine stop and restart as a count`() {
         val a = open(withStartStop(latched = false), Recorder())
         assertTrue(hasText(root(a), "Engine auto-stop not seen yet on this car"))
         assertTrue(hasText(root(a), StartStopRules.KEEP_NOTE))
@@ -226,7 +226,8 @@ class StartStopTileTest {
         assertTrue(hasText(root(a), "No engine auto-stop in 2 stops with the switch on. A tune can remove start-stop and leave the switch working."))
         AutoStopRecord.onEvent(AutoStopWatch.Event.AutoStop(offMs = 8_000, intoStandMs = 3_000, ignition = emptySet()))
         idleFrames(40)
-        assertTrue(hasText(root(a), "Engine auto-stop seen on this car"))
+        assertTrue(hasText(root(a), "Engine stopped and restarted 1 time in 2 stops with the switch on. A stall reads the same."))
+        assertFalse("no tick, no verdict", hasText(root(a), "✓") || hasText(root(a), "Engine auto-stop seen on this car"))
     }
 
     private fun withEventLog(block: (EventLogHarness) -> Unit) {

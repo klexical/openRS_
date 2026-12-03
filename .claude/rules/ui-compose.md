@@ -90,7 +90,8 @@ paths:
     request messages and the options' spoken names ("Car still reports start-stop off", "Start-stop: on") keep
     their wording: they name the car's report and the request, which are the switch's.
   - What the tile says about the engine comes from `AutoStopRecord` as counts, never a verdict (the car has its own
-    conditions for stopping the engine). `AutoStopWatch`'s reading of an auto-stop (0x090 keeps arriving, reads the
+    conditions for stopping the engine, and a stall restarted in place reads as an auto-stop: no tick, no "seen").
+    `AutoStopWatch`'s reading of an auto-stop (0x090 keeps arriving, reads the
     engine stopped, then running) is not checked on a car where start-stop runs, and its 5 s / 1 s thresholds are chosen
     values (#799). A standstill ends when 0x2D8 goes stale, so a car that pauses 0x2D8 during an auto-stop would show
     none (not checked, #799). The tile's wording is the owner's

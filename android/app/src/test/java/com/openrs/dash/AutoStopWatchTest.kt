@@ -41,6 +41,12 @@ class AutoStopWatchTest {
         assertEquals(listOf(Event.Stop(standMs = 12_000, autoStops = 1)), at(1_000, kph = 5.0))
     }
 
+    @Test fun `a short standstill in which the engine stopped and ran again is counted as a stop too`() {
+        at(0); at(1_000, rpm = 0.0)
+        assertEquals(listOf(Event.AutoStop(offMs = 1_600, intoStandMs = 1_000, ignition = setOf(7))), at(1_600, rpm = 800.0))
+        assertEquals(listOf(Event.Stop(standMs = 3_000, autoStops = 1)), at(400, kph = 5.0))
+    }
+
     @Test fun `one low reading between two running ones is not an auto-stop`() {
         at(0); at(2_000, rpm = 0.0)
         assertEquals(emptyList<Event>(), at(500, rpm = 800.0))

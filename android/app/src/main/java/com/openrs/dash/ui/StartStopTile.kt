@@ -73,15 +73,23 @@ object StartStopRules {
         else -> "WAITING FOR CAR"
     }
 
-    /** What has been seen of start-stop on this car: counts, never a verdict. */
+    /**
+     * What has been read with the switch on, as counts and never a verdict (#799): an engine that stopped and ran again
+     * at a standstill is what an auto-stop is read as, and a stall restarted in place reads the same, so the line says
+     * what was read and that. The totals are this phone's.
+     */
     fun seenLine(t: AutoStopRecord.Totals): String = when {
-        t.autoStops > 0 -> SEEN
-        t.stops > 0 -> "No engine auto-stop in ${t.stops} ${if (t.stops == 1) "stop" else "stops"} with the switch on. $TUNE_NOTE"
+        t.autoStops > 0 -> "Engine stopped and restarted ${times(t.autoStops)}" +
+            (if (t.stops > 0) " in ${stops(t.stops)}" else "") + " with the switch on. $STALL_NOTE"
+        t.stops > 0 -> "No engine auto-stop in ${stops(t.stops)} with the switch on. $TUNE_NOTE"
         else -> NOT_SEEN_YET
     }
+    private fun times(n: Int) = if (n == 1) "1 time" else "$n times"
+    private fun stops(n: Int) = if (n == 1) "1 stop" else "$n stops"
 
-    const val SEEN = "Engine auto-stop seen on this car"
     const val NOT_SEEN_YET = "Engine auto-stop not seen yet on this car"
+    /** No signal is known that tells a stall from an auto-stop. */
+    const val STALL_NOTE = "A stall reads the same."
     /** From one tuned car (the owner's, not from Ford): start-stop removed, the switch and its light still flip. */
     const val TUNE_NOTE = "A tune can remove start-stop and leave the switch working."
 
@@ -193,12 +201,7 @@ internal fun StartStopTile(
             // Older Wi-Fi firmware answers OK to the unknown command: nothing here may claim a kept choice (#642)
             UIText(FirmwareStartStop.NEEDS_FIRMWARE, 12.sp, Mid)
         } else {
-            Row(verticalAlignment = Alignment.Top) {
-                if (totals.autoStops > 0) { MonoLabel("✓", 12.sp, Ok, FontWeight.Bold); Spacer(Modifier.width(6.dp)) }
-                UIText(StartStopRules.seenLine(totals), 12.sp, when {
-                    totals.autoStops > 0 -> Frost; totals.stops > 0 -> Mid; else -> Dim
-                })
-            }
+            UIText(StartStopRules.seenLine(totals), 12.sp, if (totals.stops > 0 || totals.autoStops > 0) Mid else Dim)
             Spacer(Modifier.height(4.dp))
             UIText(StartStopRules.KEEP_NOTE, 11.sp, Dim)
         }
