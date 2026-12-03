@@ -242,6 +242,16 @@ class DtcScannerTest {
         }
     }
 
+    @Test fun `GARAGE's clear button, its running line and its dialog use plain words, no service number (#808)`() {
+        val texts = listOf(com.openrs.dash.ui.DTC_CLEAR_BUTTON, com.openrs.dash.ui.DTC_CLEARING_LINE,
+            com.openrs.dash.ui.dtcClearBody(6, "PCM, BCM, ABS, AWD, PSCM, GFM"))
+        texts.forEach { text ->
+            listOf("0x14", "UDS", "DTC", "ECU", "Service").forEach { term -> assertTrue("$term in: $text", term !in text) }
+            assertTrue(text, "fault codes" in text.lowercase())
+        }
+        assertTrue(com.openrs.dash.ui.dtcClearBody(6, "PCM, BCM").startsWith("This asks all 6 modules (PCM, BCM)"))
+    }
+
     @Test fun `parsePayload trailing incomplete record ignored and the reply classified malformed`() {
         val payload = byteArrayOf(
             0x59, 0x02, 0xFF.toByte(),

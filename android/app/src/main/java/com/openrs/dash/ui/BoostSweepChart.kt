@@ -42,7 +42,7 @@ internal const val BOOST_SWEEP_MIN_SAMPLES = 3
 fun BoostSweepChart(samples: List<BoostSessionLog.Sample>, p: UserPrefs, accent: Color) {
     if (samples.size < BOOST_SWEEP_MIN_SAMPLES) {
         Text(
-            "BOOST SWEEP — builds as you drive (fresh TIP only, last 90 s)",
+            "BOOST SWEEP — builds as you drive (last 90 s)",
             style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim),
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
         )
@@ -119,7 +119,7 @@ fun BoostSweepChart(samples: List<BoostSessionLog.Sample>, p: UserPrefs, accent:
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             MonoLabel("━ ACTUAL", 10.sp, actualCol, FontWeight.Medium)
             MonoLabel("┅ TARGET", 10.sp, targetCol, FontWeight.Medium)
-            MonoLabel("━ WGDC %", 10.sp, wgdcCol, FontWeight.Medium)
+            MonoLabel("━ WASTEGATE %", 10.sp, wgdcCol, FontWeight.Medium)
             MonoLabel(unit, 10.sp, Dim)
         }
     }

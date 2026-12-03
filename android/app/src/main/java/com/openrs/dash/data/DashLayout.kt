@@ -37,10 +37,6 @@ val AVAILABLE_FIELDS = listOf(
     DashCell("ambientTempC", "number", "AMBIENT"),
     DashCell("lateralG", "number", "LAT G"),
     DashCell("longitudinalG", "number", "LON G"),
-    DashCell("ignCorrCyl1", "number", "KR C1"),
-    DashCell("ignCorrCyl2", "number", "KR C2"),
-    DashCell("ignCorrCyl3", "number", "KR C3"),
-    DashCell("ignCorrCyl4", "number", "KR C4"),
     DashCell("afrActual", "number", "AFR"),
     DashCell("shortFuelTrim", "number", "SHORT FT"),
     DashCell("longFuelTrim", "number", "LONG FT"),
@@ -62,7 +58,14 @@ private val fieldIndex = AVAILABLE_FIELDS.associateBy { it.fieldKey }
  */
 val WITHDRAWN_FIELDS: Map<String, String> = mapOf(
     "rearTorquePct" to "WITHDRAWN · rear ÷ engine torque isn't a physical split (#226)",
+    // PCM 0x03EC–EF: what they measure is not confirmed (owner, #808; a per-cylinder knock count is #824)
+    "ignCorrCyl1" to KNOCK_WITHDRAWN,
+    "ignCorrCyl2" to KNOCK_WITHDRAWN,
+    "ignCorrCyl3" to KNOCK_WITHDRAWN,
+    "ignCorrCyl4" to KNOCK_WITHDRAWN,
 )
+
+private const val KNOCK_WITHDRAWN = "WITHDRAWN · this knock reading isn't confirmed yet (#824)"
 
 /** Look up the default DashCell definition for a field key. */
 fun defaultCellFor(key: String): DashCell? = fieldIndex[key]
@@ -105,10 +108,7 @@ fun resolveValue(vs: VehicleState, prefs: UserPrefs, cell: DashCell, nowMs: Long
         }
         "lateralG" -> "%.2f".format(vs.lateralG) to vs.lateralG
         "longitudinalG" -> "%.2f".format(vs.longitudinalG) to vs.longitudinalG
-        "ignCorrCyl1" -> polled("ignCorrCyl1", vs.ignCorrCyl1) { "%.1f\u00B0".format(it) }
-        "ignCorrCyl2" -> polled("ignCorrCyl2", vs.ignCorrCyl2) { "%.1f\u00B0".format(it) }
-        "ignCorrCyl3" -> polled("ignCorrCyl3", vs.ignCorrCyl3) { "%.1f\u00B0".format(it) }
-        "ignCorrCyl4" -> polled("ignCorrCyl4", vs.ignCorrCyl4) { "%.1f\u00B0".format(it) }
+        "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "ignCorrCyl4" -> "\u2014 \u2014" to 0.0   // withdrawn (#808, #824)
         "afrActual" -> {
             if (vs.afrActual > 0) prefs.mixtureFromAfr(vs.afrActual).text to vs.afrActual
             else "\u2014 \u2014" to 0.0

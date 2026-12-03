@@ -537,7 +537,7 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
             }
         }
         if (fuelLvl == Level.WARN) add(VehicleAlert("FUEL LOW", fuelStr, Level.WARN, R.drawable.ic_tt_fuel))
-        if (knockCount > 0) add(VehicleAlert("KNOCK DETECTED", "×$knockCount", Level.WARN, R.drawable.ic_tt_alert, chip = "KNOCK ×$knockCount"))
+        if (KnockDisplay.shown && knockCount > 0) add(VehicleAlert("KNOCK DETECTED", "×$knockCount", Level.WARN, R.drawable.ic_tt_alert, chip = "KNOCK ×$knockCount"))
     }.sortedBy { if (it.level == Level.CRIT) 0 else 1 }   // stable: keeps the priority order within a level
 
     return VehicleStatus(

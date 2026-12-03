@@ -2032,4 +2032,4 @@ internal fun wheelSpeedCells(
 
 /** TRIP's live DTE line: the range from the drive's own average, or "—" and "learning" until there is one. */
 internal fun dteText(dteKm: Double, prefs: com.openrs.dash.ui.UserPrefs): String =
-    if (dteKm > 0) "DTE ${prefs.range(dteKm).text}" else "DTE — ${com.openrs.dash.ui.RANGE_LEARNING}"
+    if (dteKm > 0) "TO EMPTY ${prefs.range(dteKm).text}" else "TO EMPTY — ${com.openrs.dash.ui.RANGE_LEARNING}"

@@ -562,7 +562,7 @@ fun SettingsDialog(
                 SettingsRow(
                     label = "Hardware",
                     stacked = true,
-                    help = "MeatPi USB (C3) speaks WebSocket SLCAN; MeatPi Pro (S3) speaks raw TCP.",
+                    help = ADAPTER_HARDWARE_HELP,
                 ) {
                     SettingsPicker(
                         options = listOf("MeatPi USB (C3)", "MeatPi Pro (S3)"),
@@ -726,12 +726,7 @@ fun SettingsDialog(
                             fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost),
                     )
                     Spacer(Modifier.height(4.dp))
-                    SettingsNote(
-                        if (isPro)
-                            "Default: $defaultHost:$defaultPort  (TCP SLCAN — configure port in WiCAN Pro web UI)"
-                        else
-                            "Default: $defaultHost:$defaultPort  (WebSocket SLCAN)"
-                    )
+                    SettingsNote(adapterDefaultNote(defaultHost, defaultPort, isPro))
 
                     // ── mDNS network scan ────────────────────────────────
                     Spacer(Modifier.height(12.dp))
@@ -2236,3 +2231,10 @@ private fun AboutArtCard() {
  */
 internal const val CONNECTION_METHOD_HELP = "Both adapters support both transports. Bluetooth lets the phone " +
     "stay on normal WiFi for internet."
+
+/** Settings → CONNECTION, the Hardware row's help: what to choose, with no protocol names (#808). */
+internal const val ADAPTER_HARDWARE_HELP = "Choose the adapter you have. The app uses the right connection for it."
+
+/** The note under the Wi-Fi host and port: the adapter's default address, with no protocol names (#808). */
+internal fun adapterDefaultNote(host: String, port: Int, isPro: Boolean): String =
+    if (isPro) "Default: $host:$port  (change the port in the WiCAN Pro web page)" else "Default: $host:$port"

@@ -166,23 +166,23 @@ import kotlin.math.roundToInt
                 // the same reference as the TIP gauge on DRIVE (#207); absolute kPa when baro isn't known.
                 fun tipText(abs: Double) = tipText(vs, p, abs)
                 val da = vs.densityAltitudeFt
-                ReadoutGrid(listOf(
+                ReadoutGrid(withInfo(listOf(
                     listOf(
-                        cell("ETC ACT", "etcAngleActual", vs.etcAngleActual, engineOnly = false) { "${"%.1f".format(it)}°" },
-                        cell("ETC DES", "etcAngleDesired", vs.etcAngleDesired, engineOnly = false) { "${"%.1f".format(it)}°" },
-                        cell("WGDC", "wgdcDesired", vs.wgdcDesired, engineOnly = false, valid = { it >= 0 }) { "${"%.0f".format(it)}%" },
-                    ),
-                    listOf(
-                        cell("TIP ACT", "tipActualKpa", vs.tipActualKpa, engineOnly = false, valid = { it > 50 }) { tipText(it) },
-                        cell("TIP DES", "tipDesiredKpa", vs.tipDesiredKpa, engineOnly = false, valid = { it > 50 }) { tipText(it) },
+                        cell("THROTTLE", "etcAngleActual", vs.etcAngleActual, engineOnly = false) { "${"%.1f".format(it)}°" },
+                        cell("THROTTLE TARGET", "etcAngleDesired", vs.etcAngleDesired, engineOnly = false) { "${"%.1f".format(it)}°" },
                         null,
                     ),
                     listOf(
+                        cell(LiveBoostLabel.TITLE, "tipActualKpa", vs.tipActualKpa, engineOnly = false, valid = { it > 50 }) { tipText(it) },
+                        cell("${LiveBoostLabel.TITLE} TARGET", "tipDesiredKpa", vs.tipDesiredKpa, engineOnly = false, valid = { it > 50 }) { tipText(it) },
+                        null,
+                    ),
+                    listOf(
+                        cell("WASTEGATE", "wgdcDesired", vs.wgdcDesired, engineOnly = false, valid = { it >= 0 }) { "${"%.0f".format(it)}%" },
                         cell("HP FUEL", "hpFuelRailPsi", vs.hpFuelRailPsi, engineOnly = false, valid = { it >= 0 }) { hpFuelText(p, it) },
-                        Readout("DENS ALT", densityAltitudeText(p, da) ?: ph),
-                        null,
+                        Readout("DENSITY ALTITUDE", densityAltitudeText(p, da) ?: ph),
                     ),
-                ))
+                )))
                 // Live boost sweep (#175) — target vs actual + WGDC across RPM, last 90 s
                 if (running) {
                     val sweep by com.openrs.dash.data.BoostSessionLog.samples.collectAsState()
@@ -198,20 +198,20 @@ import kotlin.math.roundToInt
             collapsible = true,
             expanded = engineEff,
             onToggle = { if (!offline) engineExpanded = !engineExpanded },
-            badge = if (knockCount > 0) "$knockCount KNOCK" else null,
-            badgeColor = if (knockCount > 0) Warn else null
+            badge = if (KnockDisplay.shown && knockCount > 0) "$knockCount KNOCK" else null,
+            badgeColor = if (KnockDisplay.shown && knockCount > 0) Warn else null
         )
         AnimatedVisibility(visible = engineEff, enter = expandVertically(spring(stiffness = Spring.StiffnessLow)), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))) {
             // Retard is POSITIVE (parser raw / −512) — > 1° = knock, matching the header counter.
             // In range reads in ink; only a knocking cylinder turns amber.
             fun kr(cyl: Int, tag: String, v: Double) =
                 cell("CYL $cyl", tag, v, color = { if (it > 1.0) Warn else Frost }) { formatKr(it) }
-            val krLevel = if (listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
-            ReadoutGrid(listOf(
+            val krLevel = if (KnockDisplay.shown && listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
+            ReadoutGrid(withInfo(listOf(
                 listOf(
                     cell("TIMING", "timingAdvance", vs.timingAdvance) { "${"%.1f".format(it)}°" },
                     cell("LOAD", "calcLoad", vs.calcLoad) { "${"%.0f".format(it)}%" },
-                    cell("OAR", "octaneAdjustRatio", vs.octaneAdjustRatio) { "${"%.0f".format(it * 100)}%" },
+                    cell("OCTANE ADJUST", "octaneAdjustRatio", vs.octaneAdjustRatio) { "${"%.0f".format(it * 100)}%" },
                     cell("SPARK", "sparkAdvance", vs.sparkAdvance) { "${"%.1f".format(it)}°" },
                 ),
                 listOf(
@@ -219,9 +219,10 @@ import kotlin.math.roundToInt
                     cell("VCT EXHAUST", "vctExhaustAngle", vs.vctExhaustAngle) { "${"%.1f".format(it)}°" },
                     null, null,
                 ),
+            ) + if (KnockDisplay.shown) listOf(
                 listOf(kr(1, "ignCorrCyl1", vs.ignCorrCyl1), kr(2, "ignCorrCyl2", vs.ignCorrCyl2),
-                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), kr(4, "ignCorrCyl4", vs.ignCorrCyl4)),
-            ), level = krLevel, captions = mapOf(2 to "KNOCK RETARD"))
+                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), kr(4, "ignCorrCyl4", vs.ignCorrCyl4))) else emptyList()),
+                level = krLevel, captions = if (KnockDisplay.shown) mapOf(2 to "KNOCK RETARD") else emptyMap())
         }
 
         SectionLabel("FUEL TRIMS & AFR", modifier = pageEntrance(4, pageEntered), collapsible = true, expanded = fuelEff, onToggle = { if (!offline) fuelExpanded = !fuelExpanded })
@@ -246,7 +247,7 @@ import kotlin.math.roundToInt
             }
             val trimLevel = worstLevel(listOf(trimLevel(vs.shortFuelTrim, 10.0), trimLevel(vs.longFuelTrim, com.openrs.dash.data.FuelTrimDrift.ALERT_LTFT_PCT))
                 .takeIf { stftState is com.openrs.dash.data.FieldState.Available || ltftState is com.openrs.dash.data.FieldState.Available } ?: emptyList())
-            ReadoutGrid(listOf(
+            ReadoutGrid(withInfo(listOf(
                 listOf(
                     trim("SHORT FT", stftState, fuelTrimColor(vs.shortFuelTrim), stftSnap),
                     trim("LONG FT", ltftState, ltftColor(vs.longFuelTrim), ltftSnap),
@@ -263,7 +264,7 @@ import kotlin.math.roundToInt
                     cell("OIL LIFE", "oilLifePct", vs.oilLifePct, engineOnly = false, valid = { it >= 0 }) { "${it.roundToInt()}%" },
                     null,
                 ),
-            ), level = trimLevel)
+            )), level = trimLevel)
         }
     }
 }
@@ -303,6 +304,16 @@ internal fun baroText(p: UserPrefs, kpaAbs: Double): String = p.airAbsLabelled(k
 /** BARO's label says it is absolute, so its value keeps one line at 360 dp ("29.92 inHg", `UnitsFitTest`). */
 internal const val BARO_LABEL = "BARO ABS"
 
+/**
+ * Whether the app shows anything built from PCM 0x03EC–EF, the "knock retard" readings (owner decision, #824): what they
+ * measure is not confirmed on the car (#222; the catalog marks 0x03EC unverified, 0x03ED / EE answer NRC 0x31 on two
+ * cars, 0x03EF read 0 for a whole drive), so a knock display would lead users to expect real knock data. Off: PERF's
+ * KNOCK RETARD row and knock badge, PERF's KNOCK EVENTS card and DRIVE's knock alert; the Custom Dashboard's KR cells
+ * are withdrawn (`WITHDRAWN_FIELDS`). Polling, the knock log, recording and exports are unchanged, so the readings stay
+ * available for that research. Turn it back on only with a confirmed source (#824).
+ */
+internal object KnockDisplay { val shown: Boolean = false }
+
 /** Density altitude (computed in feet) in the altitude unit; null until baro and ambient are known. */
 internal fun densityAltitudeText(p: UserPrefs, ft: Int?): String? = ft?.let { p.altitudeFt(it.toDouble()).text }
 
@@ -326,3 +337,37 @@ internal fun mixturePanel(p: UserPrefs, vs: VehicleState, hasAfr: Boolean, ph: S
         Triple(p.mixtureOtherWord, if (hasAfr) other.value else ph, other.unit),
     )
 }
+
+
+/**
+ * One plain sentence per PERF reading (#808), opened by tapping it. Each says only what the code reads: the DID's own
+ * description in VehicleState, or how the app works the value out. BOOST's sentence names no "throttle inlet": the owner
+ * turned that wording down for the BOOST gauge (#207).
+ */
+internal fun perfInfo(label: String): String? = when {
+    label == "THROTTLE" -> "How far the throttle is open, in degrees, as the engine computer reports it."
+    label == "THROTTLE TARGET" -> "The throttle angle the engine computer is asking for, in degrees."
+    label == "WASTEGATE" -> "The wastegate duty cycle the engine computer is asking for, in percent."
+    label == "BOOST" -> "The same reading as BOOST on DRIVE, from the engine computer."
+    label == "BOOST TARGET" -> "The boost the engine computer is aiming for, measured the same way as BOOST."
+    label == "HP FUEL" -> "Fuel pressure in the high-pressure rail that feeds the direct injectors."
+    label == "DENSITY ALTITUDE" -> "Worked out by the app from outside air pressure and temperature: the height at which standard air would be as thin as the air now."
+    label == "TIMING" -> "Ignition timing advance, in degrees, from the engine computer."
+    label == "LOAD" -> "Calculated engine load, in percent, from the engine computer."
+    label == "OCTANE ADJUST" -> "The engine computer's octane adjust ratio, which it learns from knock."
+    label == "SPARK" -> "A spark advance value from the engine computer, in degrees. What it measures is not confirmed yet."
+    label == "VCT INTAKE" -> "Intake camshaft timing angle, in degrees, from the engine computer."
+    label == "VCT EXHAUST" -> "Exhaust camshaft timing angle, in degrees, from the engine computer."
+    label == "SHORT FT" -> "Short-term fuel trim: the engine computer's quick correction to the fuel it adds, in percent."
+    label == "LONG FT" -> "Long-term fuel trim: the correction the engine computer has learned over time, in percent."
+    label == BARO_LABEL -> "Outside air pressure, absolute, from the engine computer."
+    label.startsWith("CMD ") -> "The air-fuel mixture the engine computer is asking for."
+    label.endsWith(" SEN1") -> "The air-fuel mixture measured by the wideband oxygen sensor."
+    label == "O2 VOLT" -> "Oxygen sensor voltage, from the engine computer."
+    label == "LP FUEL" -> "Fuel pressure on the low-pressure side of the fuel system."
+    label == "OIL LIFE" -> "Oil life remaining, in percent, as the engine computer counts it."
+    else -> null
+}
+
+internal fun withInfo(rows: List<List<Readout?>>): List<List<Readout?>> =
+    rows.map { row -> row.map { r -> r?.copy(info = perfInfo(r.label)) } }

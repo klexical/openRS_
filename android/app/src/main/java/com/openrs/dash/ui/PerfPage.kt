@@ -79,7 +79,7 @@ fun PerfPage(vs: VehicleState, p: UserPrefs, onReset: () -> Unit) {
         PerformanceTimerCard(vs, p)
         PersonalBestsCard()
         GForceSection(vs, onReset)
-        KnockEventsCard(p)
+        if (KnockDisplay.shown) KnockEventsCard(p)
         FuelTrimDriftCard()
         PowerPageContent(vs, p)
     }

@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -483,7 +484,14 @@ internal data class Readout(
     val spark: List<Float>? = null,
     /** A unit on its own small line under the value (#787: "0.52 US gal" wrapped onto two centred lines). */
     val unit: String? = null,
+    /** The tag's colour: amber ([WarnInk], a warning such as STALE) unless set; a tag that is no warning passes [Dim]. */
+    val subColor: Color = Color.Unspecified,
+    /** One plain sentence on what the reading is: tapping the reading opens it in a sheet. */
+    val info: String? = null,
 )
+
+/** The colour [ReadoutGrid] draws a reading's tag in: [Readout.subColor], amber when none is set. */
+@Composable internal fun Readout.tagColor(): Color = if (subColor == Color.Unspecified) WarnInk else subColor
 
 /**
  * A [ReadoutGrid] caption, at least 4 dp clear of the next column (#593: "FUEL USED" met "ECONOMY" on TRIP at 360 dp,
@@ -534,6 +542,14 @@ internal data class Readout(
     rows: List<List<Readout?>>, level: Level = Level.NORMAL, captions: Map<Int, String> = emptyMap(),
     dense: Boolean = false, footer: (@Composable () -> Unit)? = null,
 ) {
+    // A reading with [Readout.info] opens its sentence on a tap (#808): the value is the one TalkBack action ("What
+    // is …"); the caption above it takes the same tap without a second accessibility node.
+    var infoOpen by remember { mutableStateOf<Readout?>(null) }
+    infoOpen?.let { r -> GarageSheet(r.label, r.info.orEmpty(), onDismiss = { infoOpen = null }) {} }
+    fun Modifier.infoTap(r: Readout?) = if (r?.info != null)
+        this.then(Modifier.clickable(onClickLabel = "What is ${r.label}") { infoOpen = r }) else this
+    fun Modifier.captionTap(r: Readout?) = if (r?.info != null)
+        this.then(Modifier.pointerInput(r) { detectTapGestures { infoOpen = r } }) else this
     Column(
         Modifier.fillMaxWidth().instrumentSurface(level)
             .padding(horizontal = 14.dp, vertical = if (dense) 10.dp else 12.dp),
@@ -546,7 +562,7 @@ internal data class Readout(
             Column(Modifier.semantics { isTraversalGroup = true }) {
                 Row(Modifier.fillMaxWidth()) {
                     row.forEachIndexed { c, r ->
-                        Box(Modifier.weight(1f).semantics { isTraversalGroup = true; traversalIndex = 2f * c }) {
+                        Box(Modifier.weight(1f).captionTap(r).semantics { isTraversalGroup = true; traversalIndex = 2f * c }) {
                             if (r != null) ReadoutLabel(r.label)
                         }
                     }
@@ -554,7 +570,7 @@ internal data class Readout(
                 Spacer(Modifier.height(2.dp))
                 Row(Modifier.fillMaxWidth()) {
                     row.forEachIndexed { c, r ->
-                        Column(Modifier.weight(1f).semantics { isTraversalGroup = true; traversalIndex = 2f * c + 1 }) {
+                        Column(Modifier.weight(1f).infoTap(r).semantics { isTraversalGroup = true; traversalIndex = 2f * c + 1 }) {
                             if (r != null) {
                                 val placeholder = r.value.startsWith("—")
                                 // 4 dp clear of the next column: a value as wide as its column met the next one
@@ -568,7 +584,7 @@ internal data class Readout(
                                         .then(if (oneWord) Modifier.shrinkToFit() else Modifier),
                                     textAlign = if (oneWord) TextAlign.Start else TextAlign.Center)
                                 r.unit?.let { InstrumentMeta(it) }
-                                r.sub?.let { MonoLabel(it, 9.sp, WarnInk, letterSpacing = 0.2.sp) }
+                                r.sub?.let { MonoLabel(it, 9.sp, r.tagColor(), letterSpacing = 0.2.sp) }
                                 if (r.spark != null && !placeholder) {
                                     Spacer(Modifier.height(3.dp))
                                     com.openrs.dash.ui.anim.Sparkline(

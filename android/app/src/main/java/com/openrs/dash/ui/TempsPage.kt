@@ -147,7 +147,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
             TempSpec("ENGINE OIL",
                 if (vs.oilTempC > -90) p.displayTemp(vs.oilTempC) else "— —", p.tempLabel,
                 vs.oilTempC.takeIf { it > -90 } ?: 0.0,
-                p.oilWarnC, p.oilCritC, subFor(oilA, "INFERRED"),
+                p.oilWarnC, p.oilCritC, subFor(oilA, ""),
                 peakStr(vs.session.peakOilTempC), oilA, peakC = vs.session.peakOilTempC,
                 sparklineData = oilSnap.takeIf { it.size >= 2 },
                 climbTrend = oilTrend),

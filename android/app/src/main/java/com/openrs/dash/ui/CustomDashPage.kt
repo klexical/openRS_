@@ -277,10 +277,6 @@ private fun dashLevel(vs: VehicleState, p: UserPrefs, key: String): Level {
     }
     return when (key) {
         "fuelLevelPct" -> if (vs.fuelLevelPct > 0 && vs.fuelLevelPct < 10.0) Level.WARN else Level.NORMAL   // DRIVE LOW FUEL
-        "ignCorrCyl1"  -> if (vs.ignCorrCyl1 > 1.0) Level.WARN else Level.NORMAL                          // POWER KR cells
-        "ignCorrCyl2"  -> if (vs.ignCorrCyl2 > 1.0) Level.WARN else Level.NORMAL
-        "ignCorrCyl3"  -> if (vs.ignCorrCyl3 > 1.0) Level.WARN else Level.NORMAL
-        "ignCorrCyl4"  -> if (vs.ignCorrCyl4 > 1.0) Level.WARN else Level.NORMAL
         "rpm"          -> if (isShiftPoint(vs.rpm.toFloat())) Level.CRIT else Level.NORMAL             // shift-light flash
         else           -> Level.NORMAL
     }
