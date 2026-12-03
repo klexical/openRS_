@@ -275,6 +275,18 @@ fun legibleAccent(paint: Color, isDay: Boolean): Color = accentTriadFor(paint, i
 /** Dim-tier accent: borders, section dividers, inactive rails. */
 @Composable fun accentDim(): Color = accentTriadFor(LocalThemeAccent.current, isDayModeNow()).dim
 
+/**
+ * Data marks — bars, sparklines, gauge fills, the tyre tint, the AWD torque diagram, the G chart, trend lines — are drawn
+ * in one neutral that no paint theme changes: the ink ([DataMark]) and its quieter tier ([DataMarkMid]). The paint accent
+ * stays on brand and control elements (wordmark, tab indicator, buttons, selected chips), so amber and orange on a
+ * reading only ever mean it crossed a limit (owner decision, UI review item 10: Race Red drew healthy tyres red and
+ * Deep Orange drew the throttle bar in the critical-alert orange).
+ */
+val DataMark: Color get() = Frost
+
+/** The quieter data-mark tier (sparklines, secondary bars): neutral, never the paint. See [DataMark]. */
+val DataMarkMid: Color get() = Mid
+
 // ── OEM polish helpers (rc.2) ─────────────────────────────────────────────
 
 /** Per-tab identity accent for bottom nav. Gated behind prefs.navTabIdentity. */

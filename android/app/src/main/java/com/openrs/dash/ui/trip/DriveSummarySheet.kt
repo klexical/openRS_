@@ -461,15 +461,14 @@ private fun parseModeBreakdown(json: String): List<Pair<String, Float>> {
 }
 
 /**
- * Drive-mode shares on a neutral → paint scale. Green / amber / orange read as OK / caution / limit
- * everywhere else in the app, and the header shows the mode in ink.
+ * Drive-mode shares on one neutral scale, never the paint (UI review item 10). Green / amber / orange read as OK /
+ * caution / limit everywhere else in the app, and the header shows the mode in ink.
  */
-@Composable
 private fun modeColor(mode: String) = when (mode.uppercase()) {
     "NORMAL"  -> Dim
-    "SPORT"   -> accentMid()
-    "TRACK"   -> LocalThemeAccent.current
-    "DRIFT"   -> Frost
+    "SPORT"   -> DataMarkMid
+    "TRACK"   -> DataMark.copy(alpha = 0.7f)
+    "DRIFT"   -> DataMark
     else      -> Mid
 }
 
@@ -515,16 +514,16 @@ private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPre
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (oilPeaks.size >= 2 && oilPeaks.any { it > 0f }) {
-            TrendRow(if (oilMapped) "PEAK OIL" else "PEAK OIL (MAP N/R)", oilPeaks, accentMid(),
+            TrendRow(if (oilMapped) "PEAK OIL" else "PEAK OIL (MAP N/R)", oilPeaks, DataMarkMid,
                 "%.0f".format(oilPeaks.last()) + prefs.tempLabel)
         }
         if (boostPeaks.size >= 2 && thisPeak != null) {
             val fmt = "%.${prefs.boostDecimals}f"
             val label = if (thisPeak is com.openrs.dash.data.StoredBoost.Legacy) "PEAK BOOST (SRC N/R)" else "PEAK ${thisPeak.label}"
-            TrendRow(label, boostPeaks, accentMid(), "${fmt.format(boostPeaks.last())} $boostUnit")
+            TrendRow(label, boostPeaks, DataMarkMid, "${fmt.format(boostPeaks.last())} $boostUnit")
         }
         if (fuelEcon.any { it > 0f }) {
-            TrendRow("ECONOMY", fuelEcon, accentMid(),
+            TrendRow("ECONOMY", fuelEcon, DataMarkMid,
                 if (fuelEcon.last() > 0f) "%.1f ${prefs.economyUnitText}".format(fuelEcon.last())
                 else "— ${prefs.economyUnitText}")
         }
