@@ -46,7 +46,8 @@ ui/
                             (10 sp), InstrumentHero (caption, unit: one line, ≥ 4 dp, #508), FitLabel (one line, shrinks to
                             fit, #293), StatusCell, AlertChip, SplitRow, ThresholdBar (caution + redline zones) +
                             ThresholdLegend, MiniReadout, Telltale, ReadoutGrid/Readout (grouped readings panel, dense +
-                            footer; POWER + TRIP). Symbols / car art / wordmark / launcher come from the owner-approved
+                            footer; POWER + TRIP; a Readout with `info` opens its sentence on a tap, a tag is amber
+                            unless `subColor` says it is no warning, #808). Symbols / car art / wordmark / launcher come from the owner-approved
                             concept sheet (BrandArt.kt, res/drawable*/) — never redraw or substitute them unasked
   TripPage.kt (trip/)      — TRIP tab: live Google Map + drive history list; see trip/DriveMap.kt
   GaragePage.kt            — GARAGE: DiagPage + GarageModulesAndAdapter; no mode / ESC control (Mode stage only, #668)

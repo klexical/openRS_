@@ -142,7 +142,7 @@ fun DriveSummarySheet(
                         listOf(Readout("TOP SPEED", prefs.speed(drive.maxSpeedKph).text),
                             Readout("PEAK RPM", "${drive.peakRpm}"),
                             Readout("PEAK ${peak.label}", boostText,
-                                sub = if (peak is com.openrs.dash.data.StoredBoost.Legacy) "source not recorded" else null),
+                                sub = if (peak is com.openrs.dash.data.StoredBoost.Legacy) "source not recorded" else null, subColor = com.openrs.dash.ui.Dim),
                             Readout("PEAK G", "%.2f g".format(drive.peakLateralG))),
                     ),
                     dense = true

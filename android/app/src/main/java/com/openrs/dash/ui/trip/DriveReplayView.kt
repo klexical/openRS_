@@ -217,12 +217,12 @@ fun DriveReplayView(
                                 // before sources were stored: as recorded, "source not recorded"
                                 com.openrs.dash.data.StoredBoost.point(currentPoint).let { b ->
                                     Readout(b.label, v(if (b == com.openrs.dash.data.StoredBoost.Unavailable) "\u2014 \u2014" else "${boost.first} ${boost.second}"),
-                                        sub = if (b is com.openrs.dash.data.StoredBoost.Legacy) "src n/r" else null)
+                                        sub = if (b is com.openrs.dash.data.StoredBoost.Legacy) "src n/r" else null, subColor = com.openrs.dash.ui.Dim)
                                 }),
                             // #229: a drive saved without this build's 0x0F8 mapping — oil as recorded, said so
                             listOf(Readout("OIL", v(oilText),
                                     sub = if (com.openrs.dash.data.OilPtuMapping.isCurrent(drive.oilPtuMapping)) null
-                                          else com.openrs.dash.data.OilPtuMapping.UNKNOWN_TAG),
+                                          else com.openrs.dash.data.OilPtuMapping.UNKNOWN_TAG, subColor = com.openrs.dash.ui.Dim),
                                 Readout("COOLANT", v(cltText)),
                                 Readout("LAT G", v(currentPoint.lateralGReading()?.let { "%.2f g".format(it) } ?: "\u2014 \u2014")),
                                 Readout("MODE", v(currentPoint.driveMode.uppercase()))),

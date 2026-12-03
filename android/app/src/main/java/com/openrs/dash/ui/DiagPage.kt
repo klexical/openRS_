@@ -387,7 +387,7 @@ import kotlin.math.roundToInt
                         contentAlignment = Alignment.Center
                     ) {
                         MonoLabel(
-                            if (dtcClearing) "CLEARING..." else "⚠  CLEAR FAULT CODES (0x14)",
+                            if (dtcClearing) "CLEARING..." else DTC_CLEAR_BUTTON,
                             11.sp,
                             if (!dtcBusy && vs.isConnected && onClearDtcs != null) Orange.copy(0.9f) else Orange.copy(0.35f),
                             letterSpacing = 0.06.sp
@@ -437,7 +437,7 @@ import kotlin.math.roundToInt
                                 dtcScanning -> "Querying PCM, BCM, ABS, AWD, PSCM, GFM..."
                                 dtcClearing && com.openrs.dash.demo.DemoMode.isActive ->
                                     "Demo: clearing simulated fault codes — nothing is sent to the car..."
-                                dtcClearing -> "Sending UDS 0x14 to all modules — do not disconnect..."
+                                dtcClearing -> DTC_CLEARING_LINE
                                 else        -> DTC_SCAN_HINT
                             },
                             9.sp, Dim, modifier = Modifier.padding(bottom = 6.dp)
@@ -1087,9 +1087,13 @@ internal const val DTC_WARNING_LAMP_TEXT = "The module asks for a warning lamp f
 internal fun dtcExplanation(dtc: DtcResult): String =
     if (dtc.warningLamp == true) "${dtc.status.explanation}\n$DTC_WARNING_LAMP_TEXT" else dtc.status.explanation
 
+/** The clear button and the line shown while a clear runs: plain words, no service number (#808). */
+internal const val DTC_CLEAR_BUTTON = "⚠  CLEAR FAULT CODES"
+internal const val DTC_CLEARING_LINE = "Clearing fault codes in all modules — do not disconnect..."
+
 internal fun dtcClearBody(moduleCount: Int, modules: String): String =
-    "This sends UDS Service 0x14 to all $moduleCount " +
-    "ECU modules ($modules) to clear active, pending, and history DTCs.\n\n" +
+    "This asks all $moduleCount modules ($modules) " +
+    "to clear their active, pending, and history fault codes.\n\n" +
     "Cleared codes may return if the underlying condition persists."
 
 /**
