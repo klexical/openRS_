@@ -199,7 +199,7 @@ object CommandLog {
     }
 
     fun result(tap: Long, o: StartStopCommand.Outcome) = when (o) {
-        is StartStopCommand.Outcome.Confirmed -> result(CarControl.START_STOP, tap, "confirmed")
+        is StartStopCommand.Outcome.Confirmed -> result(CarControl.START_STOP, tap, "confirmed", o.unanswered)
         is StartStopCommand.Outcome.NotConfirmed -> result(CarControl.START_STOP, tap, "not-confirmed")
         StartStopCommand.Outcome.Already -> result(CarControl.START_STOP, tap, "already")
         StartStopCommand.Outcome.Refused -> result(CarControl.START_STOP, tap, "refused")

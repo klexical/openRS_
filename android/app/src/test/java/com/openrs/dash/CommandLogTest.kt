@@ -209,6 +209,16 @@ class CommandLogTest {
         assertEquals("counted from the send, at t = 0", 3_000, results[1].getInt("ms"))
     }
 
+    @Test fun `a start-stop change confirmed after a lost answer names that answer, as ESC's verdict does (#748)`() = runBlocking {
+        val lost = com.openrs.dash.can.FirmwareFailure.NO_REPLY
+        CommandLog.result(CommandLog.tap(CarControl.START_STOP, "off"), StartStopCommand.Outcome.Confirmed(1_200, unanswered = lost))
+        CommandLog.result(CommandLog.tap(CarControl.START_STOP, "on"), StartStopCommand.Outcome.Confirmed(1_200))
+        val results = h.events().filter { it.getString("k") == "cmd.result" }
+        assertEquals(listOf("confirmed", "confirmed"), results.map { it.getString("outcome") })
+        assertEquals(lost, results[0].optString("detail"))
+        assertEquals("an answered request has no detail", false, results[1].has("detail"))
+    }
+
     @Test fun `a new session starts its ids again and forgets the last session's command`() = runBlocking {
         sender.setEscMode(1)
         h.start()                                                         // a new connection

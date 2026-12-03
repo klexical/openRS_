@@ -118,12 +118,7 @@ fun DtcDetailSheet(
 
             // ── Status explanation ──
             Spacer(Modifier.height(12.dp))
-            val statusExplanation = when (dtc.status) {
-                DtcStatus.ACTIVE    -> "The fault condition is currently present. The ECU is actively detecting this failure."
-                DtcStatus.PENDING   -> "Detected once but not yet confirmed. May clear on the next driving cycle if the condition does not recur."
-                DtcStatus.PERMANENT -> "Stored fault confirmed across multiple driving cycles. Will not clear until the fault condition is resolved."
-                DtcStatus.UNKNOWN   -> "The ECU returned this code with no recognized status bits set."
-            }
+            val statusExplanation = dtcExplanation(dtc)
             Box(
                 Modifier.fillMaxWidth()
                     .background(statusColor.copy(0.06f), RoundedCornerShape(8.dp))
