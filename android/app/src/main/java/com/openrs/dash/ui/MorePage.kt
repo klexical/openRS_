@@ -90,10 +90,11 @@ import kotlinx.coroutines.launch
             GarageCardHead("RS FEATURES", opens = false)
             Spacer(Modifier.height(8.dp))
             data class ModuleInfo(val label: String, val state: Boolean?, val timedOut: Boolean, val subtitle: String)
+            // No tile for the module at 0x727 (FENG, "Engine Sound") or PSCM DID 0xFD07 (PDC, "Pull Drift Comp"): what
+            // either reads on the RS is unconfirmed, so the owner had both removed (UI review item 33). Both are still
+            // polled and stay in the diagnostic export.
             val modules = listOf(
                 ModuleInfo("RDU",  vs.rduEnabled,  false, "Rear Drive Unit"),
-                ModuleInfo("PDC",  vs.pdcEnabled,  false, "Pull Drift Comp"),
-                ModuleInfo("FENG", vs.fengEnabled, vs.fengTimedOut, "Engine Sound")
             )
             // GARAGE's not-connected spot on the page (#773): the shared row
             val connectSpec = if (vs.isConnected) null else control?.spec
@@ -173,7 +174,7 @@ import kotlinx.coroutines.launch
                     Spacer(Modifier.width(8.dp))
                     MonoLabel("$fwLabel detected", 11.sp, Frost, letterSpacing = 0.2.sp)
                 } else {
-                    MonoLabel("Flash openrs-fw to unlock CAN write, LC, Auto Start-Stop & more.",
+                    MonoLabel(ADAPTER_FIRMWARE_PITCH,
                         11.sp, Mid, letterSpacing = 0.2.sp)
                 }
             }
@@ -344,3 +345,7 @@ internal suspend fun rebootAndSay(reboot: suspend () -> Unit, closeSheet: () -> 
     closeSheet()
     say(ADAPTER_REBOOTING)
 }
+
+/** The ADAPTER card's line without openRS firmware: the owner's wording (UI review item 33), what the firmware adds today. */
+internal const val ADAPTER_FIRMWARE_PITCH =
+    "Adapter firmware adds drive mode, ESC, launch control and start-stop control from the app."

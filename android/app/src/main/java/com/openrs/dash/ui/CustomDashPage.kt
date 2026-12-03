@@ -293,7 +293,6 @@ private fun CustomGaugeCell(
     cell: DashCell,
     modifier: Modifier = Modifier
 ) {
-    val accent = LocalThemeAccent.current
     // A withdrawn reading kept in a saved layout: the cell stays, unavailable, with the reason (#226)
     com.openrs.dash.data.WITHDRAWN_FIELDS[cell.fieldKey]?.let { reason ->
         Column(modifier.instrumentSurface().padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -338,7 +337,6 @@ private fun CustomGaugeCell(
                 valueColor = when {
                     stale -> Dim
                     alert -> levelColor(level)
-                    cell.fieldKey == "boostKpa" -> accent
                     else -> Frost
                 },
                 valueSize = 34.sp,
@@ -350,7 +348,7 @@ private fun CustomGaugeCell(
 
         "bar" -> {
             val fraction = if (stale) 0f else barFraction(cell, rawValue)
-            val fill = if (alert) levelColor(level) else if (cell.fieldKey == "throttlePct") accent else accentMid()
+            val fill = if (alert) levelColor(level) else if (cell.fieldKey == "throttlePct") DataMark else DataMarkMid
             val temp = tempReading(vs, cell.fieldKey, prefs)
             Column(
                 modifier

@@ -219,10 +219,13 @@ object CanDecoder {
      * classifies via `fieldLastUpdateMs` (THERMAL availability) need an entry.
      * Stamped through [stampFresh]: throttled per ID ([CAN_STAMP_THROTTLE_MS]), except a drive-mode or ESC change, at once.
      */
-    /** Every freshness tag a CAN frame stamps (demo mode must stamp the same set — DemoSimulatorTest). */
-    val canStampTags: Set<String> get() = FRESH_TAGS.values.flatMap { it.toList() }.toSet() +
+    /**
+     * Every freshness tag a CAN frame stamps (demo mode must stamp the same set — DemoSimulatorTest), but for the 0x2D8
+     * receipt: demo simulates no start-stop state, so it has no frame to stamp and the row stays unknown there (#748).
+     */
+    val canStampTags: Set<String> get() = (FRESH_TAGS.values.flatMap { it.toList() }.toSet() +
         setOf(MODE_RESOLVED_DETAIL_TAG, MODE_DETAIL_PAIR_TAG, MODE_RESOLVED_PAIR_TAG, MODE_RUN_PREV_TAG) +
-        com.openrs.dash.data.LaunchControl.CAN_TAGS
+        com.openrs.dash.data.LaunchControl.CAN_TAGS) - com.openrs.dash.data.StartStop.TAG
 
     /**
      * Drive-mode provenance (#252) — times only, in fieldLastUpdateMs (no VehicleState field: the 255-slot ceiling), all
@@ -263,6 +266,8 @@ object CanDecoder {
         ID_WHEEL_SPEEDS to arrayOf(WHEELS_TAG),
         ID_BRAKE_PRESS  to arrayOf(BRAKE_TAG),
         ID_STEERING     to arrayOf(STEERING_TAG),
+        // #748: receipt of 0x2D8, so a start-stop state held after its frames stopped reads as unknown
+        ID_START_STOP_2D8 to arrayOf(com.openrs.dash.data.StartStop.TAG),
     )
 
     /** Receipt tags of the frames behind a drive point's car values (#722), stamped at most once a second per ID. */
@@ -614,7 +619,7 @@ object CanDecoder {
                 lastUpdate   = now
             ) else null
 
-            // ── 0x2C0: AWD / GKN Twinster torque (#226) ──────────────────────────
+            // ── 0x2C0: AWD rear-unit torque (#226) ───────────────────────────────
             // RS_HS.dbc AWDmsg02: four 12-bit Motorola signals, one per big-endian 16-bit word —
             //   TorqueVectoringRequestedLeftTorq 3|12, ActualLeftTorque 19|12,
             //   RequestedRightTor 35|12, ActualRightTorque 51|12 ("Nm", factor 1)

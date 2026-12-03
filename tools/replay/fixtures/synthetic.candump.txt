@@ -11,4 +11,4 @@
 (     0.014) can0 00000321#
 (    65.540) can0 321#0A0C
 (     0.016) can0 400#1GG2
-# LOG CAP REACHED — further frames not written
+# RAW LOG PAUSED from 0.016 to 0.020 s: phone storage low, 3 line(s) not written

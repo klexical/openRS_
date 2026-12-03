@@ -73,7 +73,7 @@ class RequestLogTest {
     private val dir = File(System.getProperty("java.io.tmpdir"), "request-log-${System.nanoTime()}")
     @Before fun session() { DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = dir) }
     @After fun realClock() { DiagnosticLogger.sessionClock = System::currentTimeMillis }
-    private fun log(): List<String> { DiagnosticLogger.flushSlcan(); return DiagnosticLogger.slcanLogFile!!.readLines() }
+    private fun log(): List<String> = DiagnosticLogger.rawLogLines()
     private fun tx(id: String) = log().filter { it.startsWith("# TX ") && it.contains(" can0 $id#") }
 
     private suspend fun TestScope.connect(a: Adapter, rpm: Double = 1_000.0): SlcanConnection {

@@ -26,8 +26,10 @@ paths:
   the structural `AccentTriad.full` replaces them. Only paint swatches (`rsPaintAccent`) show the raw paint
 - **Amber text uses `WarnInk`** — the text primitives in `Theme.kt` route DAY `Warn` through `textColor()`; raw Material
   `Text`/`TextStyle` must use `WarnInk` or `textColor(...)` explicitly. Fills/bars keep `Warn`
-- **Colour = state on DRIVE / THERMAL (design pass)** — readings render in ink, the paint accent marks live/brand
-  elements (BOOST value, sparklines, throttle, selected chips), and Warn / Orange appear only when a reading crosses
+- **Colour = state on DRIVE / THERMAL (design pass)** — readings render in ink, data marks (bars, sparklines, gauge
+  fills, the tyre tint, the AWD diagram, the G chart, a warming state) take the neutral `DataMark` / `DataMarkMid`, the
+  paint accent marks brand and control elements only (wordmark, tab indicator, buttons, selected chips; owner, #781), and
+  Warn / Orange appear only when a reading crosses
   an existing limit (`tempLevel()` with the preset warn/crit, `isTireLow` / `tireWarnPsi`, fuel < 10 %, knock counter,
   `isShiftPoint`). There is no battery-voltage limit — don't colour it. ThresholdBar's caution / redline zones are
   scale markings (like a tach redline), kept faint and always visible (owner wants them as reference points); the fill
@@ -75,12 +77,13 @@ paths:
   or a swipe up (the owner's ask, #668): only a drag the stage's own scroll did not use counts (`StageSwipeUp`), and a
   close during a wait ends it with no verdict
 - **Start-stop on the Mode stage follows the car's report (#642, owner decisions)** — the START-STOP row is shown on
-  every car (no CAN sign of a tune) and its chips are off until 0x2D8 has arrived on this connection, and on adapter
+  every car (no CAN sign of a tune) and its chips are off until 0x2D8 has arrived on this connection and while its
+  latest frame is older than `StartStop.FRESH_MS` (a held value is not the car's report, #748), and on adapter
   firmware older than USB v1.63 / PRO v1.4 (`FirmwareStartStop`: older Wi-Fi firmware answers OK to the unknown key, so
   nothing may claim a saved choice there). Either chip then
   sends one request: the adapter saves it as the choice it applies at every drive start (owner: the choice persists)
-  and presses only when the car reads the other state; only a 0x2D8 change held 400 ms confirms a change
-  (`StartStopCommand`, `ModeStageRules`). The lit chip is the car's report, never the saved choice (the app does not
+  and presses only when the car reads the other state; only a 0x2D8 change held 400 ms confirms a change, also for
+  a request whose answer was lost (`StartStopCommand`, `ModeStageRules`). The lit chip is the car's report, never the saved choice (the app does not
   read it back). The meaning of the bit (set = off) comes from the owner's light check and Ford's Focus manual, cited
   in `ModeStageRules`
 - **Header motion stays out of tests** — the closed control's breathing edge and arrow ripple run only while

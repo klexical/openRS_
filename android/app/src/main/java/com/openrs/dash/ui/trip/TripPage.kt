@@ -512,7 +512,7 @@ private fun TripPageContent(
                 // Route colour and map type: stacked, or side by side on a short map (#293)
                 val colourAndType: @Composable () -> Unit = {
                 // Color mode toggle
-                MapControl(chipSize, pageEntrance(0, controlsVisible, 50), "Route colour: ${colorMode.label}", onClick = {
+                MapControl(chipSize, pageEntrance(0, controlsVisible, 50), "Route colour: ${colorMode.spoken}", onClick = {
                     colorModeIndex = (colorModeIndex + 1) % ColorMode.entries.size
                 }) { MonoText(colorMode.label, 11.sp, ink, FontWeight.Bold) }
 
@@ -766,7 +766,10 @@ private fun TripPageContent(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
+                            if (label == NO_READING_LEGEND) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                // The map draws a stretch with no reading thin and dashed (plain scales), so the key does too
+                                repeat(2) { Box(Modifier.size(width = 4.dp, height = 2.dp).background(color)) }
+                            } else Box(
                                 Modifier.size(6.dp).clip(CircleShape).background(color)
                             )
                             MonoLabel(label, 9.sp, Dim)

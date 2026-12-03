@@ -110,11 +110,13 @@ data/
                             (#207): the one boost rule for every consumer + what a recorded value is; see the boostKpa gotcha
   ChargeTarget.kt         — PCM 0x0304, the charging target (#365): the reply's stamps (+ RUNNING_TAG when decoded with the
                             engine running) and `showable` — the one rule for DRIVE's CHG cell and the Custom Dashboard
-  DriveDatabase.kt        — Room DB v16: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
+  DriveDatabase.kt        — Room DB v17: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
                             peakBoostSource/boostPolicy v13), DrivePointEntity (+ boostSource/baroKpa v13), KnockEventEntity
-                            (+ cylinder v11, boostSource v13), DtcCodeEntity (+ failureType v13), DriveDao, migrations
-                            v1→…→v13 (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =
-                            recorded before the rule; checked on the emulator from a real v12 DB)
+                            (+ cylinder v11, boostSource v13), DtcCodeEntity (+ failureType v13, warningLamp v17),
+                            DriveDao, migrations
+                            v1→…→v17 (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =
+                            recorded before the rule; checked on the emulator from a real v12 DB; v17's warningLamp
+                            nullable, never backfilled — null = saved before v17, not "no lamp")
   DriveState.kt           — Live drive state flow: `phase` (IDLE / STARTING / RECORDING / PAUSED) + `pauseReason` (HAND / LINK),
                             peaks, recentPoints, fuel; `isRecording` = open (recording or paused), `isPaused` (#316)
   DriveLabel.kt           — the one label for a drive (STARTING / REC / PAUSED / PAUSED · NO LINK / PAUSED · ENGINE OFF) and the
@@ -161,6 +163,7 @@ diagnostics/
   DiagnosticLogger.kt     — Thread-safe singleton: frame inventory (opt B), decode trace, SLCAN log (opt C)
                             SLCAN log also holds the app's requests: `# TX` lines with a time taken before the write and
                             the write's result (`logTxLine`, `txStamp`, #209); lines dropped at the cap are counted
+                            The log's lines go to RawLogStore; `rawLogSession` / `rawLogText` read them back
                             Pre-allocated hex lookup table; hex conversion outside lock for reduced contention
                             VIN masking at one write-time choke point (#260): 0x40A C1 pages, 0x405 pages 10/11/12,
                             0xF190 replies incl. consecutive frames (page rule), plus any frame holding 4+ consecutive bytes of
@@ -175,6 +178,8 @@ diagnostics/
                             50 MB kept, pruned at session start; `copy` / `indexJson` for the export; nothing in demo mode
   CommandLog.kt           — `CarControl` (drive mode, ESC, start-stop: how the car's report reads) + the event log's `ui`,
                             `cmd.sent`, `cmd.reply`, `change` and `cmd.result` lines; `req` by the 20 s request window
+  RawLogStore.kt          — The raw log on disk (#767): gzip segments per session under diagnostics/rawlog/, size cap
+                            keeping the newest part, free-space floor, newest 3 sessions; `copy` writes it back as text
   DiagnosticExporter.kt   — ZIP orchestrator + share intents + crash history; delegates format generation
                             to DiagnosticReportBuilder and DriveExportBuilder; rc.6 adds drive_knock_session_*.csv (KnockSessionLog)
                             putBuildIdentity: the build + the Android release and API level, nothing else about the
