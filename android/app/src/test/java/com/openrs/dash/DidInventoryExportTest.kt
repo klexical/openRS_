@@ -36,7 +36,7 @@ class DidInventoryExportTest {
     private class Ecu(private val scope: CoroutineScope, private val silent: Set<String> = emptySet()) : SlcanTransport {
         private val lines = Channel<String>(Channel.UNLIMITED)
         val writes = mutableListOf<String>()
-        override suspend fun open() { scope.launch { lines.send("t09080000C1FF617D0000") } }   // the handshake takes this line
+        override suspend fun open() { scope.launch { lines.send("t09080000C1FF617D0000") } }   // ends the handshake; a 0x090 frame
         override suspend fun readLine(): String? = lines.receive()
         override suspend fun writeLine(frame: String) {
             writes += frame
