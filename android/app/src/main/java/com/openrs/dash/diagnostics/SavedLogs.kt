@@ -68,6 +68,19 @@ internal object SavedLogs {
         }
     }
 
+    /**
+     * What saving [keepDays] and [limitMb] would delete now that the saved settings keep, in bytes; 0 when nothing more
+     * goes. SAVE asks before it stores a setting that deletes logs (the owner's decision). Reads the folder: call it
+     * off the main thread.
+     */
+    fun deletedBySaving(ctx: Context, keepDays: Int, limitMb: Int): Long {
+        val dir = diagnosticsDir(ctx)
+        val now = System.currentTimeMillis()
+        val staged = LogStorage.wouldRemove(dir, LogStorage.Policy.of(keepDays, limitMb), now, running())
+        val saved = LogStorage.wouldRemove(dir, policy(ctx), now, running())
+        return if (staged.bytes > saved.bytes) staged.bytes else 0L
+    }
+
     /** What the saved logs take now. Reads the folder: call it off the main thread. */
     fun usage(ctx: Context): LogStorage.Usage = LogStorage.usage(diagnosticsDir(ctx))
 

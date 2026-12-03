@@ -104,6 +104,33 @@ class LogStorageTest {
         assertEquals(listOf("raw s3"), left())
     }
 
+    @Test fun `a dry run names what a check would delete and deletes nothing - the check then deletes exactly that`() {
+        raw(1, 300 * kb, ageMs = 5 * day)
+        raw(2, 300 * kb, ageMs = 4 * day, exported = true)
+        zip("openrs_diag_a.zip", 300 * kb, ageMs = 3 * day)
+        raw(3, 300 * kb, ageMs = 1 * day)
+        val before = left()
+        val policy = Policy(2 * day, 500 * kb)
+        val would = LogStorage.wouldRemove(dir, policy, now)
+        assertEquals("nothing is deleted by asking", before, left())
+        assertTrue(File(dir, "${RawLogStore.DIR}/s2/${LogStorage.EXPORTED_MARK}").exists())
+        val did = LogStorage.enforce(dir, policy, now)
+        assertEquals(did, would)
+        assertEquals(3, would.items)                       // the ZIP and the exported session by age, then the oldest for the limit
+        assertEquals(LogStorage.Removed(), LogStorage.wouldRemove(dir, policy, now))
+    }
+
+    @Test fun `a policy is tighter only with a shorter time or a smaller limit`() {
+        val base = Policy(30 * day, 1000 * kb)
+        assertTrue(Policy(7 * day, 1000 * kb).tighterThan(base))
+        assertTrue(Policy(30 * day, 500 * kb).tighterThan(base))
+        assertTrue("a time where there was none", base.tighterThan(Policy(null, 1000 * kb)))
+        assertFalse(base.tighterThan(base))
+        assertFalse(Policy(90 * day, 2000 * kb).tighterThan(base))
+        assertFalse("no time limit is the loosest", Policy(null, 1000 * kb).tighterThan(base))
+        assertTrue("longer time but a smaller limit", Policy(90 * day, 500 * kb).tighterThan(base))
+    }
+
     @Test fun `the storage limit never deletes the running session, so a limit smaller than it is exceeded`() {
         val running = raw(2, 900 * kb); raw(1, 100 * kb, ageMs = day)
         val runningEvents = event(2, 50 * kb); event(1, 50 * kb, ageMs = day)

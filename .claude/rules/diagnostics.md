@@ -202,11 +202,19 @@ paths:
   - **Exported** is a mark beside the session carrying the session's last write as read just before the copy, so it
     is compared with the session's own file times and never with the clock; a ZIP cut short marks nothing and is
     deleted, and a session whose raw log went in only in part (the last hour, the last 15 minutes) is not marked. A
-    new export path that copies a session's log marks it the same way (`DiagnosticExporter.zipWritten`).
+    ZIP written whole marks its sessions whether or not it was then shared: the app cannot tell whether a share
+    finished (the owner's rule; the help text says "put into an export"). A new export path that copies a session's
+    log marks it the same way (`DiagnosticExporter.zipWritten`).
   - **Clear saved logs** asks first, then deletes every saved log but the running session's, plus the connection
-    history (but the open connection's row) and the fault-scan history. The section's words are the owner's
-    (`LogSettingsText`); its help texts and the confirmation were written with the change and are the owner's to
-    approve. Not run on a phone or an emulator (`LogStorageTest`, `SavedLogsExportTest`, `DataAndLogsSettingsTest`)
+    history (but the open connection's row) and the fault-scan history.
+  - **SAVE asks before it deletes (owner decision).** A shorter "Keep logs for" or a smaller "Storage limit" that
+    would delete logs the saved settings keep shows "Delete saved logs?" with the size first
+    (`SavedLogs.deletedBySaving`, a dry run of the same rules, `LogStorage.wouldRemove`); CANCEL saves nothing. A
+    setting that deletes nothing more, or a looser one, saves at once. Any new setting that deletes saved logs when
+    stored asks the same way.
+  - The section's words, its help texts, both questions and the usage row (its label, its form and the bar's amber and critical levels) are the owner's
+    (`LogSettingsText`): change one only on the owner's word. Not run on a phone or an emulator (`LogStorageTest`,
+    `SavedLogsExportTest`, `DataAndLogsSettingsTest`)
 - **An export holds the raw logs the user chose (#767, owner decision)** — GARAGE's EXPORT LOGS asks first whenever
   there is a choice (`RawLogOffer.needsChoice`): which part of this session's raw log (whole, the last hour, the last
   15 minutes; whole unless the user picks a shorter one) and which earlier sessions' logs (none unless ticked). Each
