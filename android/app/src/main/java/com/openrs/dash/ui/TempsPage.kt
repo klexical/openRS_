@@ -340,11 +340,14 @@ data class TempSpec(
     return if (vs.isConnected && v.epoch == epoch) v else ThermalVerdict.noLiveData(epoch)
 }
 
-/** Dot / headline colour per state — orange at crit, amber at warn / forecast / missing data, accent while warming. */
-@Composable fun thermalStateColor(state: ThermalState): Color = when (state) {
+/**
+ * Dot / headline colour per state — orange at crit, amber at warn / forecast / missing data, the neutral [DataMark] while
+ * warming (a normal phase: in the Deep Orange paint the accent read as an alert). DRIVE's StatusLine uses it too.
+ */
+fun thermalStateColor(state: ThermalState): Color = when (state) {
     ThermalState.OVERHEATING -> Orange
     ThermalState.TEMPERATURE_HIGH, ThermalState.HEAT_RISING, ThermalState.CHECKING -> Warn
-    ThermalState.ENGINE_WARMING, ThermalState.DRIVETRAIN_WARMING -> LocalThemeAccent.current
+    ThermalState.ENGINE_WARMING, ThermalState.DRIVETRAIN_WARMING -> DataMark
     ThermalState.TEMPS_READY -> Ok
     ThermalState.NO_LIVE_DATA -> Dim
 }
@@ -539,7 +542,7 @@ private fun TempSpec.level(): Level =
             if (spec.sparklineData != null && spec.sparklineData.size >= 10) {
                 com.openrs.dash.ui.anim.Sparkline(
                     data = spec.sparklineData,
-                    lineColor = if (level.isAlert) valueColor else accentMid(),
+                    lineColor = if (level.isAlert) valueColor else DataMarkMid,
                     modifier = Modifier.width(132.dp).height(30.dp).padding(bottom = 6.dp),
                     strokeWidth = 1.5.dp, fillAlpha = 0.12f
                 )

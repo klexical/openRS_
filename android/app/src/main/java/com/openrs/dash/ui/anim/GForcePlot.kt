@@ -89,7 +89,8 @@ fun GForcePlot(
     modifier: Modifier = Modifier,
     isConnected: Boolean = true,
 ) {
-    val accent = LocalThemeAccent.current
+    // Data marks are the neutral DataMark, never the paint (UI review item 10)
+    val accent = com.openrs.dash.ui.DataMark
     val textMeasurer = rememberTextMeasurer()
     val ink = Frost
     val dim = Dim
