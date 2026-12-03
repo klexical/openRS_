@@ -20,9 +20,9 @@ data class DtcResult(
     val failureType: Int? = null,
     /**
      * The module asks for a warning lamp for this code (status bit 7, warningIndicatorRequested): the "Warning lamp on"
-     * tag. Known for the scan just made only; it is not stored with a saved scan nor exported (#745).
+     * tag. Saved with the scan and exported (#745). Null = not known: a code read back from a scan saved before Room v17.
      */
-    val warningLamp: Boolean = false,
+    val warningLamp: Boolean? = null,
 ) {
     /** Full fault as shown and exported: base code + failure type when known ("P0123-1C"). Descriptions stay base-code. */
     val displayCode: String get() = failureType?.let { String.format(java.util.Locale.ROOT, "%s-%02X", code, it) } ?: code

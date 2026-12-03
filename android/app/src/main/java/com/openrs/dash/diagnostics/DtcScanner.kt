@@ -243,9 +243,21 @@ class DtcScanner(private val ctx: Context) {
             } catch (_: Exception) { emptyMap() }
             return PreviousDtcScan(scan.timestamp, codes.map {
                 DtcResult(it.module, it.code, it.description,
-                    runCatching { DtcStatus.valueOf(it.status) }.getOrDefault(DtcStatus.UNKNOWN), failureType = it.failureType)
+                    runCatching { DtcStatus.valueOf(it.status) }.getOrDefault(DtcStatus.UNKNOWN), failureType = it.failureType,
+                    warningLamp = it.warningLamp)
             }, statuses)
         }
+
+        /** A fault code as it is saved with its scan: the stored status name, the failure type and the lamp flag (#745). */
+        internal fun codeEntity(scanId: Long, dtc: DtcResult) = DtcCodeEntity(
+            scanId = scanId,
+            module = dtc.module,
+            code = dtc.code,
+            description = dtc.description,
+            status = dtc.status.name,
+            failureType = dtc.failureType,
+            warningLamp = dtc.warningLamp,
+        )
     }
 
     /**
@@ -278,16 +290,7 @@ class DtcScanner(private val ctx: Context) {
                 moduleStatuses = statusJson
             ))
             if (codes.isNotEmpty()) {
-                db.driveDao().insertDtcCodes(codes.map { dtc ->
-                    DtcCodeEntity(
-                        scanId = scanId,
-                        module = dtc.module,
-                        code = dtc.code,
-                        description = dtc.description,
-                        status = dtc.status.name,
-                        failureType = dtc.failureType
-                    )
-                })
+                db.driveDao().insertDtcCodes(codes.map { codeEntity(scanId, it) })
             }
             // Prune to 50 most recent scans
             val count = db.driveDao().getDtcScanCount()
