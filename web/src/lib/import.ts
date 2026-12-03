@@ -34,6 +34,8 @@ interface ExportManifest {
   appBuild?: number
   exportedAt: number
   files: ManifestEntry[]
+  /** A GARAGE export that holds a drive: `recording` (the session's own drive) or `saved` (the latest saved one). */
+  drive?: string
 }
 
 /**
@@ -279,7 +281,8 @@ async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, fi
   }
 
   return { id, name, importedAt: Date.now(), tags, trip, diagnostics, meta, dtcScan, dtcScanStatus,
-    ...(dtcScanFinishedAtMs !== undefined ? { dtcScanFinishedAtMs } : {}) }
+    ...(dtcScanFinishedAtMs !== undefined ? { dtcScanFinishedAtMs } : {}),
+    ...(trip !== null && manifest?.drive === 'saved' ? { savedDrive: true } : {}) }
 }
 
 // ── Trip CSV parsing ──

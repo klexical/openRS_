@@ -299,6 +299,12 @@ export function faultCodeRaisesMarker(entry: DtcEntry): boolean {
 const DISCONNECTED_GAP = /\bDISCONNECTED gap\b/
 
 function warningCauses(s: Session, trip: TripData | null, diagnostics: DiagnosticData | null): WarningCauses {
+  // A saved drive exported with a later session: that session's scan and log say nothing about this drive
+  if (s.savedDrive === true) {
+    return { faultCodes: 'not-checked', recordingGaps: 'not-checked',
+      knockEvents: (trip?.knockEvents ?? []).some((e) => e.krDeg > 0) ? 'found' : 'not-checked',
+      criticalTemperatures: criticalTemperatures(trip?.profile?.thermalRecord) }
+  }
   const codes = diagnostics?.dtcResults ?? []
   // Owner, 2026-11-14: found = an active or pending code, whatever the scan's status; none = only a scan marked COMPLETE
   // with no such code; anything else (another status, no status, a text-only scan, no scan, a version-1 record) is

@@ -129,6 +129,17 @@ describe('required drive CSV columns (timestamp + rpm)', () => {
     expect((await importZip(fixture('drive-gps-companions.zip'))).trip!.summary.peakRpm).toBe(6700)
   })
 
+  it("a GARAGE export marks a saved drive from its manifest's drive key; a recording, and an export without the key, are not marked", async () => {
+    const zipWith = (drive?: string) => zipOf({
+      'manifest.json': JSON.stringify({ version: 1, app: 'openRS_', appVersion: '2.2.7', exportedAt: 0, ...(drive ? { drive } : {}),
+        files: [{ name: 'drive_20261026_120000.csv', type: 'drive_csv' }] }),
+      'drive_20261026_120000.csv': `${MARKER}\n${HEADER}\n${ROWS.join('\n')}`,
+    })
+    expect((await importZip(await zipWith('saved'))).savedDrive).toBe(true)
+    expect((await importZip(await zipWith('recording'))).savedDrive).toBeUndefined()
+    expect((await importZip(await zipWith())).savedDrive).toBeUndefined()
+  })
+
   it('a header-only drive CSV is still no trip, not an error', async () => {
     const s = await importZip(await zipOf({ 'drive_20261026_120000.csv': `${MARKER}\nlat,lng` }))
     expect(s.trip).toBeNull()
