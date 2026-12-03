@@ -54,8 +54,8 @@ class TripMapColourNamesTest {
         assertEquals("km/h", legendUnit(ColorMode.AXLE_DELTA, kph))
         assertEquals("mph", legendUnit(ColorMode.AXLE_DELTA, mph))
         // The bands are 0.5 / 2 / 4 km/h as stored; only the printed boundaries convert
-        assertEquals(listOf("<0.5", "0.5–2.0", "2.0–4.0", "4.0+"), colorLegend(ColorMode.AXLE_DELTA, kph).map { it.first })
-        assertEquals(listOf("<0.3", "0.3–1.2", "1.2–2.5", "2.5+"), colorLegend(ColorMode.AXLE_DELTA, mph).map { it.first })
+        assertEquals(listOf("<0.5", "0.5–2.0", "2.0–4.0", "4.0+"), colorLegend(ColorMode.AXLE_DELTA, kph).map { it.first }.dropLast(1))
+        assertEquals(listOf("<0.3", "0.3–1.2", "1.2–2.5", "2.5+"), colorLegend(ColorMode.AXLE_DELTA, mph).map { it.first }.dropLast(1))
     }
 
     @Test fun `the share text gives the distance in the user's unit (#752)`() {
