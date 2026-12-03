@@ -155,14 +155,12 @@ class UnitsDisplayTest {
         assertEquals(Triple("FUEL USED", "—", "L"), economyCells(moving, econ.copy(fuelUsedL = 0.0), eu)[3])
     }
 
-    // Row 11: TRIP GPS altitude and accuracy (the fix is in metres)
-    @Test fun `row 11 - TRIP altitude and GPS accuracy follow the altitude unit`() {
+    // Row 11: TRIP GPS altitude (the fix is in metres). The fix's accuracy is no longer shown (#802)
+    @Test fun `row 11 - TRIP altitude follows the altitude unit`() {
         val now = System.currentTimeMillis()
         val s = TripPreview.driveState(paused = false, now = now)
-        val m = fixReadout(s, 60.0, eu, now)!!
-        assertEquals(listOf("ALT 21 m", "±4m"), listOf(m.alt, m.accuracy))
-        val ft = fixReadout(s, 60.0, us, now)!!
-        assertEquals(listOf("ALT 69 ft", "±13ft"), listOf(ft.alt, ft.accuracy))
+        assertEquals("21 m", fixReadout(s, 60.0, eu, now)!!.alt)
+        assertEquals("69 ft", fixReadout(s, 60.0, us, now)!!.alt)
     }
 
     // Row 12: Custom Dashboard cells — units on number cells, torque, AFR / λ, temperature
