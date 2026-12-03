@@ -106,6 +106,9 @@ class ResearchRunSheetTest {
         assertEquals("No new fault codes after the run" to false, ResearchRunText.faultCodes(done.copy(newCodes = emptyList())))
         assertEquals("No closing fault-code scan: the car moved" to false, ResearchRunText.faultCodes(done.copy(end = End.MOVED, newCodes = null)))
         assertEquals("Stopped: the car moved", ResearchRunText.heading(done.copy(end = End.MOVED)))
+        assertEquals("No closing fault-code scan: the car's speed is not known" to false,
+            ResearchRunText.faultCodes(done.copy(end = End.SPEED_UNKNOWN, newCodes = null)))
+        assertEquals("Stopped: the car's speed is not known", ResearchRunText.heading(done.copy(end = End.SPEED_UNKNOWN)))
     }
 
     @Test fun `the press watch's words say the hands-off time, then each change with its count and age`() {

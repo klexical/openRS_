@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.update
 /**
  * The research run (#708): a fault-code scan, read-only questions to every module of a plan ([ResearchPlan]), and a
  * fault-code scan again, so a code that appeared during the run is named. The owner's rules: Mode 22 reads only, one
- * at a time, only while the car stands still (it does not start unless the speed is a current zero, and stops when the
- * car moves), a stop that takes effect before the next question, and everything asked and answered in the export (each
+ * at a time, only while the car stands still (it does not start unless the speed is a current zero, and ends when the
+ * car moves or its speed is no longer known), a stop that takes effect before the next question, and everything asked and answered in the export (each
  * module's reads are a DID-prober session, [DiagnosticLogger.recordProbeSession]; each request a `# TX` line).
  *
  * It owns no connection and no UI: [Io] is the service's read, scan and speed. One instance per process ([shared]),
@@ -21,8 +21,11 @@ class ResearchRun(private val clock: () -> Long = System::currentTimeMillis) {
 
     enum class Phase { IDLE, SCAN_BEFORE, MODULES, SCAN_AFTER, DONE }
 
-    /** How a run ended. MOVED: the car moved, so nothing more was asked, the closing scan included. */
-    enum class End { COMPLETE, STOPPED, MOVED, FAILED }
+    /**
+     * How a run ended. MOVED: the car moved; SPEED_UNKNOWN: no current speed reading any more. After either nothing
+     * more was asked, the closing scan included.
+     */
+    enum class End { COMPLETE, STOPPED, MOVED, SPEED_UNKNOWN, FAILED }
 
     enum class Status { WAITING, READING, DONE, NO_ANSWER }
 
@@ -122,8 +125,10 @@ class ResearchRun(private val clock: () -> Long = System::currentTimeMillis) {
                 }
                 if (end != End.COMPLETE) break
             }
-            // The closing scan is the run's check on itself, so a stop still gets it; a car that moved, or a link that
-            // failed, gets no further request
+            // The closing scan is the run's check on itself, so a stop still gets it; a car that moved, a speed that is
+            // no longer known, or a link that failed, gets no further request. The speed is read once more here: the
+            // last read's check is one read old
+            if (end == End.COMPLETE || end == End.STOPPED) speedEnd(io)?.let { end = it }
             var newCodes: List<String>? = null
             if (end == End.COMPLETE || end == End.STOPPED) {
                 _state.update { it.copy(phase = Phase.SCAN_AFTER) }
@@ -143,10 +148,13 @@ class ResearchRun(private val clock: () -> Long = System::currentTimeMillis) {
         io.scanFaultCodes()
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
-    private fun stopReason(io: Io): End? = when {
-        io.stationary() == false -> End.MOVED
-        stopRequested -> End.STOPPED
-        else -> null
+    private fun stopReason(io: Io): End? = speedEnd(io) ?: if (stopRequested) End.STOPPED else null
+
+    /** Anything but a current zero ends the run: the start's own condition, held for every read. */
+    private fun speedEnd(io: Io): End? = when (io.stationary()) {
+        true -> null
+        false -> End.MOVED
+        null -> End.SPEED_UNKNOWN
     }
 
     /** One module: its identification read, and the rest only if it is known to answer or just did. */

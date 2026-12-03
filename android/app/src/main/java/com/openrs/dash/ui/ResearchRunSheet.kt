@@ -44,9 +44,9 @@ internal object ResearchRunText {
     const val SUB = "Finds which modules and readings answer on this car."
     const val WHAT = "Read-only questions, one at a time. Nothing is written, cleared or switched. " +
         "A fault-code scan runs before and after, and a code that appears in between is named."
-    const val PARKED = "Only while the car is parked. It stops by itself if the car moves. Live gauges slow down until it finishes."
+    const val PARKED = "Only while the car is parked. It stops by itself if the car moves or its speed is no longer known. Live gauges slow down until it finishes."
     const val QUICK = "QUICK PASS"
-    const val QUICK_DETAIL = "Asks every module address who it is, then the readings with a known address. About a minute."
+    const val QUICK_DETAIL = "Asks every module address who it is, then the readings with a known address. About a minute, an estimate."
     const val DEEP = "DEEP SWEEP"
     const val DEEP_DETAIL = "Asks one module every address in its ranges, to find readings nobody has an address for. " +
         "A few minutes for most modules and longer for the PCM, with the ignition on, so watch the battery. " +
@@ -78,6 +78,7 @@ internal object ResearchRunText {
             End.COMPLETE -> "Finished"
             End.STOPPED -> "Stopped"
             End.MOVED -> "Stopped: the car moved"
+            End.SPEED_UNKNOWN -> "Stopped: the car's speed is not known"
             End.FAILED, null -> "Ended early"
         }
     }
@@ -103,6 +104,7 @@ internal object ResearchRunText {
         val new = s.newCodes
         return when {
             new == null && s.end == End.MOVED -> "No closing fault-code scan: the car moved" to false
+            new == null && s.end == End.SPEED_UNKNOWN -> "No closing fault-code scan: the car's speed is not known" to false
             new == null -> "Fault codes could not be compared: a scan gave no result" to false
             new.isEmpty() -> "No new fault codes after the run" to false
             else -> ("New after the run: " + new.joinToString(", ")) to true

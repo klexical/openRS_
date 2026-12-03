@@ -139,8 +139,10 @@ paths:
   the owner's call (`UiSampleExportTest`)
 - **Research run (#708, owner decisions)** — the run sends only service 0x22 reads (and the fault-code scans before and
   after it, through the ledger with source "research"); it never writes, clears or switches anything. It starts and
-  continues only while the car is stationary on a fresh 0x130 speed (`ResearchRun.refusal`; a car that moves ends it with
-  no closing scan), and STOP ends it. A module address the app has never had an answer from gets one identification read
+  continues only while the car is stationary on a fresh 0x130 speed: the speed is read before every 0x22 read and once
+  more before the closing scan, and anything but a current zero (moving, or no speed within the freshness window) ends
+  the run with no further request and no closing scan (`ResearchRun.refusal`, `speedEnd`). The speed is not read
+  during a fault-code scan, the same as a GARAGE scan. STOP ends it, with the closing scan. A module address the app has never had an answer from gets one identification read
   (0xF188) and nothing more unless it answers. Addresses taken from another Ford platform are `confirmed = false`: the
   sheet and the export's probe label say "unconfirmed" (owner: no guessed car facts). Any new request type in the run,
   or a run while moving, is the owner's decision first. Not run on the car yet: the acceptance run is #708's

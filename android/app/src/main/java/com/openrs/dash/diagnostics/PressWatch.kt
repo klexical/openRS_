@@ -19,7 +19,7 @@ class PressWatch(private val baselineMs: Long = BASELINE_MS) {
         /** "0x2D8 byte 0 bit 7" for one bit, "0x080 byte 1" for a value spread over several. */
         val label: String get() {
             val one = bits.takeIf { Integer.bitCount(it) == 1 }?.let { " bit ${Integer.numberOfTrailingZeros(it)}" } ?: ""
-            return "0x%03X byte %d%s".format(canId, byte, one)
+            return "0x%03X byte %d%s".format(java.util.Locale.ROOT, canId, byte, one)
         }
     }
 
@@ -48,7 +48,7 @@ class PressWatch(private val baselineMs: Long = BASELINE_MS) {
             on = false
             DiagnosticLogger.event("PRESS", "watch ended: ${seen.changes.size} changed signals" +
                 if (seen.idsNotFollowed > 0) ", ${seen.idsNotFollowed} IDs not followed" else "")
-            seen.changes.forEach { DiagnosticLogger.event("PRESS", "${it.label} bits %02X changed ${it.count} times".format(it.bits)) }
+            seen.changes.forEach { DiagnosticLogger.event("PRESS", "${it.label} bits %02X changed ${it.count} times".format(java.util.Locale.ROOT, it.bits)) }
         }
         seen
     }

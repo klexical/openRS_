@@ -112,6 +112,24 @@ class ResearchRunTest {
         assertEquals(End.MOVED, s.end); assertEquals(1, car.frames.size); assertEquals(1, car.scans); assertNull(s.newCodes)
     }
 
+    @Test fun `the speed turning unknown ends the run with no further request, the closing scan included`() = runTest {
+        val run = ResearchRun(); val car = Car(answering = setOf(0x7E8))
+        car.afterRead = { if (it == 1) car.moving = null }
+        start(run, listOf(pcm, ipc), car); run.run(car.io)
+        val s = run.state.value
+        assertEquals(End.SPEED_UNKNOWN, s.end); assertEquals(1, car.frames.size); assertEquals(1, car.scans); assertNull(s.newCodes)
+    }
+
+    @Test fun `no closing scan when the car moves or the speed turns unknown after the last read`() = runTest {
+        for ((after, end) in listOf<Pair<Boolean?, End>>(true to End.MOVED, null to End.SPEED_UNKNOWN)) {
+            val run = ResearchRun(); val car = Car(answering = setOf(0x7E8))
+            car.afterRead = { if (it == 3) car.moving = after }
+            start(run, listOf(pcm), car); run.run(car.io)
+            val s = run.state.value
+            assertEquals(end, s.end); assertEquals(3, car.frames.size); assertEquals(1, car.scans); assertNull(s.newCodes)
+        }
+    }
+
     @Test fun `stop takes effect before the next question and the closing scan still runs`() = runTest {
         val run = ResearchRun(); val car = Car(answering = setOf(0x7E8))
         car.afterRead = { if (it == 2) run.requestStop() }
