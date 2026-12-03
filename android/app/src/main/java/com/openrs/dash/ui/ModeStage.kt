@@ -398,119 +398,13 @@ internal fun ModeStage(
                                 InstrumentMeta("Waiting for the car’s ESC report (CAN 0x1C0) — buttons off until it arrives", color = Mid)
                             }
                             Spacer(Modifier.height(10.dp))
-                            if (startStopDesign != 4) {
-                            // The car's report while 0x2D8 keeps arriving; a held value reads as unknown (#748)
-                            val latched = if (connected) com.openrs.dash.data.StartStop.reported(vs, wallClockMs(500L, wallClock)) else null
-                            val ssEnabled = { !busy && ModeStageRules.startStopChipEnabled(latched, canTap, firmwareApi != null && startStopSupported) }
-                            val ssOn = ModeStageRules.startStopOn(latched)
-                            val waiting = connected && startStopSupported && latched == null && pendingSs == null
-                            when (startStopDesign) {
-                                1 -> {   // A: a report pill on the title line, "EVERY DRIVE" under the chips
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        MonoLabel("START-STOP", 10.sp, Dim, letterSpacing = 1.4.sp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Box(Modifier.weight(1f).height(1.dp).background(Brd))
-                                        if (connected && startStopSupported) {
-                                            Spacer(Modifier.width(8.dp))
-                                            val shape = RoundedCornerShape(16.dp)
-                                            Row(Modifier.heightIn(min = 22.dp).background(Surf2, shape).border(1.dp, Brd, shape).padding(horizontal = 9.dp),
-                                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                when {
-                                                    pendingSs != null -> { Dot(accent); MonoLabel("${if (pendingSs == true) "ON" else "OFF"} SENT · WAITING FOR CAR", 8.sp, Mid, letterSpacing = 0.8.sp, fit = true) }
-                                                    ssOn == null -> { Dot(Dim); MonoLabel("WAITING FOR CAR", 8.sp, Mid, letterSpacing = 0.8.sp, fit = true) }
-                                                    else -> { Dot(Ok); MonoLabel("CAR REPORTS", 8.sp, Mid, letterSpacing = 0.8.sp, fit = true)
-                                                        MonoLabel(if (ssOn) "ON" else "OFF", 9.sp, Frost, FontWeight.Bold, 0.8.sp, fit = true) }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    StartStopButtons(latched, accent, pendingSs, ssEnabled, { requestStartStop(it) },
-                                        sub = { if (startStopSupported) "EVERY DRIVE" else null })
-                                    Spacer(Modifier.height(6.dp))
-                                    if (connected && !startStopSupported) InstrumentMeta(FirmwareStartStop.NEEDS_FIRMWARE, color = Mid)
-                                    else InstrumentMeta("With a tune, this may only change the button light")
-                                }
-                                2 -> {   // B: one cell in the look of the Mode sets cells: the live report left, the buttons right
-                                    SectionRule(icon = false, title = "START-STOP")
-                                    Spacer(Modifier.height(6.dp))
-                                    val shape = RoundedCornerShape(10.dp)
-                                    Column(Modifier.fillMaxWidth().clip(shape).background(Surf2, shape).border(1.dp, Brd, shape).padding(8.dp)) {
-                                        if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) {
-                                            Column(Modifier.fillMaxWidth()) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    MonoLabel("CAR REPORTS", 8.sp, Dim, letterSpacing = 0.6.sp, fit = true)
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Box(Modifier.size(4.dp).clip(CircleShape).background(if (ssOn != null) Ok else Dim))
-                                                    Spacer(Modifier.width(2.dp))
-                                                    MonoLabel("LIVE", 7.sp, if (ssOn != null) textColor(Ok) else Dim, letterSpacing = 0.4.sp, fit = true)
-                                                }
-                                                Spacer(Modifier.height(3.dp))
-                                                when {
-                                                    !connected -> MonoLabel("—", 13.sp, Dim)
-                                                    !startStopSupported -> MonoLabel("—", 13.sp, Dim)
-                                                    pendingSs != null -> MonoLabel("${if (pendingSs == true) "ON" else "OFF"} SENT…", 13.sp, Mid, FontWeight.Bold, 0.6.sp, fit = true)
-                                                    ssOn == null -> MonoLabel("WAITING…", 13.sp, Mid, FontWeight.Bold, 0.6.sp, fit = true)
-                                                    else -> MonoLabel(if (ssOn) "ON" else "OFF", 13.sp, Frost, FontWeight.Bold, 0.6.sp, fit = true)
-                                                }
-                                            }
-                                            Spacer(Modifier.height(6.dp))
-                                            StartStopButtons(latched, accent, pendingSs, ssEnabled, { requestStartStop(it) }, fill = Bg)
-                                        } else
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.weight(1f)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    MonoLabel("CAR REPORTS", 8.sp, Dim, letterSpacing = 0.6.sp, fit = true)
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Box(Modifier.size(4.dp).clip(CircleShape).background(if (ssOn != null) Ok else Dim))
-                                                    Spacer(Modifier.width(2.dp))
-                                                    MonoLabel("LIVE", 7.sp, if (ssOn != null) textColor(Ok) else Dim, letterSpacing = 0.4.sp, fit = true)
-                                                }
-                                                Spacer(Modifier.height(3.dp))
-                                                when {
-                                                    !connected -> MonoLabel("—", 13.sp, Dim)
-                                                    !startStopSupported -> MonoLabel("—", 13.sp, Dim)
-                                                    pendingSs != null -> MonoLabel("${if (pendingSs == true) "ON" else "OFF"} SENT…", 13.sp, Mid, FontWeight.Bold, 0.6.sp, fit = true)
-                                                    ssOn == null -> MonoLabel("WAITING…", 13.sp, Mid, FontWeight.Bold, 0.6.sp, fit = true)
-                                                    else -> MonoLabel(if (ssOn) "ON" else "OFF", 13.sp, Frost, FontWeight.Bold, 0.6.sp, fit = true)
-                                                }
-                                            }
-                                            Spacer(Modifier.width(8.dp))
-                                            StartStopButtons(latched, accent, pendingSs, ssEnabled, { requestStartStop(it) },
-                                                modifier = Modifier.weight(1.5f), fill = Bg)
-                                        }
-                                        Spacer(Modifier.height(7.dp))
-                                        Box(Modifier.fillMaxWidth().height(1.dp).background(Brd))
-                                        Spacer(Modifier.height(6.dp))
-                                        if (connected && !startStopSupported) InstrumentMeta(FirmwareStartStop.NEEDS_FIRMWARE, color = Mid)
-                                        else InstrumentMeta("Kept for every drive. With a tune, this may only change the button light")
-                                    }
-                                }
-                                3 -> {   // C: no sentences: the chips carry the state, the title line carries the keep note
-                                    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        MonoLabel("START-STOP", 10.sp, Dim, letterSpacing = 1.4.sp)
-                                        if (startStopSupported) MonoLabel("KEPT FOR EVERY DRIVE", 8.sp, Dim, letterSpacing = 0.6.sp)
-                                        Box(Modifier.weight(1f).height(1.dp).background(Brd))
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    StartStopButtons(latched, accent, pendingSs, ssEnabled, { requestStartStop(it) },
-                                        sub = { chipOn -> when {
-                                            !connected || !startStopSupported -> null
-                                            pendingSs == chipOn -> "SENT · WAITING FOR CAR"
-                                            pendingSs != null -> null
-                                            ssOn == null -> "WAITING FOR CAR"
-                                            ssOn == chipOn -> "CAR REPORTS"
-                                            else -> null
-                                        } })
-                                    if (connected && !startStopSupported) { Spacer(Modifier.height(6.dp)); InstrumentMeta(FirmwareStartStop.NEEDS_FIRMWARE, color = Mid) }
-                                }
-                                else -> {
                             SectionRule(icon = false, title = "START-STOP")
                             Spacer(Modifier.height(6.dp))
+                            // The car's report while 0x2D8 keeps arriving; a held value reads as unknown (#748)
+                            val latched = if (connected) com.openrs.dash.data.StartStop.reported(vs, wallClockMs(500L, wallClock)) else null
                             StartStopButtons(
                                 latched = latched, accent = accent, pending = pendingSs,
-                                enabledFor = ssEnabled,
+                                enabledFor = { !busy && ModeStageRules.startStopChipEnabled(latched, canTap, firmwareApi != null && startStopSupported) },
                                 onTap = { requestStartStop(it) },
                             )
                             Spacer(Modifier.height(6.dp))
@@ -527,9 +421,6 @@ internal fun ModeStage(
                             }
                             Spacer(Modifier.height(2.dp))
                             InstrumentMeta(ModeStageRules.START_STOP_TUNE_NOTE)
-                                }
-                            }
-                            }
                             Spacer(Modifier.height(12.dp))
                             SectionRule(icon = false, title = "MODE SETS",
                                 note = "PER FORD, NOT LIVE" + (current?.let { ModeStageRules.fordTractionNote(it, vs.escStatus, connected) }?.let { " · $it" } ?: ""))
@@ -695,14 +586,6 @@ private fun SectionRule(icon: Boolean, title: String, note: String? = null) {
 
 private val ButtonShape = RoundedCornerShape(10.dp)
 
-/** Throwaway: which START-STOP design the stage draws (0 = today). */
-internal var startStopDesign = 0
-/** Throwaway: start-stop's new home (0 none, 1 RS FEATURES tile, 2 ADAPTER card, 3 Settings). */
-internal var startStopHome = 0
-/** Throwaway: auto-stops seen and standstills counted with the switch on, on this car (null = nothing counted yet). */
-internal var ssEvidence: Pair<Int, Int>? = null
-internal var ssSheetOpen = false
-
 /** Four mode buttons: one tap each. The selected one carries its mode colour; a thin line under each names its colour. */
 @Composable
 private fun ModeButtons(current: DriveMode?, pending: DriveMode?, pendingFraction: Float, enabled: Boolean, onTap: (DriveMode) -> Unit) {
@@ -832,12 +715,9 @@ private fun StartStopButtons(
     latched: Boolean?, accent: Color, pending: Boolean?,
     enabledFor: () -> Boolean,
     onTap: (Boolean) -> Unit,
-    modifier: Modifier = Modifier.fillMaxWidth(),
-    fill: Color? = null,
-    sub: (Boolean) -> String? = { null },
 ) {
     val reportedOn = ModeStageRules.startStopOn(latched)
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(true, false).forEach { chipOn ->
             val on = reportedOn == chipOn
             val isPending = pending == chipOn
@@ -847,7 +727,7 @@ private fun StartStopButtons(
                 Modifier.weight(1f).heightIn(min = 48.dp)
                     .clip(ButtonShape)
                     .background(if (on) Brush.verticalGradient(listOf(accent.copy(alpha = pillBgAlpha(.22f)), accent.copy(alpha = pillBgAlpha(.08f))))
-                        else Brush.verticalGradient(listOf(fill ?: Surf2, fill ?: Surf2)))
+                        else Brush.verticalGradient(listOf(Surf2, Surf2)))
                     .border(if (isPending) 1.5.dp else 1.dp, edge, ButtonShape)
                     .pressClick(enabled = enabled) { onTap(chipOn) }
                     .semantics {
@@ -858,14 +738,11 @@ private fun StartStopButtons(
                     .testTag("startStopButton_${if (chipOn) "ON" else "OFF"}"),
                 contentAlignment = Alignment.Center,
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clearAndSetSemantics { }) {
-                    MonoLabel(if (chipOn) "ON" else "OFF", 11.sp, when {
-                        on -> textColor(actionInk(accent))
-                        enabled -> Mid
-                        else -> Dim.copy(alpha = .7f)
-                    }, if (on) FontWeight.Bold else FontWeight.Normal, 1.2.sp, fit = true)
-                    sub(chipOn)?.let { MonoLabel(it, 8.sp, if (on) textColor(actionInk(accent)) else Dim, letterSpacing = 1.2.sp, fit = true) }
-                }
+                MonoLabel(if (chipOn) "ON" else "OFF", 11.sp, when {
+                    on -> textColor(actionInk(accent))
+                    enabled -> Mid
+                    else -> Dim.copy(alpha = .7f)
+                }, if (on) FontWeight.Bold else FontWeight.Normal, 1.2.sp, modifier = Modifier.clearAndSetSemantics { }, fit = true)
             }
         }
     }

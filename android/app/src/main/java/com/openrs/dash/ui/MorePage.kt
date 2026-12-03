@@ -145,120 +145,6 @@ import kotlinx.coroutines.launch
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
-                if (startStopHome == 4 || startStopHome == 5) {
-                    val ssOn = ModeStageRules.startStopOn(vs.startStop.latched)
-                    val ev = ssEvidence
-                    val big = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
-                    val sel = when (ssOn) { true -> "ON"; false -> "OFF"; else -> "" }
-                    @Composable fun SwitchLine() = Row(verticalAlignment = Alignment.CenterVertically) {
-                        val (g, txt, col) = when (ssOn) {
-                            true -> Triple("●", "SWITCH ON", Frost); false -> Triple("○", "SWITCH OFF", Mid); else -> Triple("…", "WAITING FOR CAR", Dim)
-                        }
-                        MonoLabel(g, 12.sp, if (col == Frost) accent else col, FontWeight.Bold)
-                        Spacer(Modifier.width(6.dp))
-                        MonoLabel(txt, 12.sp, textColor(col), FontWeight.Bold, 0.3.sp)
-                    }
-                    @Composable fun Evidence() = Row(verticalAlignment = Alignment.Top) {
-                        when {
-                            ev != null && ev.first > 0 -> {
-                                MonoLabel("✓", 12.sp, Ok, FontWeight.Bold); Spacer(Modifier.width(6.dp))
-                                UIText("Engine auto-stop seen on this car", 12.sp, Frost)
-                            }
-                            ev != null && ev.second > 0 ->
-                                UIText("No engine auto-stop in ${ev.second} stops with the switch on. A tune can remove start-stop and leave the switch working.", 12.sp, Mid)
-                            else -> UIText("Engine auto-stop not seen yet on this car", 12.sp, Dim)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    if (startStopHome == 4) {
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .background(Surf3, RoundedCornerShape(10.dp))
-                                .border(CardBorder, Brd, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            if (big) {
-                                UIText("Auto Start-Stop", 13.sp, Mid); Spacer(Modifier.height(4.dp)); SwitchLine()
-                                Spacer(Modifier.height(8.dp)); SegmentedPicker(listOf("ON", "OFF"), sel, {}, fill = true)
-                            } else Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) { UIText("Auto Start-Stop", 13.sp, Mid); Spacer(Modifier.height(4.dp)); SwitchLine() }
-                                Spacer(Modifier.width(10.dp))
-                                SegmentedPicker(listOf("ON", "OFF"), sel, {})
-                            }
-                            Spacer(Modifier.height(9.dp))
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(Brd))
-                            Spacer(Modifier.height(8.dp))
-                            Evidence()
-                            Spacer(Modifier.height(4.dp))
-                            UIText("The adapter sets your choice at the start of every drive", 11.sp, Dim)
-                        }
-                    } else {
-                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(
-                                Modifier.weight(1f).fillMaxHeight()
-                                    .background(Surf3, RoundedCornerShape(10.dp))
-                                    .border(CardBorder, Brd, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Row { UIText("Auto Start-Stop", 13.sp, Mid, modifier = Modifier.weight(1f)); UIText("›", 13.sp, Dim) }
-                                Spacer(Modifier.height(4.dp))
-                                SwitchLine()
-                            }
-                            Spacer(Modifier.weight(1f))
-                        }
-                        if (ssSheetOpen) GarageSheet("Auto start-stop", "The switch, and whether start-stop has been seen working on this car.", onDismiss = {}) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) { UIText("Switch", 14.sp, Frost, FontWeight.SemiBold); Spacer(Modifier.height(2.dp)); SwitchLine() }
-                                SegmentedPicker(listOf("ON", "OFF"), sel, {})
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            UIText("The adapter sets your choice at the start of every drive", 11.sp, Dim)
-                            Spacer(Modifier.height(12.dp))
-                            Column(
-                                Modifier.fillMaxWidth().background(Surf2, RoundedCornerShape(8.dp)).border(CardBorder, Brd, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                UIText("Seen on this car", 14.sp, Frost, FontWeight.SemiBold)
-                                @Composable fun InfoRow(label: String, value: String) = Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    MonoLabel(label, 10.sp, Dim); MonoLabel(value, 10.sp, Frost)
-                                }
-                                InfoRow("Stops with the switch on", "${ev?.second ?: 0}")
-                                InfoRow("Engine auto-stops", "${ev?.first ?: 0}")
-                                Spacer(Modifier.height(2.dp))
-                                Evidence()
-                            }
-                        }
-                    }
-                }
-                if (startStopHome == 1) {
-                    val ssOn = ModeStageRules.startStopOn(vs.startStop.latched)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(Surf3, RoundedCornerShape(10.dp))
-                            .border(CardBorder, Brd, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            UIText("Auto Start-Stop", 13.sp, Mid)
-                            Spacer(Modifier.height(4.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val (g, txt, col) = when (ssOn) {
-                                    true -> Triple("●", "ON", Frost); false -> Triple("○", "OFF", Mid); else -> Triple("…", "WAITING", Dim)
-                                }
-                                MonoLabel(g, 12.sp, if (col == Frost) accent else col, FontWeight.Bold)
-                                Spacer(Modifier.width(6.dp))
-                                MonoLabel(txt, 12.sp, textColor(col), FontWeight.Bold, 0.3.sp)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            UIText("Your choice is kept for every drive", 11.sp, Dim)
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        SegmentedPicker(listOf("ON", "OFF"), when (ssOn) { true -> "ON"; false -> "OFF"; else -> "" }, {})
-                    }
-                }
             }
         }
 
@@ -277,10 +163,10 @@ import kotlinx.coroutines.launch
             Spacer(Modifier.height(8.dp))
             // Information, not success / alarm: only the check mark keeps Ok.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isFw || startStopHome == 2) {
+                if (isFw) {
                     MonoLabel("✓", 13.sp, Ok, FontWeight.Bold)
                     Spacer(Modifier.width(8.dp))
-                    MonoLabel("${if (startStopHome == 2) "USB v1.63" else fwLabel} detected", 11.sp, Frost, letterSpacing = 0.2.sp)
+                    MonoLabel("$fwLabel detected", 11.sp, Frost, letterSpacing = 0.2.sp)
                 } else {
                     MonoLabel("Flash openrs-fw to unlock CAN write, LC, Auto Start-Stop & more.",
                         11.sp, Mid, letterSpacing = 0.2.sp)
@@ -295,22 +181,6 @@ import kotlinx.coroutines.launch
             val via = if (prefs.connectionMethod == "BLUETOOTH") "Bluetooth" else "Wi-Fi"
             val port = devStatus?.takeIf { it.obdPortVoltage > 0 }?.let { " · OBD port %.1f V".format(it.obdPortVoltage) } ?: ""
             UIText("Set to $via$port", 12.sp, Dim)
-            if (startStopHome == 2) {
-                val ssOn = ModeStageRules.startStopOn(if (vs.isConnected) vs.startStop.latched else null)
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Brd))
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        UIText("Auto start-stop", 14.sp, Frost, FontWeight.SemiBold)
-                        Spacer(Modifier.height(2.dp))
-                        UIText(when (ssOn) { true -> "Car reports on"; false -> "Car reports off"; else -> "Waiting for the car" } +
-                            " · the adapter sets your choice at every drive start", 11.sp, Dim)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    SegmentedPicker(listOf("ON", "OFF"), when (ssOn) { true -> "ON"; false -> "OFF"; else -> "" }, {})
-                }
-            }
         }
     }
 
