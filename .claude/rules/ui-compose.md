@@ -26,8 +26,10 @@ paths:
   the structural `AccentTriad.full` replaces them. Only paint swatches (`rsPaintAccent`) show the raw paint
 - **Amber text uses `WarnInk`** — the text primitives in `Theme.kt` route DAY `Warn` through `textColor()`; raw Material
   `Text`/`TextStyle` must use `WarnInk` or `textColor(...)` explicitly. Fills/bars keep `Warn`
-- **Colour = state on DRIVE / THERMAL (design pass)** — readings render in ink, the paint accent marks live/brand
-  elements (BOOST value, sparklines, throttle, selected chips), and Warn / Orange appear only when a reading crosses
+- **Colour = state on DRIVE / THERMAL (design pass)** — readings render in ink, data marks (bars, sparklines, gauge
+  fills, the tyre tint, the AWD diagram, the G chart, a warming state) take the neutral `DataMark` / `DataMarkMid`, the
+  paint accent marks brand and control elements only (wordmark, tab indicator, buttons, selected chips; owner, #781), and
+  Warn / Orange appear only when a reading crosses
   an existing limit (`tempLevel()` with the preset warn/crit, `isTireLow` / `tireWarnPsi`, fuel < 10 %, knock counter,
   `isShiftPoint`). There is no battery-voltage limit — don't colour it. ThresholdBar's caution / redline zones are
   scale markings (like a tach redline), kept faint and always visible (owner wants them as reference points); the fill
