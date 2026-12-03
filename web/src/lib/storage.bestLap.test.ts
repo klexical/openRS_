@@ -19,7 +19,7 @@ function drive(id: string, laps?: number[]): Session {
       points: [0, 1, 2].map((i) => ({ ts: T0 + i * 1000, lat: 10 + id.charCodeAt(0) / 1000, lng: 20, speedKph: 50, rpm: 2000 })) as never,
       summary: { distanceKm: 1, durationMs: 2000, fuelUsedL: 0, avgSpeedKph: 50, peakRpm: 2000, peakBoostPsi: null, peakLatG: 0,
         peakLongG: 0, peakSpeedKph: 50, peakCoolantC: 90, peakOilTempC: 95, avgRpm: 2000, avgFuelEconomy: NaN, modeBreakdown: {},
-        peakEvents: [], aggressionScore: undefined },   // NaN and an undefined key: the exact comparisons keep them apart
+        peakEvents: [], boostPolicy: undefined },   // NaN and an undefined key: the exact comparisons keep them apart
       ...(laps ? { laps: laps.map((ms, i) => ({ lapNumber: i + 1, lapTimeMs: ms })) } : {}),
     },
     diagnostics: null,

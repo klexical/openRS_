@@ -28,7 +28,7 @@ const DETAIL = 'diagnostic_detail_20260101_000000.json'
 describe('rc.8 diagnostic export with the DID inventory (#253) → Sapphire', () => {
   it('the fixture carries the added fields as the app writes them', () => {
     const detail = JSON.parse(files()[DETAIL])
-    expect(detail.exportSchemaVersion).toBe(KNOWN_EXPORT_SCHEMA_VERSION)
+    expect(detail.exportSchemaVersion).toBe(1)                          // written under schema 1
     expect(detail.linkIntegrity.isoTpRefused).toBe(1)
     const rows: Array<Record<string, unknown>> = detail.didInventory.rows
     expect(rows.map((r) => `${r.module} ${r.did}`).sort()).toEqual(['BCM 4028', 'PCM 033E', 'PCM 03ED', 'PCM 0466'])
@@ -39,9 +39,10 @@ describe('rc.8 diagnostic export with the DID inventory (#253) → Sapphire', ()
     expect(detail.didInventory.overflow).toBe(0)
   })
 
-  it('imports as a current export: version recorded, no note, diagnostics parsed', async () => {
+  it('imports as a known export: version recorded, no note, diagnostics parsed', async () => {
     const s = await importZip(await zip(files()))
-    expect(s.meta.exportSchemaVersion).toBe(KNOWN_EXPORT_SCHEMA_VERSION)
+    expect(s.meta.exportSchemaVersion).toBe(1)
+    expect(s.meta.exportSchemaVersion).toBeLessThanOrEqual(KNOWN_EXPORT_SCHEMA_VERSION)
     expect(exportSchemaNote(s.meta.exportSchemaVersion)).toBeNull()
     expect(s.diagnostics).toBeTruthy()
   })

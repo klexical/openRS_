@@ -23,7 +23,7 @@ function drive(id: string, lat: number): Session {
         boostPsi: i === 1 ? NaN : null, coolantC: 90 })) as never,
       summary: { distanceKm: 1, durationMs: 2000, fuelUsedL: 0, avgSpeedKph: 50, peakRpm: 2000, peakBoostPsi: null, peakLatG: 0,
         peakLongG: 0, peakSpeedKph: 50, peakCoolantC: 90, peakOilTempC: 95, avgRpm: 2000, avgFuelEconomy: NaN, modeBreakdown: {},
-        peakEvents: [], aggressionScore: undefined },
+        peakEvents: [], boostPolicy: undefined },
     },
     diagnostics: { canInventory: [], fpsTimeline: [], sessionEvents: [{ ts: 1000, type: 'SESSION', message: 'invented' }],
       decodeTrace: [], probeResults: [], dtcResults: [{ module: 'PCM', code: 'P0000', status: 'ACTIVE', description: 'invented', severity: undefined }] },

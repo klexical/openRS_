@@ -67,7 +67,6 @@ export function OverviewView() {
       { label: 'Fuel used', value: `${fmtNumber(s.fuelUsedL)} L` },
       { label: 'Economy', value: fmt.fuelEconomy(s.avgFuelEconomy) },
     ] : []),
-    ...(!ranged && s.aggressionScore != null && s.aggressionScore > 0 ? [{ label: 'Aggression', value: `${Math.round(s.aggressionScore)} / 100` }] : []),
   ]
 
   return (

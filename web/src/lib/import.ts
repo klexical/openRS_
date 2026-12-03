@@ -500,7 +500,6 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
     // Promote profile data to TripData for ergonomic access
     if (profile.thermalProgression) trip.thermalProgression = profile.thermalProgression
     if (profile.bookmarks?.length) trip.bookmarks = profile.bookmarks
-    if (profile.drive.aggressionScore > 0) trip.aggressionScore = profile.drive.aggressionScore
     if (profile.modeTimeline?.length) trip.canonicalModeTimeline = profile.modeTimeline
 
     // Override CSV-computed summary with canonical profile values
@@ -537,7 +536,6 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
       s.distanceSource = 'recorded'
       s.avgFuelEconomy = computeAvgFuelEconomy(s.fuelUsedL, recorded)
     }
-    if (d.aggressionScore > 0) s.aggressionScore = d.aggressionScore
 
     // Override peak events with profile peaks (GPS-tagged, canonical)
     if (profile.peaks.length > 0) {
@@ -595,7 +593,6 @@ function parseProfile(data: Record<string, unknown>): DriveProfile {
     peakOilTempC: Number(d.peakOilTempC ?? -99),
     peakCoolantTempC: Number(d.peakCoolantTempC ?? -99),
     fuelUsedL: Number(d.fuelUsedL || 0),
-    aggressionScore: Number(d.aggressionScore || 0),
     tags: String(d.tags || ''),
     avgFuelL100km: d.avgFuelL100km != null ? Number(d.avgFuelL100km) : undefined,
     avgFuelMpg: d.avgFuelMpg != null ? Number(d.avgFuelMpg) : undefined,

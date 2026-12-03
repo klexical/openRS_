@@ -133,7 +133,7 @@ describe('#416 ticket 1: the page shows the drive its address names, read from t
 // has five points a second apart (0:00 to 0:04), RPM 3000, 3100, 3200, 3300, 3400, and a stored average RPM of 3000.
 const card = (label: string) => screen.getByText(label, { selector: 'dt' }).parentElement!.textContent
 const readout = () => screen.getByRole('status', { name: 'Range' }).textContent
-const WHOLE_LINE = 'Fuel used, economy and aggression are for the whole drive.'
+const WHOLE_LINE = 'Fuel used and economy are for the whole drive.'
 
 describe('#416 ticket 2: one selection, held in the address', () => {
   it('loading an address restores the view and the range (a reload keeps the place)', async () => {
@@ -159,6 +159,17 @@ describe('#416 ticket 2: one selection, held in the address', () => {
     expect(screen.queryByText(WHOLE_LINE)).toBeNull()
     expect(window.location.hash).toBe('#/drive/a')
     expect(window.history.length).toBe(steps)                                              // no Back step for a range
+  })
+
+  it('a drive stored with the removed aggression score shows no Aggression figure (#790)', async () => {
+    const old = drive('a', 'Invented loop')
+    Object.assign(old.trip!.summary, { aggressionScore: 64 })
+    Object.assign(old.trip!, { aggressionScore: 64 })
+    await seed([old])
+    await boot('#/drive/a')
+    await waitFor(() => expect(card('Average RPM')).toMatch(/^Average RPM3000$/), { timeout: 3000 })
+    expect(screen.queryByText('Aggression', { selector: 'dt' })).toBeNull()
+    expect(document.body.textContent).not.toMatch(/64 \/ 100/)
   })
 
   it('a change of view keeps the range and adds a Back step; Back restores the view and the range', async () => {

@@ -115,19 +115,19 @@ describe('#416 ticket 3: a card when one drive lacks a reading', () => {
   const cardOf = (label: string) => screen.getByRole('group', { name: label })
 
   it('the compared drive lacks it: its figure is "—", the base\'s figure stays, no difference or percentage', async () => {
-    await compare([drive('a', 1, { aggressionScore: 64 }), drive('b', 2)], ['a', 'b'])
+    await compare([drive('a', 1, { fuelUsedL: 6.4 }), drive('b', 2)], ['a', 'b'])
     await screen.findByText('Invented b vs Invented a', {}, { timeout: 5000 })
-    const card = cardOf('Aggression')
+    const card = cardOf('Fuel Used')
     expect(within(card).getByTestId('figure').textContent).toBe('—')
-    expect(within(card).getByTestId('base').textContent).toBe('base: 64.0')
+    expect(within(card).getByTestId('base').textContent).toBe('base: 6.4')
     expect(card.textContent).not.toMatch(/[▲▼%]|\+/)
   })
 
   it('the base drive lacks it: the figures only', async () => {
-    await compare([drive('a', 1), drive('b', 2, { aggressionScore: 64 })], ['a', 'b'])
+    await compare([drive('a', 1), drive('b', 2, { fuelUsedL: 6.4 })], ['a', 'b'])
     await screen.findByText('Invented b vs Invented a', {}, { timeout: 5000 })
-    const card = cardOf('Aggression')
-    expect(within(card).getByTestId('figure').textContent).toBe('64.0')
+    const card = cardOf('Fuel Used')
+    expect(within(card).getByTestId('figure').textContent).toBe('6.4')
     expect(within(card).getByTestId('base').textContent).toBe('base: —')
     expect(card.textContent).not.toMatch(/[▲▼%]|\+/)
   })
@@ -140,12 +140,18 @@ describe('#416 ticket 3: a card when one drive lacks a reading', () => {
   })
 
   it('both drives with the reading: the figures and their difference, as before', async () => {
+    await compare([drive('a', 1, { fuelUsedL: 4 }), drive('b', 2, { fuelUsedL: 6.4 })], ['a', 'b'])
+    await screen.findByText('Invented b vs Invented a', {}, { timeout: 5000 })
+    const card = cardOf('Fuel Used')
+    expect(within(card).getByTestId('figure').textContent).toBe('6.4')
+    expect(card.textContent).toMatch(/\+2\.4/)
+    expect(card.textContent).toMatch(/\(\+60\.0%\)/)
+  })
+
+  it('drives stored with the removed aggression score show no Aggression card (#790)', async () => {
     await compare([drive('a', 1, { aggressionScore: 40 }), drive('b', 2, { aggressionScore: 64 })], ['a', 'b'])
     await screen.findByText('Invented b vs Invented a', {}, { timeout: 5000 })
-    const card = cardOf('Aggression')
-    expect(within(card).getByTestId('figure').textContent).toBe('64.0')
-    expect(card.textContent).toMatch(/▲ \+24\.0/)
-    expect(card.textContent).toMatch(/\(\+60\.0%\)/)
+    expect(screen.queryByRole('group', { name: 'Aggression' })).toBeNull()
   })
 })
 

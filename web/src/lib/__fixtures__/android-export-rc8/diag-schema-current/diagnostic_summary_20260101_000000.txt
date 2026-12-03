@@ -1,10 +1,11 @@
 ═══════════════════════════════════════════════════════════
   openRS_ Diagnostic Report
   App       : v2.2.7-rc.8 (build 39, debug)
-  Source    : dfb092e9a604 (uncommitted changes)
+  Source    : 170d9e8fb130
+  Platform  : Android 15 (API 35)
   Generated : 20260101_000000
   Session   : 00:00:00
-  Schema    : export schema 1
+  Schema    : export schema 2
 ═══════════════════════════════════════════════════════════
 
 ─── CONNECTION ────────────────────────────────────────────
@@ -18,8 +19,25 @@
 ─── ADAPTER ──────────────────────────────────────────────
   Status   : not available — no status request in this session
 
+─── SETTINGS ───────────────────────────────────────────────
+  Speed     : MPH
+  Temp      : F
+  Boost     : PSI
+  Tires     : PSI
+  Region    : US
+  Engine    : PSI
+  Air       : INHG
+  Altitude  : FT
+  Fuel      : US_GAL
+  Economy   : MPG_US
+  Torque    : LBFT
+  Mixture   : AFR
+  TireLow   : 30.0 PSI
+  AutoRecon : true / 10s
+  Source    : current settings (no adapter session)
+
 ─── SLCAN RAW LOG (Option C) ───────────────────────────────
-  No SLCAN log recorded (log directory not available this session)
+  No SLCAN log recorded (nothing received or sent, or no log directory this session)
 
 ─── CAN FRAME INVENTORY  (0 unique IDs, 0 dynamic) ──
   Legend: ✓=decoded  ?=unknown  Δ=bytes changed during session
@@ -31,13 +49,34 @@
 
 ─── LINK INTEGRITY ────────────────────────────────────────
   Writes   : 0 sent · 0 possibly delivered (GATT 13) · 0 not sent · 0 delivery unknown · 0 other failures  (Mode 22 polls + DID probes)
-  Framing  : not decided · 0 frame line(s) refused (0 of the other shape)
+  Framing  : not decided · 0 frame line(s) refused (0 of the other shape, 0 shorter than its ID's decoder needs)
   Replies  : 0 Mode 22 reply(ies) refused for their length / PCI
   NRC      : 0 attributed · 0 unattributed (PCM)
   Buffers  : 0 overlong line(s) refused · 0 line(s) dropped (BLE queue full) · 0 command reply(ies) dropped · 0 DTC frame(s) dropped
+  ISO-TP   : 0 frame(s) refused or reply(ies) abandoned (truncated, too short, sequence break, superseded by a new reply, open at a DTC / freeze-frame deadline)
+
+─── REQUEST CAPTURE ───────────────────────────────────────
+  Off for the whole session
+
+─── DID INVENTORY (Mode 22, this session) ─────────────────
+  none
+
+─── MODE 22 REPLIES (per module, this session) ────────────
+  no reply = nothing from the module within 1000 ms of the request's write; a rejection is a reply
+  no Mode 22 request written
 
 ─── LOG LIMITS ────────────────────────────────────────────
   no counted limit reached
+
+─── UI TIMING ─────────────────────────────────────────────
+  Main thread   : 0 wakes of 100 ms · late > 50 ms 0 · > 200 ms 0 · > 700 ms 0 · longest 0.0 ms
+  Frames DRIVE  : 0 · > 32 ms 0 · > 100 ms 0 · > 700 ms 0 · longest 0.0 ms
+  Frames PERF   : 0 · > 32 ms 0 · > 100 ms 0 · > 700 ms 0 · longest 0.0 ms
+  Frames THERMAL: 0 · > 32 ms 0 · > 100 ms 0 · > 700 ms 0 · longest 0.0 ms
+  Frames TRIP   : 0 · > 32 ms 0 · > 100 ms 0 · > 700 ms 0 · longest 0.0 ms
+  Frames GARAGE : 0 · > 32 ms 0 · > 100 ms 0 · > 700 ms 0 · longest 0.0 ms
+  OBD merges    : 0 · lock wait > 5 ms 0 · > 50 ms 0 · > 200 ms 0 · longest 0.0 ms
+  Counts since this connection started (frames by the settled tab); no clock times
 
 ─── FPS TIMELINE (0 samples) ────────────────────────────
   No FPS data recorded
