@@ -113,7 +113,7 @@ class ThermalOptionalLimitsTest {
     @Test fun `TRIP oil colours only at the limits in effect, plain ink without them`() {
         assertEquals("95 °C was amber under the old fixed 90 / 110 bands", Frost, pointColor(oil(95.0), ColorMode.OIL_TEMP))
         assertEquals(Frost, pointColor(oil(130.0), ColorMode.OIL_TEMP))
-        assertEquals("a saved drive with no limits recorded", listOf(NO_LIMIT_SAVED to Frost), colorLegend(ColorMode.OIL_TEMP, UserPrefs()))
+        assertEquals("a saved drive with no limits recorded", listOf(NO_LIMIT_SAVED to Frost), colorLegend(ColorMode.OIL_TEMP, UserPrefs(), MapOilLimits.NONE))
         val track = MapOilLimits.of(TempLimits(110.0, 120.0))
         assertEquals(Frost, pointColor(oil(105.0), ColorMode.OIL_TEMP, oilLimits = track))
         assertEquals(Warn, pointColor(oil(112.0), ColorMode.OIL_TEMP, oilLimits = track))

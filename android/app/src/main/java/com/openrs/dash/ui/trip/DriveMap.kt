@@ -529,7 +529,11 @@ const val NO_LIMIT_SAVED = "NO LIMIT SAVED"
  * boost psi (0 / 8 / 16) — and stay as they are (oil follows the profile's limits, [MapOilLimits]); only the printed boundaries convert, so
  * MPH reads <37 / 37–62 / 62–87 / 87+. [legendUnit] is shown once after the mode label.
  */
-internal fun colorLegend(mode: ColorMode, prefs: UserPrefs, oilLimits: MapOilLimits = MapOilLimits.NONE): List<Pair<String, Color>> = when (mode) {
+internal fun colorLegend(
+    mode: ColorMode, prefs: UserPrefs,
+    /** Required (no default): every key must say whose oil limits it shows; NONE only for a saved drive without them. */
+    oilLimits: MapOilLimits,
+): List<Pair<String, Color>> = when (mode) {
     ColorMode.SPEED -> {
         val (a, b, c) = listOf(60.0, 100.0, 140.0).map { prefs.displaySpeed(it) }
         listOf("<$a" to Ok, "$a–$b" to Accent, "$b–$c" to Warn, "$c+" to Orange)
