@@ -1,5 +1,6 @@
 package com.openrs.dash.can
 
+import com.openrs.dash.data.StartStop
 import com.openrs.dash.data.VehicleState
 import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicBoolean
@@ -7,17 +8,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Start-stop on / off with confirmation from the car (#642, owner decisions). The car's state is CAN 0x2D8 byte 0 bit 7
  * ([com.openrs.dash.data.StartStop.latched]: set = switched off, the button lit). The app sends nothing while that state
- * is unknown; when the car already reads the asked state it sends the request without waiting, so the adapter saves the
- * choice it keeps for every drive (owner: the choice persists) and presses nothing. The firmware also reads 0x2D8
- * itself and presses the 0x260 button at most once. The adapter's OK is acceptance only: success is the car reading the asked state on the same connection within
+ * is unknown (no 0x2D8 on this connection, or its frames stopped: [StartStop.reported], #748); when the car already
+ * reads the asked state it sends the request without waiting, so the adapter saves the choice it keeps for every drive
+ * (owner: the choice persists) and presses nothing. The firmware also reads 0x2D8 itself and presses the 0x260 button at
+ * most once. The adapter's OK is acceptance only: success is the car reading the asked state on the same connection within
  * [WINDOW_MS], held for [HOLD_MS] (a press the car counts twice flips the bit and flips it back; the firmware needs two
  * 0x2D8 frames in a row too). Since a request goes out only while the car reads the other state, reading the asked state
  * later can only follow a change after the request. One request at a time in the app.
+ *
+ * The window is counted from the adapter's answer, since the firmware needs all of it after it accepts (#748). A
+ * request that may still be carried out ([FirmwareFailure.mayBeCarriedOut]: the answer was lost after the write went
+ * out) is watched the same way from its failure, as drive mode and ESC are (#694): the adapter saves the choice and
+ * queues the press before it answers. Confirmed then names the missing answer; nothing seen is that failure. Nothing
+ * is sent again.
  */
 object StartStopCommand {
     sealed interface Outcome {
-        /** 0x2D8 reads the asked state and held it for [HOLD_MS]. */
-        data class Confirmed(val afterMs: Long) : Outcome
+        /** 0x2D8 reads the asked state and held it for [HOLD_MS]. [unanswered]: the adapter's answer was missing (its failure text). */
+        data class Confirmed(val afterMs: Long, val unanswered: String? = null) : Outcome
         /** Accepted, but 0x2D8 still read the other state when [waitedMs] ran out. */
         data class NotConfirmed(val waitedMs: Long) : Outcome
         /** The car already reads the asked state: sent only to save the choice (the adapter presses nothing). */
@@ -36,7 +44,8 @@ object StartStopCommand {
 
     /**
      * The firmware's read wait (≤ 1 s for a fresh 0x2D8) + its 300 ms press + its 1 s flip wait, plus 1 s for the next
-     * 0x2D8 frame (about every 150 ms in the owner's export) to reach the app. Reaching the end is NOT CONFIRMED.
+     * 0x2D8 frame (about every 150 ms in the owner's export) to reach the app, counted from the adapter's answer (or
+     * from the failure of a request that may still be carried out). Reaching the end is NOT CONFIRMED.
      */
     const val WINDOW_MS = 3_300L
     /** How long 0x2D8 must keep reading the asked state: more than two frames at the export's 150 ms. */
@@ -55,30 +64,39 @@ object StartStopCommand {
     ): Outcome {
         if (api == null || !supported()) return Outcome.Unsupported
         val wantLatched = !on   // latched = switched off
-        state().startStop.latched ?: return Outcome.Refused
+        StartStop.reported(state(), clock()) ?: return Outcome.Refused
         if (!inFlight.compareAndSet(false, true)) return Outcome.Busy
         try {
             // #720: any wait inside the sender happens here, before the starting state and the request time are read
             api.readyToSend()
-            val now = state().startStop.latched ?: return Outcome.Refused
+            val now = StartStop.reported(state(), clock()) ?: return Outcome.Refused
             val link = connectionId()
             val requestedAt = clock()
+            var unanswered: String? = null
             api.setStartStop(on).exceptionOrNull()?.let { e ->
-                return if (e is BusyException) Outcome.Busy else Outcome.Failed(FirmwareFailure.textOf(e))   // fixed text (#604)
+                if (e is BusyException) return Outcome.Busy
+                val text = FirmwareFailure.textOf(e)   // fixed text (#604)
+                // With the car already on the asked state there is nothing to watch for: the failure stands
+                if (now == wantLatched || !FirmwareFailure.mayBeCarriedOut(text)) return Outcome.Failed(text)
+                unanswered = text
             }
             if (now == wantLatched) return Outcome.Already
+            val answeredAt = clock()
             var heldSince = -1L
             while (true) {
                 val vs = state()
-                val elapsed = clock() - requestedAt
+                val at = clock()
+                val waited = at - answeredAt
                 if (!vs.isConnected || connectionId() != link) return Outcome.ConnectionLost
-                if (vs.startStop.latched == wantLatched) {
-                    if (heldSince < 0) heldSince = elapsed
-                    if (elapsed - heldSince >= HOLD_MS) return Outcome.Confirmed(elapsed)
+                if (StartStop.reported(vs, at) == wantLatched) {
+                    if (heldSince < 0) heldSince = waited
+                    if (waited - heldSince >= HOLD_MS) return Outcome.Confirmed(at - requestedAt, unanswered)
                 } else {
                     heldSince = -1L
                 }
-                if (elapsed >= WINDOW_MS + HOLD_MS || (heldSince < 0 && elapsed >= WINDOW_MS)) return Outcome.NotConfirmed(elapsed)
+                if (waited >= WINDOW_MS + HOLD_MS || (heldSince < 0 && waited >= WINDOW_MS)) {
+                    return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(at - requestedAt)
+                }
                 delay(POLL_MS)
             }
         } finally {
@@ -90,10 +108,11 @@ object StartStopCommand {
     fun describe(on: Boolean, o: Outcome): String {
         val asked = if (on) "on" else "off"
         return when (o) {
-            is Outcome.Confirmed -> "CONFIRMED start-stop $asked by CAN 0x2D8 (${o.afterMs} ms)"
+            is Outcome.Confirmed -> "CONFIRMED start-stop $asked by CAN 0x2D8 (${o.afterMs} ms)" +
+                (o.unanswered?.let { " — the adapter's answer was missing ($it); nothing sent again" } ?: "")
             is Outcome.NotConfirmed -> "NOT CONFIRMED — adapter accepted start-stop $asked, 0x2D8 didn't read it in ${o.waitedMs} ms"
             Outcome.Already -> "ALREADY — 0x2D8 reads start-stop $asked: sent to save the choice, nothing to press"
-            Outcome.Refused -> "REFUSED — start-stop state unknown (no 0x2D8 report): nothing sent"
+            Outcome.Refused -> "REFUSED — start-stop state unknown (no 0x2D8 report, or its frames stopped): nothing sent"
             Outcome.Busy -> "BUSY — a 0x260 press is already in progress"
             is Outcome.Failed -> "FAILED — ${o.message}"
             Outcome.ConnectionLost -> "CONNECTION LOST or replaced while waiting for the car"
