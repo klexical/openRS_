@@ -14,7 +14,8 @@ import kotlinx.coroutines.CompletableDeferred
  *  - **reply order (#366):** the module answers its requests one at a time, in the order they reach it, so once a
  *    request is answered, every request that was on the bus before it was sent can no longer be answered. A positive
  *    reply to request R therefore releases every request whose write had returned ([written]) before R was registered:
- *    R's write came after theirs. A request whose write was still under way when R was registered (the poller and a
+ *    R's write came after theirs. R is the oldest request of the answered DID, lapsed or waiting: a lapsed request may
+ *    answer late, so the answer may be its. A request whose write was still under way when R was registered (the poller and a
  *    probe write from different coroutines) is not released by R. Evidence: in five sessions' raw logs (four over
  *    Bluetooth, one over Wi-Fi) every positive came within 1.15 s of its DID's newest request, no DID ever got two
  *    replies between two of its requests, replies never came out of request order, and no `7F 22 78` was seen (#366);
@@ -74,20 +75,26 @@ class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
      * late answer). False = neither (unsolicited, or an evicted request's).
      */
     @Synchronized fun positive(did: Int): Boolean {
+        // Which of this DID's requests the answer is for isn't said (a lapsed one may answer late), so the reply order
+        // releases only what was written before the oldest of them, lapsed or waiting
+        val oldest = (lapsed.filter { it.did == did } + outstanding.filter { it.did == did }).minByOrNull { it.seq }
         val i = outstanding.indexOfFirst { it.did == did }
         if (i >= 0) {
             val r = outstanding.removeAt(i)
             r.finish()
             outstanding.lastOrNull { it.did == did }?.paced?.complete(Unit)
-            releaseBefore(r)
+            releaseBefore(oldest ?: r)
             return true
         }
         val j = lapsed.indexOfFirst { it.did == did }
-        if (j >= 0) { releaseBefore(lapsed.removeAt(j)); return true }
+        if (j >= 0) { val r = lapsed.removeAt(j); releaseBefore(oldest ?: r); return true }
         return false
     }
 
-    /** Reply order (#366): [answered] was answered, so no request written before it was registered can be any more. */
+    /**
+     * Reply order (#366): [answered] (or a newer request of its DID) was answered, so no request written before [answered]
+     * was registered can be any more.
+     */
     private fun releaseBefore(answered: Request) {
         val gone = { q: Request -> q.writtenSeq != 0L && q.writtenSeq < answered.seq && !q.awaitingFinal }
         outstanding.filter(gone).forEach { outstanding.remove(it); it.finish() }

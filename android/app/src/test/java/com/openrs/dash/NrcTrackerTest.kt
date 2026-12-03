@@ -331,6 +331,19 @@ class NrcTrackerTest {
     }
 
     @Test
+    fun `ledger — reply order — an answer for a DID with a lapsed request releases only what was written before its oldest request`() {
+        // The answer may be the lapsed A's (late) rather than the newer A's: B, written between them, may still answer
+        val l = PcmRequestLedger(maxAgeMs = 2_000L)
+        l.sentAndWritten(0x0A0A, 0); l.sentAndWritten(0x0B0B, 100)
+        l.waiting(2_500)                                              // both lapse
+        l.sentAndWritten(0x0A0A, 3_000)
+        assertTrue(l.positive(0x0A0A))
+        l.sentAndWritten(0x0C0C, 3_100)
+        assertTrue("B may still answer", l.unresolved(3_150))
+        assertNull(l.negative(3_150))
+    }
+
+    @Test
     fun `ledger — reply order — a request whose write was still under way when the answered one was registered is kept`() {
         val l = PcmRequestLedger()
         val probe = l.sent(0xABCD, 0)                                 // the prober registers, its write not yet returned
