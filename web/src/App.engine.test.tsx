@@ -77,7 +77,7 @@ describe('#416 ticket 7: Engine', () => {
     await seed([drive('a', 'Invented loop')])
     await boot('#/drive/a')
     const views = await screen.findByRole('navigation', { name: 'Views of this drive' }, { timeout: 3000 })
-    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'More charts', 'Diagnostics'])
+    expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'Readings', 'More charts', 'Diagnostics'])
     await act(async () => { fireEvent.click(within(views).getByRole('button', { name: 'Engine' })) })
     await waitFor(() => expect(window.location.hash).toBe('#/drive/a/engine'))
     expect(await screen.findByRole('figure', { name: 'Boost against target (PSI)' }, { timeout: 3000 })).toBeInTheDocument()
