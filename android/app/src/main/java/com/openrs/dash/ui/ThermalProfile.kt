@@ -12,8 +12,9 @@ import kotlin.math.roundToLong
 /**
  * One thermal profile: the warm-up minimums and warning / critical limits THERMAL, DRIVE, readiness
  * and the recorder's readiness marker use (canonical °C). STREET / TRACK / RACE are the built-in
- * openRS_ defaults — unchanged values, not manufacturer limits (see the rc.6 threshold inventory).
- * CUSTOM is a user copy of one of them, edited in Settings → THERMAL.
+ * openRS_ defaults, not manufacturer limits: the warning / critical values are unchanged since rc.6 and
+ * wait for warm-weather and hard-driving recordings (#804); the warm-up minimums come from recorded
+ * drives (#803). CUSTOM is a user copy of one of them, edited in Settings → THERMAL.
  *
  * Intake has limits only (no warm-up); the AWD clutch limits are the same in every built-in.
  */
@@ -21,8 +22,14 @@ data class ThermalProfile(
     val oilMinC: Double, val oilWarnC: Double, val oilCritC: Double,
     val coolMinC: Double, val coolWarnC: Double, val coolCritC: Double,
     val ptuMinC: Double, val ptuWarnC: Double, val ptuCritC: Double,
-    val rduMinC: Double, val rduWarnC: Double, val rduCritC: Double,
-    val clutchMinC: Double, val clutchWarnC: Double, val clutchCritC: Double,
+    /**
+     * RDU and AWD clutch warm-up minimums are optional (#803): null = none, and that reading never holds the
+     * verdict on DRIVETRAIN WARMING (its limits and its freshness rule still apply). No built-in sets one:
+     * the RDU settles 31 to 39 °C above the outside air on the recorded drives, so a fixed minimum is never
+     * reached in a cold town drive.
+     */
+    val rduMinC: Double?, val rduWarnC: Double, val rduCritC: Double,
+    val clutchMinC: Double?, val clutchWarnC: Double, val clutchCritC: Double,
     val intakeWarnC: Double, val intakeCritC: Double,
     /**
      * Optional warning / critical limits for the readings no built-in judges ([ExtraTemp]). A reading without an entry
@@ -34,6 +41,8 @@ data class ThermalProfile(
     fun toJson(base: String): String = JSONObject().apply {
         put("base", base)
         FIELDS.forEach { f -> put(f.key, f.get(this@ThermalProfile)) }
+        // Written even when unset, so a profile with no minimum reads back as that and never as an incomplete one
+        OPTIONAL_MINS.forEach { f -> put(f.key, f.get(this@ThermalProfile) ?: JSONObject.NULL) }
         if (extra.isNotEmpty()) put(EXTRA_KEY, JSONObject().apply {
             extra.forEach { (t, l) -> put(t.key, JSONObject().put("warnC", l.warnC).put("critC", l.critC)) }
         })
@@ -43,9 +52,11 @@ data class ThermalProfile(
     fun limitsFor(t: ExtraTemp): TempLimits? = extra[t]
 
     companion object {
-        // Warm-up minimums are the same in every built-in (VehicleState.rtrColdItems)
-        private const val OIL_MIN = 80.0; private const val COOL_MIN = 85.0; private const val PTU_MIN = 40.0
-        private const val RDU_MIN = 30.0; private const val CLUTCH_MIN = 25.0
+        // Warm-up minimums, the same in every built-in (owner decision from recorded drives, #803; they were
+        // 80 / 85 / 40 / 30 / 25 °C). Coolant regulates between 80 and 89 °C once warm, so 85 kept dropping a
+        // warm car out of TEMPS READY; warm oil settles at 80 to 83 °C in a winter town drive, on the old 80.
+        private const val OIL_MIN = 70.0; private const val COOL_MIN = 70.0; private const val PTU_MIN = 40.0
+        private val RDU_MIN: Double? = null; private val CLUTCH_MIN: Double? = null
 
         val STREET = ThermalProfile(
             OIL_MIN, 120.0, 130.0, COOL_MIN, 105.0, 115.0, PTU_MIN, 95.0, 110.0, RDU_MIN, 90.0, 100.0,
@@ -72,6 +83,11 @@ data class ThermalProfile(
                     if (!o.has(f.key)) return null
                     p = f.set(p, o.getDouble(f.key))
                 }
+                // A profile saved before #803 holds a number here and keeps it: a saved value is never changed on load
+                for (f in OPTIONAL_MINS) {
+                    if (!o.has(f.key)) return null
+                    p = f.set(p, if (o.isNull(f.key)) null else o.getDouble(f.key))
+                }
                 // Optional (profiles saved before #781 have none); an unreadable entry is dropped, never guessed
                 val ex = o.optJSONObject(EXTRA_KEY)
                 val extra = ExtraTemp.entries.mapNotNull { t ->
@@ -83,7 +99,7 @@ data class ThermalProfile(
             } catch (_: Exception) { null }
         }
 
-        /** Every editable value, in editor order. */
+        /** Every editable value that is always set, in editor order; the optional ones are [OPTIONAL_MINS]. */
         val FIELDS: List<ThermalField> = listOf(
             ThermalField("oilMinC", ThermalRow.OIL, ThermalKind.MIN, { it.oilMinC }) { p, v -> p.copy(oilMinC = v) },
             ThermalField("oilWarnC", ThermalRow.OIL, ThermalKind.WARN, { it.oilWarnC }) { p, v -> p.copy(oilWarnC = v) },
@@ -94,14 +110,18 @@ data class ThermalProfile(
             ThermalField("ptuMinC", ThermalRow.PTU, ThermalKind.MIN, { it.ptuMinC }) { p, v -> p.copy(ptuMinC = v) },
             ThermalField("ptuWarnC", ThermalRow.PTU, ThermalKind.WARN, { it.ptuWarnC }) { p, v -> p.copy(ptuWarnC = v) },
             ThermalField("ptuCritC", ThermalRow.PTU, ThermalKind.CRIT, { it.ptuCritC }) { p, v -> p.copy(ptuCritC = v) },
-            ThermalField("rduMinC", ThermalRow.RDU, ThermalKind.MIN, { it.rduMinC }) { p, v -> p.copy(rduMinC = v) },
             ThermalField("rduWarnC", ThermalRow.RDU, ThermalKind.WARN, { it.rduWarnC }) { p, v -> p.copy(rduWarnC = v) },
             ThermalField("rduCritC", ThermalRow.RDU, ThermalKind.CRIT, { it.rduCritC }) { p, v -> p.copy(rduCritC = v) },
-            ThermalField("clutchMinC", ThermalRow.CLUTCH, ThermalKind.MIN, { it.clutchMinC }) { p, v -> p.copy(clutchMinC = v) },
             ThermalField("clutchWarnC", ThermalRow.CLUTCH, ThermalKind.WARN, { it.clutchWarnC }) { p, v -> p.copy(clutchWarnC = v) },
             ThermalField("clutchCritC", ThermalRow.CLUTCH, ThermalKind.CRIT, { it.clutchCritC }) { p, v -> p.copy(clutchCritC = v) },
             ThermalField("intakeWarnC", ThermalRow.INTAKE, ThermalKind.WARN, { it.intakeWarnC }) { p, v -> p.copy(intakeWarnC = v) },
             ThermalField("intakeCritC", ThermalRow.INTAKE, ThermalKind.CRIT, { it.intakeCritC }) { p, v -> p.copy(intakeCritC = v) },
+        )
+
+        /** The warm-up minimums a profile may leave unset (#803); they sit in the editor's Warm-up column of their row. */
+        val OPTIONAL_MINS: List<OptionalMinField> = listOf(
+            OptionalMinField("rduMinC", ThermalRow.RDU, { it.rduMinC }) { p, v -> p.copy(rduMinC = v) },
+            OptionalMinField("clutchMinC", ThermalRow.CLUTCH, { it.clutchMinC }) { p, v -> p.copy(clutchMinC = v) },
         )
     }
 }
@@ -163,6 +183,12 @@ class ThermalField(
     val get: (ThermalProfile) -> Double, val set: (ThermalProfile, Double) -> ThermalProfile,
 )
 
+/** A warm-up minimum that may be unset (null = none). */
+class OptionalMinField(
+    val key: String, val row: ThermalRow,
+    val get: (ThermalProfile) -> Double?, val set: (ThermalProfile, Double?) -> ThermalProfile,
+)
+
 // ── Units without drift ─────────────────────────────────────────────────────
 
 fun cToUnit(c: Double, unit: String): Double = if (unit == "C") c else c * 9.0 / 5.0 + 32.0
@@ -202,6 +228,7 @@ data class ThermalCell(val valueC: Double, val text: String, val unit: String) {
  * can step down from critical while still above warning, and warning − warm-up > [HEAT_MARGIN_C] +
  * [WARM_MARGIN_C] (3 °C) so recovering below warning − 2 °C can coexist with "warm" (≥ minimum + 1 °C).
  * Values must be inside what the sensor can report. Returns field key → message ("" key = general).
+ * The optional warm-up minimums are checked by [validateOptionalMins].
  */
 fun validateThermalProfile(cells: Map<String, Double?>, unit: String): Map<String, String> {
     val errors = linkedMapOf<String, String>()
@@ -228,7 +255,7 @@ fun validateThermalProfile(cells: Map<String, Double?>, unit: String): Map<Strin
     return errors
 }
 
-// ── Optional limits (#781) ──────────────────────────────────────────────────
+// ── Optional limits (#781) and optional warm-up minimums (#803) ─────────────
 
 val ExtraTemp.warnKey: String get() = "${key}WarnC"
 val ExtraTemp.critKey: String get() = "${key}CritC"
@@ -290,3 +317,36 @@ fun extraLimitsFrom(cells: Map<String, OptionalLimitCell>): Map<ExtraTemp, TempL
         val c = cells[x.critKey]?.resolvedC ?: return@mapNotNull null
         x to TempLimits(w, c)
     }.toMap()
+
+/** Editor cells for [p]'s optional warm-up minimums (empty where none is set). */
+fun optionalMinCells(p: ThermalProfile, unit: String): Map<String, OptionalLimitCell> =
+    ThermalProfile.OPTIONAL_MINS.associate { it.key to OptionalLimitCell.of(it.get(p), unit) }
+
+/**
+ * Validation for the optional warm-up minimums (°C): empty = none. A set one is inside what the sensor can report and
+ * more than [HEAT_MARGIN_C] + [WARM_MARGIN_C] (3 °C) under its row's warning, as [validateThermalProfile] asks of the
+ * other minimums. [values] holds the profile's other cells (for the warning). Returns field key → message.
+ */
+fun validateOptionalMins(mins: Map<String, OptionalLimitCell>, values: Map<String, Double?>, unit: String): Map<String, String> {
+    val errors = linkedMapOf<String, String>()
+    val deg = if (unit == "C") UnitText.DEG_C else UnitText.DEG_F
+    fun d(dc: Double) = if (unit == "C") "%.0f".format(dc) + deg else "%.1f".format(dc * 9.0 / 5.0) + deg
+    fun t(c: Double) = thermalEditText(c, unit) + deg
+    for (f in ThermalProfile.OPTIONAL_MINS) {
+        val cell = mins[f.key] ?: continue
+        if (cell.blank) continue
+        val v = cell.resolvedC
+        val warn = ThermalProfile.FIELDS.first { it.row == f.row && it.kind == ThermalKind.WARN }.let { values[it.key] }
+        when {
+            v == null -> errors[f.key] = "enter a number, or leave empty for none"
+            v < f.row.minC || v > f.row.maxC -> errors[f.key] = "outside what the sensor can report (${t(f.row.minC)} to ${t(f.row.maxC)})"
+            warn != null && warn - v <= HEAT_MARGIN_C + WARM_MARGIN_C ->
+                errors[f.key] = "must be more than ${d(HEAT_MARGIN_C + WARM_MARGIN_C)} below warning"
+        }
+    }
+    return errors
+}
+
+/** [p] with the optional warm-up minimums from validated cells (callers check [validateOptionalMins] first). */
+fun ThermalProfile.withOptionalMins(mins: Map<String, OptionalLimitCell>): ThermalProfile =
+    ThermalProfile.OPTIONAL_MINS.fold(this) { p, f -> f.set(p, mins[f.key]?.let { if (it.blank) null else it.resolvedC }) }

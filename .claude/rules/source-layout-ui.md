@@ -69,8 +69,9 @@ ui/
                             typewriter), RsIcon + TelemetryIcon (NORMAL two-tone / MUTED / SELECTED / WARNING / CRITICAL /
                             UNAVAILABLE), OpeningPresentation (cold start; fades once the dashboard has drawn — no timer).
                             Raster art: drawable-nodpi/rs_topdown_body|tyres, rs_splash_car, rs_launch_art (ABOUT)
-  ThermalProfile.kt       — Thermal profiles (°C): built-in STREET / TRACK / RACE (existing openRS_ defaults, no manufacturer
-                            source) + optional Custom (JSON in prefs `thermal_custom`). UserPrefs warn/crit getters read
+  ThermalProfile.kt       — Thermal profiles (°C): built-in STREET / TRACK / RACE (openRS_ defaults, no manufacturer
+                            source; warm-up minimums from recorded drives, the RDU / AWD clutch one optional and unset
+                            on the built-ins, #803) + optional Custom (JSON in prefs `thermal_custom`). UserPrefs warn/crit getters read
                             `p.thermalProfile`; ThermalCell keeps exact °C until edited (no unit drift); validateThermalProfile
   ThermalReadiness.kt     — ThermalReadinessSession (app-level, 1 Hz, owns the ThermalPredictor) → ThermalVerdict for DRIVE's
                             StatusLine, THERMAL ReadinessCard + checklist and the DriveRecorder RTR marker. States: NO LIVE DATA ›

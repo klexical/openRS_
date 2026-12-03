@@ -197,12 +197,17 @@ fun SettingsDialog(
     var customCells     by remember { mutableStateOf(current.customThermal?.let { thermalCells(it, current.tempUnit) }) }
     // Optional limits for the readings no built-in judges (#781): empty = no limit; present exactly while Custom is
     var extraCells      by remember { mutableStateOf(current.customThermal?.let { extraLimitCells(it, current.tempUnit) }) }
+    // Optional warm-up minimums (RDU, AWD clutches, #803): empty = none; present exactly while Custom is
+    var minCells        by remember { mutableStateOf(current.customThermal?.let { optionalMinCells(it, current.tempUnit) }) }
     LaunchedEffect(tempUnit) {
         customCells = customCells?.mapValues { it.value.withUnit(tempUnit) }
         extraCells = extraCells?.mapValues { it.value.withUnit(tempUnit) }
+        minCells = minCells?.mapValues { it.value.withUnit(tempUnit) }
     }
-    val thermalErrors = customCells?.let { cells -> validateThermalProfile(cells.mapValues { it.value.resolvedC }, tempUnit) }.orEmpty() +
-        extraCells?.let { validateExtraLimits(it, tempUnit) }.orEmpty()
+    val thermalErrors = customCells?.let { cells ->
+        val values = cells.mapValues { it.value.resolvedC }
+        validateThermalProfile(values, tempUnit) + minCells?.let { validateOptionalMins(it, values, tempUnit) }.orEmpty()
+    }.orEmpty() + extraCells?.let { validateExtraLimits(it, tempUnit) }.orEmpty()
     // Live-preview prefs (theme mode, classic fonts, paint
     // colour) apply visual side effects on toggle for instant preview, but
     // do NOT commit to UserPrefsStore until SAVE. Cancel reverts the side
@@ -520,8 +525,14 @@ fun SettingsDialog(
                 InstrumentMeta(title)
                 Spacer(Modifier.height(6.dp))
                 val cells = if (editing) customCells!! else thermalCells(ThermalProfile.builtIn(thermalPreset), tempUnit)
-                ThermalProfileTable(cells, editable = editing, errors = if (editing) thermalErrors else emptyMap(),
-                    onEdit = { key, text -> customCells = customCells?.let { it + (key to it.getValue(key).copy(text = text)) }; error = null })
+                val mins = if (editing) minCells ?: optionalMinCells(ThermalProfile.builtIn(customBase), tempUnit)
+                           else optionalMinCells(ThermalProfile.builtIn(thermalPreset), tempUnit)
+                ThermalProfileTable(cells, mins, editable = editing, errors = if (editing) thermalErrors else emptyMap(),
+                    onEdit = { key, text ->
+                        if (key in mins) minCells = mins + (key to mins.getValue(key).copy(text = text))
+                        else customCells = customCells?.let { it + (key to it.getValue(key).copy(text = text)) }
+                        error = null
+                    })
                 Spacer(Modifier.height(14.dp))
                 InstrumentMeta("OTHER READINGS · EMPTY = NO LIMIT")
                 Spacer(Modifier.height(6.dp))
@@ -536,6 +547,7 @@ fun SettingsDialog(
                 if (editing) {
                     SettingsAction("RESET CUSTOM TO ${customBase.uppercase()} DEFAULTS", Modifier.fillMaxWidth(), tone = ActionTone.NEUTRAL) {
                         customCells = thermalCells(ThermalProfile.builtIn(customBase), tempUnit)
+                        minCells = optionalMinCells(ThermalProfile.builtIn(customBase), tempUnit)
                         extraCells = extraLimitCells(ThermalProfile.builtIn(customBase), tempUnit); error = null
                     }
                 } else {
@@ -545,6 +557,7 @@ fun SettingsDialog(
                     ) {
                         customBase = thermalPreset
                         customCells = thermalCells(ThermalProfile.builtIn(thermalPreset), tempUnit)
+                        minCells = optionalMinCells(ThermalProfile.builtIn(thermalPreset), tempUnit)
                         extraCells = extraLimitCells(ThermalProfile.builtIn(thermalPreset), tempUnit)
                         thermalPreset = "custom"; error = null
                     }
@@ -554,7 +567,9 @@ fun SettingsDialog(
                     "Order: warm-up < warning < critical. Critical must be more than " +
                         "${tempDeltaText(tempUnit, HEAT_MARGIN_C)} above warning and warning more than " +
                         "${tempDeltaText(tempUnit, HEAT_MARGIN_C + WARM_MARGIN_C)} above warm-up, so the existing recovery " +
-                        "margins still work. Freshness, hold times and forecasts don't change. Other readings have no " +
+                        "margins still work. RDU and AWD clutch warm-up can be left empty: that reading then never " +
+                        "holds TEMPS READY back (built-ins set none). Freshness, hold times and forecasts don't change. " +
+                        "Other readings have no " +
                         "limit unless you set both values here (built-ins set none); with none they read in plain ink. " +
                         "SAVE applies, CANCEL discards."
                 )
@@ -1249,6 +1264,7 @@ fun SettingsDialog(
                                     themeId              = themeIdLocal,
                                     tempPreset           = thermalPreset,
                                     customThermal        = customCells?.let { cells -> thermalProfileFrom(cells)
+                                        .withOptionalMins(minCells.orEmpty())
                                         .copy(extra = extraCells?.let { x -> extraLimitsFrom(x) }.orEmpty()) } ?: it.customThermal,
                                     customThermalBase    = if (customCells != null) customBase else it.customThermalBase,
                                 )}
@@ -1978,6 +1994,9 @@ private fun outlinedFieldColors(): TextFieldColors {
 
 // ── Thermal profile editor ──────────────────────────────────────────────────
 
+/** What an unset RDU / AWD clutch warm-up minimum reads as in the editor (#803). */
+private const val NO_MINIMUM = "none"
+
 private fun thermalCells(p: ThermalProfile, unit: String): Map<String, ThermalCell> =
     ThermalProfile.FIELDS.associate { it.key to ThermalCell.of(it.get(p), unit) }
 
@@ -1985,41 +2004,52 @@ private fun thermalCells(p: ThermalProfile, unit: String): Map<String, ThermalCe
 private fun thermalProfileFrom(cells: Map<String, ThermalCell>): ThermalProfile =
     ThermalProfile.FIELDS.fold(ThermalProfile.STREET) { p, f -> f.set(p, cells.getValue(f.key).resolvedC ?: f.get(p)) }
 
-/** One block per sensor: name, then warm-up / warning / critical side by side (read-only for built-ins). */
+/**
+ * One block per sensor: name, then warm-up / warning / critical side by side (read-only for built-ins). The RDU and
+ * AWD clutch warm-up cells come from [mins]: empty = no minimum (#803).
+ */
 @Composable
 private fun ThermalProfileTable(
-    cells: Map<String, ThermalCell>, editable: Boolean, errors: Map<String, String>, onEdit: (String, String) -> Unit,
+    cells: Map<String, ThermalCell>, mins: Map<String, OptionalLimitCell>, editable: Boolean,
+    errors: Map<String, String>, onEdit: (String, String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ThermalRow.entries.forEach { row ->
             val fields = ThermalProfile.FIELDS.filter { it.row == row }
+            val optionalMin = ThermalProfile.OPTIONAL_MINS.firstOrNull { it.row == row }
             Column {
                 Text(row.label, fontSize = 13.sp, color = Frost, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ThermalKind.entries.forEach { kind ->
                         val f = fields.firstOrNull { it.kind == kind }
+                        val optional = optionalMin?.takeIf { kind == ThermalKind.MIN }?.let { mins[it.key] }
                         Column(Modifier.weight(1f)) {
-                            if (f == null) return@Column
-                            val cell = cells.getValue(f.key)
+                            val key = f?.key ?: optionalMin?.key?.takeIf { optional != null } ?: return@Column
+                            val text = if (f != null) cells.getValue(key).text else optional!!.text
                             InstrumentMeta(kind.label)
                             if (editable) {
                                 OutlinedTextField(
-                                    value = cell.text, onValueChange = { onEdit(f.key, it) },
-                                    singleLine = true, isError = f.key in errors,
+                                    value = text, onValueChange = { onEdit(key, it) },
+                                    singleLine = true, isError = key in errors,
+                                    placeholder = if (optional == null) null else {
+                                        { Text(NO_MINIMUM, fontSize = 13.sp, color = Dim, fontFamily = ShareTechMono) }
+                                    },
                                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "${row.label} ${kind.label}" },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     colors = outlinedFieldColors(),
                                     textStyle = androidx.compose.ui.text.TextStyle(fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost),
                                 )
                             } else {
-                                Text(cell.text, fontSize = 15.sp, color = Frost, fontFamily = ShareTechMono,
-                                    modifier = Modifier.heightIn(min = 32.dp).padding(top = 6.dp))
+                                Text(text.ifBlank { NO_MINIMUM }, fontSize = 15.sp, color = if (text.isBlank()) Dim else Frost,
+                                    fontFamily = ShareTechMono, modifier = Modifier.heightIn(min = 32.dp).padding(top = 6.dp))
                             }
                         }
                     }
                 }
-                fields.mapNotNull { errors[it.key]?.let { e -> "${it.kind.label}: $e" } }.forEach {
+                val shownErrors = fields.mapNotNull { errors[it.key]?.let { e -> "${it.kind.label}: $e" } } +
+                    listOfNotNull(optionalMin?.let { errors[it.key] }?.let { e -> "${ThermalKind.MIN.label}: $e" })
+                shownErrors.forEach {
                     Text(it, fontSize = 11.sp, color = textColor(Orange), fontFamily = ShareTechMono, lineHeight = 15.sp,
                         modifier = Modifier.padding(top = 3.dp))
                 }

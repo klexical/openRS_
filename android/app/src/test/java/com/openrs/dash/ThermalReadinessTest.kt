@@ -9,6 +9,7 @@ import com.openrs.dash.demo.DemoSimulator
 import com.openrs.dash.ui.HeatLevel
 import com.openrs.dash.ui.TempAvail
 import com.openrs.dash.ui.ThermalLimits
+import com.openrs.dash.ui.ThermalProfile
 import com.openrs.dash.ui.ThermalReadinessEngine
 import com.openrs.dash.ui.ThermalSensor
 import com.openrs.dash.ui.ThermalState
@@ -44,6 +45,8 @@ class ThermalReadinessTest {
     private val t0 = 1_700_000_000_000L
     private val street = ThermalLimits.from(UserPrefs(tempPreset = "street"))
     private val track = ThermalLimits.from(UserPrefs(tempPreset = "track"))
+    /** A Custom profile that sets the optional RDU / AWD clutch warm-up minimums (no built-in does, #803). */
+    private val drivetrainMin = ThermalLimits("custom", ThermalProfile.STREET.copy(rduMinC = 30.0, clutchMinC = 25.0))
     private val fahrenheit = UserPrefs(tempUnit = "F")
     private val celsius = UserPrefs(tempUnit = "C")
 
@@ -97,46 +100,47 @@ class ThermalReadinessTest {
     @Test
     fun `normal warm-up needs minimum plus 1 C held 10 s and the reason names that target`() {
         // Small steps: a 20 °C jump in seconds would (correctly) trip the existing heat forecast
-        assertEquals(ThermalState.ENGINE_WARMING, eval(car(oil = 79.6)).state)
-        val atMin = run(3) { car(oil = 80.4) }                     // at the minimum, under min + 1
+        assertEquals(ThermalState.ENGINE_WARMING, eval(car(oil = 69.6)).state)
+        val atMin = run(3) { car(oil = 70.4) }                     // at the minimum, under min + 1
         assertEquals(ThermalState.ENGINE_WARMING, atMin.state)
-        assertTrue(atMin.reason(celsius), "Oil warming · ready at 81°C" in atMin.reason(celsius))
-        val counting = run(9) { car(oil = 81.0) }                  // 0 … 8 s above the target
+        assertTrue(atMin.reason(celsius), "Oil warming · ready at 71°C" in atMin.reason(celsius))
+        val counting = run(9) { car(oil = 71.0) }                  // 0 … 8 s above the target
         assertEquals(ThermalState.ENGINE_WARMING, counting.state)
-        assertTrue(counting.reason(celsius), "Oil steady above 81°C · 8\u00A0of\u00A010\u00A0s" in counting.reason(celsius))
-        assertEquals(ThermalState.ENGINE_WARMING, run(1) { car(oil = 81.0) }.state)   // 9 s
-        assertEquals(ThermalState.TEMPS_READY, run(1) { car(oil = 81.0) }.state)      // 10 s
+        assertTrue(counting.reason(celsius), "Oil steady above 71°C · 8\u00A0of\u00A010\u00A0s" in counting.reason(celsius))
+        assertEquals(ThermalState.ENGINE_WARMING, run(1) { car(oil = 71.0) }.state)   // 9 s
+        assertEquals(ThermalState.TEMPS_READY, run(1) { car(oil = 71.0) }.state)      // 10 s
     }
 
     @Test
     fun `a delayed evaluation never counts as several passing seconds`() {
-        eval(car(oil = 79.6))
-        sec++; eval(car(oil = 82.0))                               // hold starts
-        sec += 9; val late = eval(car(oil = 82.0))                 // one evaluation 9 s later: hold restarts
+        eval(car(oil = 69.6))
+        sec++; eval(car(oil = 72.0))                               // hold starts
+        sec += 9; val late = eval(car(oil = 72.0))                 // one evaluation 9 s later: hold restarts
         assertEquals(ThermalState.ENGINE_WARMING, late.state)
-        assertEquals(ThermalState.ENGINE_WARMING, run(9) { car(oil = 82.0) }.state)
-        assertEquals(ThermalState.TEMPS_READY, run(1) { car(oil = 82.0) }.state)
+        assertEquals(ThermalState.ENGINE_WARMING, run(9) { car(oil = 72.0) }.state)
+        assertEquals(ThermalState.TEMPS_READY, run(1) { car(oil = 72.0) }.state)
     }
 
     @Test
     fun `dropping below a warm-up minimum ends TEMPS READY on the next evaluation`() {
         assertEquals(ThermalState.TEMPS_READY, eval(car()).state)
         sec++
-        val v = eval(car(oil = 79.0))
+        val v = eval(car(oil = 69.0))
         assertEquals(ThermalState.ENGINE_WARMING, v.state)
-        assertTrue(v.reason(celsius), "Oil warming · ready at 81°C" in v.reason(celsius))
-        // Polled sensor too — no margin, no delay
-        engine.reset(); sec++; eval(car()); sec++
-        assertEquals(ThermalState.DRIVETRAIN_WARMING, eval(car(rdu = 29.0)).state)
+        assertTrue(v.reason(celsius), "Oil warming · ready at 71°C" in v.reason(celsius))
+        // Polled sensor too — no margin, no delay (a profile that sets the optional RDU minimum)
+        engine.reset(); sec++
+        assertEquals(ThermalState.TEMPS_READY, eval(car(), drivetrainMin).state); sec++
+        assertEquals(ThermalState.DRIVETRAIN_WARMING, eval(car(rdu = 29.0), drivetrainMin).state)
     }
 
     @Test
     fun `a polled drivetrain reading warms up on one fresh poll`() {
-        assertEquals(ThermalState.DRIVETRAIN_WARMING, eval(car(rdu = 25.0)).state)
+        assertEquals(ThermalState.DRIVETRAIN_WARMING, eval(car(rdu = 25.0), drivetrainMin).state)
         sec++
-        assertEquals(ThermalState.DRIVETRAIN_WARMING, eval(car(rdu = 30.5)).state)     // under min + 1
+        assertEquals(ThermalState.DRIVETRAIN_WARMING, eval(car(rdu = 30.5), drivetrainMin).state)     // under min + 1
         sec++
-        assertEquals(ThermalState.TEMPS_READY, eval(car(rdu = 31.0)).state)
+        assertEquals(ThermalState.TEMPS_READY, eval(car(rdu = 31.0), drivetrainMin).state)
     }
 
     // ── Heat ────────────────────────────────────────────────────────────────
@@ -332,11 +336,11 @@ class ThermalReadinessTest {
     @Test
     fun `DRIVE shows the same target text as THERMAL`() {
         val v = eval(car(oil = 60.0))
-        assertEquals("Oil 140 → 177.8°F", v.shortReason(fahrenheit))
-        assertTrue(v.reason(fahrenheit), "ready at 177.8°F" in v.reason(fahrenheit))
+        assertEquals("Oil 140 → 159.8°F", v.shortReason(fahrenheit))
+        assertTrue(v.reason(fahrenheit), "ready at 159.8°F" in v.reason(fahrenheit))
         engine.reset(); sec++
-        assertEquals("RDU → 87.8°F", eval(car(rdu = 20.0)).shortReason(fahrenheit))
-        assertEquals("RDU → 31°C", eval(car(rdu = 20.0)).shortReason(celsius))
+        assertEquals("RDU → 87.8°F", eval(car(rdu = 20.0), drivetrainMin).shortReason(fahrenheit))
+        assertEquals("RDU → 31°C", eval(car(rdu = 20.0), drivetrainMin).shortReason(celsius))
     }
 
     // ── Presets / resets ────────────────────────────────────────────────────
@@ -460,7 +464,7 @@ class ThermalReadinessTest {
             ThermalState.TEMPERATURE_HIGH,   // RDU ≥ warn — coolant invalid meanwhile
             ThermalState.CHECKING,           // RDU replies stopped 90 s ago: warning dropped
             ThermalState.TEMPS_READY,        // fresh RDU poll
-            ThermalState.ENGINE_WARMING,     // oil below its 80 °C minimum
+            ThermalState.ENGINE_WARMING,     // oil below its 70 °C minimum
             ThermalState.TEMPERATURE_HIGH,   // clutches past their fixed 90 °C warn
             ThermalState.OVERHEATING,        // … and 120 °C crit
             ThermalState.TEMPERATURE_HIGH,   // cooling: crit cleared after its 10 s hold, warn still held
