@@ -492,6 +492,18 @@ object DiagnosticLogger {
     /** [rawLogText] by line. */
     internal fun rawLogLines(): List<String> = rawLogText().split('\n').dropLastWhile { it.isEmpty() }
 
+    /** The running session's raw log folder, for [LogStorage]; null before its first received frame and after [sessionEnd]. */
+    internal val rawLogRunningDir: File? get() = synchronized(lock) { rawLog?.takeIf { !it.isClosed }?.dir }
+
+    /** The raw log is writing nothing now because the phone's storage is low (the free-space floor). */
+    val rawLogPaused: Boolean get() = synchronized(lock) { rawLog?.isPaused == true }
+
+    /**
+     * Called when the raw log has taken more room on the phone (a session's folder made, a segment closed), under this
+     * logger's lock in the frame path: the receiver only notes that the storage limit wants checking ([SavedLogs]).
+     */
+    @Volatile internal var onRawLogGrew: () -> Unit = {}
+
     /** Puts the raw log's test seams back. */
     internal fun resetRawLogSeams() {
         rawLogLimits = RawLogStore.Limits(); rawLogFreeBytes = { it.usableSpace }; rawLogOpenFile = { java.io.FileOutputStream(it) }
@@ -608,6 +620,7 @@ object DiagnosticLogger {
                     freeBytes = rawLogFreeBytes,
                     openFile = rawLogOpenFile,
                     onEvent = { relMs, text -> addEventLocked(SessionEvent(relMs, "SLCAN", text)) },   // called under the lock
+                    onGrew = { onRawLogGrew() },                                                         // under the lock too: it only asks
                 )
             }
         }

@@ -16,20 +16,20 @@ import java.util.zip.GZIPInputStream
 
 /**
  * The raw CAN log on disk: compressed segments, the newest part of a session at its size cap, nothing below the
- * free-space floor, the newest sessions that heard the car, and a reader that gives every whole line of a log cut by a
+ * free-space floor, and a reader that gives every whole line of a log cut by a
  * dead process. Made-up frames on a made-up clock; the files are real.
  */
 class RawLogStoreTest {
     private val root: File = Files.createTempDirectory("rawlog").toFile().resolve(RawLogStore.DIR)
     private val events = ArrayList<String>()
     private var free = Long.MAX_VALUE
-    private var wall = 1_000_000_000L
+    private var grew = 0
     private val header = listOf("# made-up header", "# second line")
 
     @After fun clean() { root.parentFile.deleteRecursively() }
 
     private fun store(limits: RawLogStore.Limits = RawLogStore.Limits()) =
-        RawLogStore(root, header, limits, freeBytes = { free }, wallClock = { wall }, onEvent = { ms, text -> events += "$ms $text" })
+        RawLogStore(root, header, limits, freeBytes = { free }, onEvent = { ms, text -> events += "$ms $text" }, onGrew = { grew++ })
 
     private fun frame(i: Int) = "(%.3f) can0 0F8#%016X\n".format(java.util.Locale.ROOT, i / 1000.0, i.toLong())
     private fun text(s: RawLogStore.Session, fromMs: Long = Long.MIN_VALUE) =
@@ -65,28 +65,33 @@ class RawLogStoreTest {
         assertEquals(3L, s.counts.linesWritten)
     }
 
-    @Test fun `the newest three sessions that heard the car are kept - an attempt with no frame pushes none out`() {
+    /**
+     * The recorder deletes no earlier session by itself (#767, the owner's decision: "Keep logs for" and "Storage
+     * limit" decide, `LogStorageTest`). A fixed count of three pushed an earlier log out after three reconnects.
+     */
+    @Test fun `a new session deletes no earlier one, an attempt with no frame makes none, and numbers are never reused`() {
         fun session(first: Int, heard: Boolean = true) = store().also {
             it.write(1, "# TX (0.001) can0 7E0#00 sent\n", received = false)
             if (heard) it.frames(first, 3)
             it.close(10)
         }
-        session(100); session(200); session(300)
-        assertEquals(listOf(1, 2, 3), RawLogStore.sessions(root).map { it.number })
+        (1..6).forEach { session(it * 100) }
         repeat(5) { session(0, heard = false) }                        // the app opened away from the car
-        assertEquals(listOf(1, 2, 3), RawLogStore.sessions(root).map { it.number })
-        session(400)
+        session(700)
         val kept = RawLogStore.sessions(root)
-        assertEquals("the oldest went, numbers are never reused", listOf(2, 3, 4), kept.map { it.number })
-        assertEquals(frame(400).trim(), frames(kept.last()).first())
+        assertEquals(listOf(1, 2, 3, 4, 5, 6, 7), kept.map { it.number })
+        assertEquals(frame(700).trim(), frames(kept.last()).first())
     }
 
-    @Test fun `an old session is deleted when a new one starts, but never the newest one, whatever the clock says`() {
-        fun session(first: Int) = store().also { it.frames(first, 2); it.close(10) }
-        session(100); session(200)
-        wall = System.currentTimeMillis() + 400L * 24 * 60 * 60 * 1000     // the phone's clock set a year ahead
-        session(300)
-        assertEquals("the newest earlier session stays", listOf(2, 3), RawLogStore.sessions(root).map { it.number })
+    @Test fun `the recorder says when the log on the phone grew - a new session, and each closed segment`() {
+        val s = store(RawLogStore.Limits(segmentBytes = 2_000))
+        assertEquals(0, grew)
+        s.frames(0, 1)
+        assertEquals("the session's folder was made", 1, grew)
+        s.frames(1, 6_000); s.close(6_001)
+        val closedSegments = s.session!!.segments.size
+        assertTrue("more than one segment was closed", closedSegments > 1)
+        assertEquals(1 + closedSegments, grew)
     }
 
     @Test fun `past the session's size cap the oldest lines go and the newest stay`() {
@@ -214,7 +219,7 @@ class RawLogStoreTest {
 
     @Test fun `a request line stamped a little before the frames around it is no clock change - it costs no extra flush`() {
         var flushes = 0
-        val s = RawLogStore(root, header, RawLogStore.Limits(), freeBytes = { free }, wallClock = { wall },
+        val s = RawLogStore(root, header, RawLogStore.Limits(), freeBytes = { free },
             openFile = { f -> object : java.io.FilterOutputStream(java.io.FileOutputStream(f)) {
                 override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len) }
                 override fun flush() { flushes++; super.flush() }
@@ -293,14 +298,5 @@ class RawLogStoreTest {
         s.frames(0, 10)
         assertTrue(s.counts.writeFailed)
         assertEquals(1, events.count { it.contains("SLCAN write failed") })
-    }
-
-    @Test fun `clearing deletes the kept sessions and leaves the running one`() {
-        store().also { it.frames(0, 3); it.close(10) }
-        val running = store().also { it.frames(100, 3) }
-        RawLogStore.clear(root, keep = running.session!!.dir)
-        assertEquals(listOf(2), RawLogStore.sessions(root).map { it.number })
-        running.frames(200, 3); running.close(300)
-        assertEquals(6, frames(running.session!!).size)
     }
 }
