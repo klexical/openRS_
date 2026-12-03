@@ -40,6 +40,7 @@
 #      must show one. That is the case the per-process gate missed: a new task after a Recents dismissal with the
 #      process kept alive. The demo process is not kept alive by a foreground service, so a real Recents dismissal
 #      here would end it and prove only a cold start; the second task keeps the process and asks the same question.
+#      The log is a ring buffer, so a count that falls between two reads is a rolled log (a warning, #829), never a replay.
 # Screenshots (owner decision 2026-11-30: demo mode only, a run artifact kept 7 days): with SMOKE_SHOTS_DIR set, one PNG
 # per tab (paused), demo scenario, trip preview and the frame check's TRIP, written there as NN-<what>.png; the workflow
 # uploads that folder. Without it no screenshot is taken. A screenshot is never printed or read back here.
@@ -349,8 +350,14 @@ opening_check() {
   pause "after the launch of the same task" "$SETTLE_S"
   resumed "after Home and a launch of the same task"; alive "after Home and a launch of the same task"
   openings "after Home and a launch"; after="$OPENINGS"
-  [ "$after" = "$before" ] || fail "the opening screen replayed on a resume from Home: $before in the startup trace before, $after after (#213)"
-  echo "Opening: none on a resume from Home (process $PID1)"
+  # The log is a ring buffer: on a slow runner the cold start's line can leave it between the two reads (#829). A lower
+  # count is that, never a replay (a replay adds a line), so it warns; a higher count is a replayed opening
+  if [ "$after" -lt "$before" ]; then
+    echo "::warning::the startup trace lost the cold start's opening between the two reads (the log rolled over): $before before Home, $after after (#829); a replay on this resume cannot be ruled out"
+  else
+    [ "$after" = "$before" ] || fail "the opening screen replayed on a resume from Home: $before in the startup trace before, $after after (#213)"
+  fi
+  [ "$after" -lt "$before" ] || echo "Opening: none on a resume from Home (process $PID1)"
   call "the launch into a new task" shell am start -W -f 0x18000000 -n "$COMPONENT" --es demo driving
   pause "after the launch into a new task" "$SETTLE_S"
   resumed "after the launch into a new task"; alive "after the launch into a new task"

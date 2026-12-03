@@ -40,7 +40,8 @@ printf 'a\n' > "$WORK/two/a.apk"; printf 'b\n' > "$WORK/two/b.apk"
 #    the app's texts over each other, and a hero caption run into its unit, in every dump; FAKE_OPENING_ON_RESUME=1
 #    adds an opening to the startup trace when the same task is launched again; FAKE_NO_NEW_TASK_OPENING=1 adds none
 #    for a new task; FAKE_NEW_TASK_RESTARTS=1 answers another process once a new task was started; FAKE_TRACE_EMPTY=1
-#    drops the cold start's opening from the trace (a log that rolled over). ──
+#    drops the cold start's opening from the trace (a log that rolled over); FAKE_TRACE_ROLLS=1 drops it only from the
+#    reads after the same task is launched again (the log rolled over between the two reads, #829). ──
 cat > "$WORK/bin/adb" <<'STUB'
 #!/usr/bin/env bash
 S="$FAKE_DIR/state"
@@ -102,7 +103,9 @@ case "$*" in
   "logcat -d -s openRS_Startup:I")
                               echo "--------- beginning of main"
                               echo "I openRS_Startup: +812 ms  setContent"
-                              [ -n "${FAKE_TRACE_EMPTY-}" ] || echo "I openRS_Startup: +1420 ms  opening: visible (hold starts)"
+                              # FAKE_TRACE_ROLLS=1: the cold start's line leaves the ring buffer once the same task was launched again
+                              [ -n "${FAKE_TRACE_EMPTY-}" ] || { [ -n "${FAKE_TRACE_ROLLS-}" ] && [ -f "$S/sametask" ]; } \
+                                || echo "I openRS_Startup: +1420 ms  opening: visible (hold starts)"
                               if [ -f "$S/sametask" ] && [ -n "${FAKE_OPENING_ON_RESUME-}" ]; then echo "I openRS_Startup: +90211 ms  opening: visible (hold starts)"; fi
                               if [ -f "$S/newtask" ] && [ -z "${FAKE_NO_NEW_TASK_OPENING-}" ]; then echo "I openRS_Startup: +95400 ms  opening: visible (hold starts)"; fi ;;
   "logcat -d -b main,system,crash")
@@ -253,6 +256,10 @@ run_case "a new task that restarted the process fails: the check is of one proce
   && expect "restarted after the launch into a new task: process 4242 at the start, 5151 now"
 run_case "a startup trace with no cold-start opening (a rolled log) warns and still counts the steps" 0 "$APK" FAKE_TRACE_EMPTY=1 \
   && expect "::warning::the startup trace holds no opening from the cold start" "Opening: shown once for a new app task in the same process"
+
+run_case "a log that rolls over between the two reads (1 before Home, 0 after) warns, not a replayed opening (#829)" 0 "$APK" FAKE_TRACE_ROLLS=1 \
+  && expect "::warning::the startup trace lost the cold start's opening between the two reads (the log rolled over): 1 before Home, 0 after (#829)" \
+    "Opening: shown once for a new app task in the same process"
 
 # ── Screenshots (owner decision 2026-11-30: demo only, a 7-day run artifact) ──
 mkdir -p "$WORK/shots"
