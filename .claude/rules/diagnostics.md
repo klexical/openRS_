@@ -157,6 +157,10 @@ paths:
     `likely` is a guess by name. A new command adds a `CarControl` entry and one line in `LoggedCommandSender`; every
     sender the app builds is wrapped in it (`CanDataService.buildConnection`).
   - `EventLog.clearSaved` deletes the kept sessions; no screen calls it yet (the button's wording is the owner's).
+- **A GARAGE export says which drive it holds (#708)** — the manifest's `drive` key is `recording` or `saved`
+  (`DiagnosticExporter.DRIVE_*`), written only when the ZIP holds a drive; a TRIP export, whose drive is its subject, has
+  none. A saved drive can be from another connection or day than the session log and fault-code scan beside it, so a
+  reader (Sapphire) must not tie that session's findings to it. Additive: no schema bump (`ExportLatestDriveTest`)
 - **The raw log is compressed while it is recorded (#767)** — `RawLogStore` writes it under `diagnostics/rawlog/s<n>/` as
   gzip segments, and an export inflates them back into the same `slcan_log_<ts>.log` text (no schema bump; readers
   unchanged).

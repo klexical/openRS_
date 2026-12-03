@@ -82,11 +82,14 @@ object DiagnosticExporter {
      *
      * If [driveSnapshot] is non-null, `drive_*.csv` / `drive_*.gpx` /
      * `drive_summary_*.txt` are folded into the same ZIP so Sapphire can parse
-     * the trip out of a diagnostic-tab export.
+     * the trip out of a diagnostic-tab export. [driveKind] says which drive that is ([DRIVE_RECORDING] / [DRIVE_SAVED]):
+     * a saved drive may be from another connection or day than the session log and fault-code scan beside it, and the
+     * manifest's `drive` key tells a reader so (#708).
      */
     fun export(
         ctx: Context,
-        driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>? = null
+        driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>? = null,
+        driveKind: String? = null,
     ): android.net.Uri? {
         return try {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
@@ -164,7 +167,7 @@ object DiagnosticExporter {
                 addProbeFiles(zip)
 
                 // Manifest (last entry — lists all files above)
-                addEntry("manifest.json", buildManifest(entries).toByteArray(Charsets.UTF_8))
+                addEntry("manifest.json", buildManifest(entries, driveKind.takeIf { driveSnapshot != null }).toByteArray(Charsets.UTF_8))
             }
 
             FileProvider.getUriForFile(ctx, authority(ctx), zipFile)
@@ -451,10 +454,12 @@ object DiagnosticExporter {
      * Returns false when no ZIP could be written, so GARAGE can show [SNAPSHOT_EXPORT_FAILED].
      */
     suspend fun share(ctx: Context): Boolean {
+        var recording = false
         val driveSnapshot = try {
             val app = com.openrs.dash.OpenRSDashApp.instance
+            recording = app.driveState.value.isRecording
             driveForExport(
-                recording = app.driveState.value.isRecording,
+                recording = recording,
                 demo = com.openrs.dash.demo.DemoMode.isActive,
                 active = { app.driveRecorder.snapshotActiveDrive() },
                 latestSaved = {
@@ -464,7 +469,7 @@ object DiagnosticExporter {
             )
         } catch (_: Exception) { null }
 
-        val uri = export(ctx, driveSnapshot) ?: run {
+        val uri = export(ctx, driveSnapshot, if (recording) DRIVE_RECORDING else DRIVE_SAVED) ?: run {
             DiagnosticLogger.event("SHARE", "Export failed — nothing to share")
             return false
         }
@@ -627,8 +632,17 @@ object DiagnosticExporter {
     internal fun driveSpanMs(drive: DriveEntity): LongRange =
         drive.startTime..(drive.endTime.takeIf { it > 0L } ?: Long.MAX_VALUE)
 
-    /** Build manifest.json listing all files in the ZIP with typed metadata. */
-    private fun buildManifest(files: List<Pair<String, String>>): String {
+    /** The manifest's `drive` values: the drive in a GARAGE export is the one being recorded, or the latest saved one. */
+    const val DRIVE_RECORDING = "recording"
+    const val DRIVE_SAVED = "saved"
+
+    /**
+     * Build manifest.json listing all files in the ZIP with typed metadata. [driveKind] (a GARAGE export that holds a
+     * drive) is written as `drive`; absent = an export from before the key, or one whose drive is its subject (TRIP).
+     */
+    private fun buildManifest(files: List<Pair<String, String>>): String = buildManifest(files, null)
+
+    private fun buildManifest(files: List<Pair<String, String>>, driveKind: String?): String {
         val root = JSONObject()
         root.put("version", 1)
         root.put("exportSchemaVersion", EXPORT_SCHEMA_VERSION)   // not `version` above, which is 1 on every export ever written
@@ -637,6 +651,7 @@ object DiagnosticExporter {
         root.put("appBuild", appBuild)
         putBuildIdentity(root)
         root.put("exportedAt", System.currentTimeMillis())
+        driveKind?.let { root.put("drive", it) }
         val arr = JSONArray()
         for ((name, type) in files) {
             arr.put(JSONObject().apply {
