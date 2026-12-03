@@ -144,7 +144,8 @@ paths:
   the run with no further request and no closing scan (`ResearchRun.refusal`, `speedEnd`). The speed is not read
   during a fault-code scan, the same as a GARAGE scan. STOP ends it, with the closing scan. A module address the app has never had an answer from gets one identification read
   (0xF188) and nothing more unless it answers. Addresses taken from another Ford platform are `confirmed = false`: the
-  sheet and the export's probe label say "unconfirmed" (owner: no guessed car facts). Any new request type in the run,
+  sheet and the export's probe label say "unconfirmed" (owner: no guessed car facts). 0x737 (the restraints module's address on another Ford platform) is in no plan, by the owner's decision.
+  Any new address or request type in the run,
   or a run while moving, is the owner's decision first. Not run on the car yet: the acceptance run is #708's
   (`ResearchRunTest`, `ResearchRunSheetTest`)
 - **Press watch records positions, never values (#708)** — `PressWatch` writes which ID, byte and bits changed and how

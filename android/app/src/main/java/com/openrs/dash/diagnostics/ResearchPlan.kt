@@ -46,7 +46,8 @@ object ResearchPlan {
 
     // Confirmed rows are CLAUDE.md's ECU table (modules this app polls or scans). 0x784 answered one read on one car
     // (#229). The unconfirmed rows are diagnostic addresses published for other Ford platforms (PAM 0x736 and FDIM 0x7A6
-    // in a Falcon address table, RCM 0x737 in a Mustang one): whether a Focus RS has a module there is what the run asks.
+    // in a Falcon address table): whether a Focus RS has a module there is what the run asks. 0x737 (the restraints
+    // module in a Mustang table) is left out by the owner's decision: no plan reaches it (#708).
     private val ADDRESSES = listOf(
         Address("PCM", "Powertrain Control Module", 0x7E0, firstContact = false),
         Address("BCM", "Body Control Module", 0x726, firstContact = false),
@@ -60,7 +61,6 @@ object ResearchPlan {
         Address("HVAC", "Climate Control Module", 0x733, firstContact = true),
         Address("ICM", "Instrument Cluster Module", 0x784, firstContact = true),
         Address("PAM", "Parking Aid Module", 0x736, firstContact = true, confirmed = false),
-        Address("RCM", "Restraints Control Module", 0x737, firstContact = true, confirmed = false),
         Address("FDIM", "Front Display Interface Module", 0x7A6, firstContact = true, confirmed = false, catalogId = null),
     )
 

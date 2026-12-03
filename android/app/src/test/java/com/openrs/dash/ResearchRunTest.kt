@@ -148,6 +148,11 @@ class ResearchRunTest {
         assertNull("a finished run can be started again", start(run, listOf(pcm), Car(emptySet())))
     }
 
+    @Test fun `no plan reaches the restraints address of other Ford platforms (owner decision)`() {
+        assertEquals(emptyList<Int>(), ResearchPlan.quick(null).map { it.requestId }.filter { it == 0x737 })
+        assertNull(ResearchPlan.deep("RCM"))
+    }
+
     @Test fun `the quick plan asks every address its identification read first, and the deep plan sweeps one module`() {
         val quick = ResearchPlan.quick(null)
         assertTrue(quick.all { it.dids.first() == ResearchPlan.IDENT_DID })
