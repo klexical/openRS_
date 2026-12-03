@@ -240,9 +240,16 @@ class CommandLogTest {
             "cmd.reply" to setOf("id", "what", "ok", "ms", "err"),
             "change" to setOf("what", "from", "to", "frame", "data", "with", "req", "onTarget", "likely"),
             "cmd.result" to setOf("what", "tap", "id", "ms", "outcome", "detail"),
+            "ss.stop" to setOf("standMs", "autoStops", "stops", "autoStopsTotal"),
+            "ss.autostop" to setOf("offMs", "intoStandMs", "ignition", "autoStopsTotal"),
             "session.end" to emptySet(),
         )
         EventLog.position = { 1.0 to 2.0 }
+        // #799: the auto-stop record's two lines hold durations, counts and ignition status numbers only
+        com.openrs.dash.data.AutoStopRecord.resetForTest()
+        com.openrs.dash.data.AutoStopRecord.onEvent(com.openrs.dash.data.AutoStopWatch.Event.AutoStop(8_000, 3_000, setOf(6, 7)))
+        com.openrs.dash.data.AutoStopRecord.onEvent(com.openrs.dash.data.AutoStopWatch.Event.Stop(12_000, 1))
+        com.openrs.dash.data.AutoStopRecord.resetForTest()
         rx(1_000, NORMAL_DETAIL); rx(1_100, MODE_NORMAL); rx(1_200, esc(0)); rx(1_300, startStop(off = true))
         val tap = CommandLog.tap(CarControl.DRIVE_MODE, "Sport")
         adapter.answer = { Result.failure(FirmwareCommandException(FirmwareFailure.NOT_REACHED)) }
