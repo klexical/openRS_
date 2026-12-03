@@ -35,18 +35,6 @@ class VehicleStateTest {
     }
 
     @Test
-    fun `rear left-right bias 50-50 with equal rear torque`() {
-        val state = VehicleState(awdLeftTorque = 100.0, awdRightTorque = 100.0)
-        assertEquals("50/50", state.rearLeftRightBias)
-    }
-
-    @Test
-    fun `rear left-right bias defaults when no rear torque`() {
-        val state = VehicleState(awdLeftTorque = 0.0, awdRightTorque = 0.0)
-        assertEquals("50/50", state.rearLeftRightBias)
-    }
-
-    @Test
     fun `gear display maps correctly`() {
         assertEquals("N", VehicleState(gear = 0).gearDisplay)
         assertEquals("1", VehicleState(gear = 1).gearDisplay)

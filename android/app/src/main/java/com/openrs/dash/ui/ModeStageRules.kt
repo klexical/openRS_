@@ -2,7 +2,6 @@ package com.openrs.dash.ui
 
 import androidx.compose.ui.graphics.Color
 import com.openrs.dash.can.EscCommand
-import com.openrs.dash.can.StartStopCommand
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 
@@ -60,15 +59,6 @@ object ModeStageRules {
 
     /** Ford's default for [system] in [mode]; null for a mode Ford's chart does not list. */
     fun fordSetting(mode: DriveMode, system: FordSystem): String? = FORD_SETS[mode]?.get(system)
-
-    /** Ford's "use" line for the mode, from the same 2015 chart. */
-    fun fordUse(mode: DriveMode): String? = when (mode) {
-        DriveMode.NORMAL -> "ON-ROAD DRIVING"
-        DriveMode.SPORT  -> "SPIRITED ON-ROAD DRIVING"
-        DriveMode.TRACK  -> "TRACK USE ONLY · HIGH-PERFORMANCE DRIVING"
-        DriveMode.DRIFT  -> "TRACK USE ONLY · CONTROLLED OVERSTEER DRIFTS"
-        else             -> null
-    }
 
     /**
      * Ford's owner's manual supplement: in Track and Drift, traction control is disabled except its electronic
@@ -158,50 +148,6 @@ object ModeStageRules {
         else -> "ESC command failed"
     }
 
-    // ── Start-stop (#642, owner decisions) ────────────────────────────────────────────────────────────────────────
-    /**
-     * Start-stop is read from the car: CAN 0x2D8 byte 0 bit 7 ([com.openrs.dash.data.StartStop.latched]). Set = start-stop
-     * switched off. Sources: the owner's car check (the button's light off at the start, on after one press, off after the
-     * next, with the bit clear → set → clear) and Ford's Focus owner's manual (2012 Focus, Start-Stop: "If you have
-     * switched the system off, the switch will be illuminated"; the general Focus manual, not the RS supplement).
-     * `null` = no 0x2D8 on this connection: unknown.
-     */
-    fun startStopOn(latched: Boolean?): Boolean? = latched?.not()
-
-    /**
-     * Both start-stop chips can be tapped once the car has reported its state, with a command path: the chip that differs
-     * from the car asks for one press, and either saves the choice the adapter keeps for each drive (owner: the choice
-     * persists; the adapter presses only when the car reads the other state).
-     */
-    fun startStopChipEnabled(latched: Boolean?, canControl: Boolean, hasCommandPath: Boolean): Boolean =
-        canControl && hasCommandPath && latched != null
-
-    /** The line under the start-stop row: the request waiting, else what the car reports, else nothing (unknown). */
-    fun startStopLine(latched: Boolean?, pendingOn: Boolean?): String? = when {
-        pendingOn != null -> "Start-stop ${word(pendingOn)} sent. Waiting for the car"
-        latched != null -> "Car reports start-stop ${word(!latched)}"
-        else -> null
-    }
-
-    /** From one tuned car (the owner's, not from Ford): with start-stop tuned out, the button still lights; hence "may". */
-    const val START_STOP_TUNE_NOTE = "With start-stop tuned out, this may only change the button light"
-
-    /** The owner's ask: the adapter keeps the last choice and sets it at each drive start (firmware drive watch). */
-    const val START_STOP_KEEP_NOTE = "The adapter keeps your choice and sets it at the start of every drive"
-
-    /** The snackbar after a start-stop request; null when the car confirmed it (the line under the row says so). */
-    fun startStopOutcomeMessage(on: Boolean, o: StartStopCommand.Outcome): String? = when (o) {
-        is StartStopCommand.Outcome.Confirmed -> null
-        StartStopCommand.Outcome.Already -> "Start-stop is already ${word(on)} — kept for every drive"
-        is StartStopCommand.Outcome.NotConfirmed -> "Car still reports start-stop ${word(!on)}"
-        StartStopCommand.Outcome.Refused -> "Start-stop state unknown — nothing sent"
-        StartStopCommand.Outcome.Busy -> "The adapter is busy with another button press — try again"
-        StartStopCommand.Outcome.ConnectionLost -> "Connection lost — start-stop not confirmed"
-        is StartStopCommand.Outcome.Failed -> o.message
-        StartStopCommand.Outcome.Unsupported -> com.openrs.dash.can.FirmwareStartStop.NEEDS_FIRMWARE
-    }
-
-    private fun word(on: Boolean) = if (on) "on" else "off"
 
     // ── Closing ────────────────────────────────────────────────────────────────────────────────────────────────────
 

@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
@@ -502,7 +503,7 @@ private fun TripPageContent(
                 // Route colour and map type: stacked, or side by side on a short map (#293)
                 val colourAndType: @Composable () -> Unit = {
                 // Color mode toggle
-                MapControl(chipSize, pageEntrance(0, controlsVisible, 50), "Route colour: ${colorMode.label}", onClick = {
+                MapControl(chipSize, pageEntrance(0, controlsVisible, 50), "Route colour: ${colorMode.spoken}", onClick = {
                     colorModeIndex = (colorModeIndex + 1) % ColorMode.entries.size
                 }) { MonoText(colorMode.label, 11.sp, ink, FontWeight.Bold) }
 
@@ -756,7 +757,10 @@ private fun TripPageContent(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
+                            if (label == NO_READING_LEGEND) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                // The map draws a stretch with no reading thin and dashed (plain scales), so the key does too
+                                repeat(2) { Box(Modifier.size(width = 4.dp, height = 2.dp).background(color)) }
+                            } else Box(
                                 Modifier.size(6.dp).clip(CircleShape).background(color)
                             )
                             MonoLabel(label, 9.sp, Dim)
@@ -1094,9 +1098,10 @@ private fun LiveHud(
             val fuel = Readout("FUEL", if (hasFuel) "%.0f%%".format(vehicleState.fuelLevelPct) else ph,
                 color = if (fuelLow && live) Warn else Color.Unspecified,
                 sub = if (hasFuel && !live) "STALE" else null)
-            // Unavailable → "—" with its unit (same rule as DRIVE ECONOMY), not a computed 0.
-            val used = Readout("FUEL USED", if (driveState.fuelUsedL > 0) prefs.fuelVolume(driveState.fuelUsedL).text else "— ${prefs.fuelUnitText}")
-            val econ = Readout("ECONOMY", prefs.economy(driveState.avgFuelL100km)?.text ?: "— ${prefs.economyUnitText}")
+            // Unavailable → "—", not a computed 0; the unit on its own line under the value, as DRIVE's ECONOMY (#787)
+            val used = Readout("FUEL USED", if (driveState.fuelUsedL > 0) prefs.fuelVolume(driveState.fuelUsedL).value else "—",
+                unit = prefs.fuelUnitText)
+            val econ = Readout("ECONOMY", prefs.economy(driveState.avgFuelL100km)?.value ?: "—", unit = prefs.economyUnitText)
             val panelLevel = worstLevel(listOf(cltL, oilL, rduL, ptuL) + if (fuelLow && live) listOf(Level.WARN) else emptyList())
 
             // Wheel speeds / slip Δ — same tap-to-toggle as before, now with a visible switch; one panel with
@@ -1621,6 +1626,11 @@ private fun DriveCard(
     val durationStr = driveDurationLabel(drive)
     val isActive = drive.endTime == 0L
 
+    // ≥ 95 % of a critical limit saved with the drive (the profile in effect while recording, Custom included), the
+    // summary's TEMP FLAG lines: never today's settings (DriveThermalReview)
+    val thermalFlag = remember(drive.thermalPeaksJson) { DriveThermalReview.from(drive.thermalPeaksJson).flagged }
+    var tempExplained by remember(drive.id) { mutableStateOf(false) }
+
     // Animate selection transitions so the card visually "lifts" into focus
     // instead of snapping — matches the premium feel of the rest of the app.
     // Design pass: the instrument surface like every other panel; selection = an accent edge.
@@ -1658,17 +1668,24 @@ private fun DriveCard(
                     modifier = Modifier.weight(1f, fill = false).clickable { onRename() }
                 )
 
-                // Badges only for states worth noticing — every finished drive used to say COMPLETE
-                // (green) and the intensity score was coloured on bands that aren't limits.
+                // Badges only for states worth noticing — every finished drive used to say COMPLETE (green)
                 if (isActive) CardBadge("ACTIVE", Orange)
                 if (!drive.hasGps) CardBadge("NO GPS", Dim)
-                // ≥ 95 % of the critical limit saved with the drive — the summary's TEMP FLAG lines (DriveThermalReview)
-                val thermalFlag = remember(drive.thermalPeaksJson) { DriveThermalReview.from(drive.thermalPeaksJson).flagged }
-                if (thermalFlag) CardBadge("TEMP", Warn)
-                if (drive.aggressionScore > 0) CardBadge("SCORE ${drive.aggressionScore}", Mid)
+                // Tapping it says what it means, in one sentence under the title (#796)
+                if (thermalFlag) CardBadge("TEMP", Warn, onClick = { tempExplained = !tempExplained },
+                    onClickLabel = if (tempExplained) "Hide what TEMP means" else "What TEMP means")
             }
 
             MonoText(durationStr, 12.sp, Mid, FontWeight.Medium)
+        }
+
+        if (thermalFlag && tempExplained) {
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Warn.copy(alpha = pillBgAlpha(0.10f)))
+                .clickable(onClickLabel = "Hide what TEMP means") { tempExplained = false }
+                .padding(horizontal = 10.dp, vertical = 6.dp)) {
+                UIText(TEMP_BADGE_EXPLAINED, 12.sp, Frost)
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -1785,15 +1802,20 @@ private fun DriveCard(
     }
 }
 
-/** Small status chip on a drive card (tinted surface, 10 sp). */
+/** Small status chip on a drive card (tinted surface, 10 sp); [onClick] makes it a button. */
 @Composable
-private fun CardBadge(text: String, color: Color) {
+private fun CardBadge(text: String, color: Color, onClick: (() -> Unit)? = null, onClickLabel: String? = null) {
     Box(
         Modifier.clip(RoundedCornerShape(5.dp))
             .background(color.copy(alpha = pillBgAlpha(0.12f)))
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, role = Role.Button, onClick = onClick) else Modifier)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) { MonoLabel(text, 10.sp, color, FontWeight.Bold) }
 }
+
+/** What a drive card's TEMP badge means, shown when the badge is tapped (#796, the owner's wording). */
+internal const val TEMP_BADGE_EXPLAINED =
+    "TEMP: a temperature reached 95 % of its critical limit during this drive. SUMMARY shows which one."
 
 /**
  * Drive card action: a 44 dp visible button (accent-tinted primary or neutral) centred in a 48 dp-tall touch

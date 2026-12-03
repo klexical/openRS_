@@ -500,10 +500,16 @@ private fun trendText(r: SensorReadiness, p: UserPrefs): String? = when (r.trend
 }
 private fun arrow(r: SensorReadiness) = when (r.trend) { ClimbTrend.RISING -> " ↑"; ClimbTrend.COOLING -> " ↓"; else -> "" }
 
-/** "Oil", "Oil and coolant", "Oil, coolant and PTU" — first name as spoken, the rest lower-case. */
+/** "Oil", "Oil and coolant", "Oil, coolant and PTU" — first name as spoken, the rest mid-sentence. */
 private fun names(rs: List<Subject>): String {
-    val n = rs.mapIndexed { i, r -> if (i == 0) r.spoken else r.spoken.replaceFirstChar { it.lowercase() } }
+    val n = rs.mapIndexed { i, r -> if (i == 0) r.spoken else midSentence(r.spoken) }
     return when (n.size) { 0 -> ""; 1 -> n[0]; else -> n.dropLast(1).joinToString(", ") + " and " + n.last() }
+}
+
+/** A name inside a sentence: an ordinary word goes lower-case ("left clutch"), an acronym keeps its capitals ("PTU"). */
+private fun midSentence(name: String): String {
+    val first = name.takeWhile { it.isLetter() }
+    return if (first.length > 1 && first.all { it.isUpperCase() }) name else name.replaceFirstChar { it.lowercase() }
 }
 
 /** The bound a recovering reading must stay under (warn / crit − 2 °C). */

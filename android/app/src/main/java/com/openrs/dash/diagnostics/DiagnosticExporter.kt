@@ -12,6 +12,7 @@ import com.openrs.dash.data.DriveDatabase
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.DtcResult
+import com.openrs.dash.ui.units.distance
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,6 +66,33 @@ object DiagnosticExporter {
     private val _exportProgress = MutableStateFlow<ExportProgress>(ExportProgress.Idle)
     val exportProgress: StateFlow<ExportProgress> = _exportProgress.asStateFlow()
 
+    private const val SAPPHIRE_LINE = "View in Sapphire → https://klexical.github.io/openRS_/"
+
+    /** A set of export files that holds a drive: any file but the car check's (#752). */
+    private fun holdsDrive(components: Set<ExportComponent>) = components.any { it !in ExportSet.CAR_CHECK_FILES }
+
+    /** The subject line shared with one drive's export ZIP; a car check holds no drive and does not say "drive". */
+    internal fun driveShareSubject(components: Set<ExportComponent>): String =
+        if (holdsDrive(components)) "openRS_ Drive Export" else "openRS_ Car Check Export"
+
+    /**
+     * The text shared with one drive's export ZIP: the distance in the user's unit, and no drive figures for a set
+     * that holds no drive (#752).
+     */
+    internal fun driveShareText(
+        version: String, pointCount: Int, distanceKm: Double, components: Set<ExportComponent>, prefs: com.openrs.dash.ui.UserPrefs,
+    ): String =
+        if (holdsDrive(components)) "openRS_ v$version drive export.\n" +
+            "$pointCount waypoints, ${prefs.distance(distanceKm).text}.\n\n" +
+            "$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
+        else "openRS_ v$version car check export.\n\n$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
+
+    /** The text shared with a batch export ZIP, the distance in the user's unit (#752). */
+    internal fun batchShareText(version: String, driveCount: Int, pointCount: Int, distanceKm: Double, prefs: com.openrs.dash.ui.UserPrefs): String =
+        "openRS_ v$version batch export.\n" +
+        "$driveCount drives, $pointCount waypoints, ${prefs.distance(distanceKm).text} total.\n\n" +
+        "$SAPPHIRE_LINE\n\n$SHARE_NOTICE"
+
     /** GARAGE's message bar text when its export (Export logs) fails (owner's wording). */
     const val SNAPSHOT_EXPORT_FAILED = "Snapshot export failed. Nothing was shared."
 
@@ -91,10 +119,12 @@ object DiagnosticExporter {
         driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>? = null,
         driveKind: String? = null,
     ): android.net.Uri? {
+        var partial: File? = null
         return try {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
             val ts  = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val zipFile = File(dir, "openrs_diag_$ts.zip")
+            val zipFile = File(dir, "openrs_diag_$ts.zip").also { partial = it }
+            val exported = HashMap<File, Long>()
 
             // Delete oldest ZIPs when over the user-configured limit
             val maxKeep = com.openrs.dash.ui.UserPrefsStore.prefs.value.maxDiagZips
@@ -126,18 +156,11 @@ object DiagnosticExporter {
                 addEntry("diagnostic_detail_$ts.json", detailJson.toByteArray(Charsets.UTF_8))
 
                 // SLCAN raw log if one was recorded this session
-                val slcanFile = DiagnosticLogger.slcanLogFile
-                if (slcanFile != null && slcanFile.exists() && slcanFile.length() > 0) {
-                    val name = "slcan_log_$ts.log"
-                    zip.putNextEntry(ZipEntry(name))
-                    slcanFile.inputStream().buffered().use { it.copyTo(zip) }
-                    zip.closeEntry()
-                    entries += name to inferType(name)
-                }
+                addRawLog(zip, ts, exported)?.let { entries += it }
 
                 // Event log (#252): this session's and the kept earlier ones. A position stays only on a line written
                 // during the drive whose route this ZIP holds
-                entries += addEventLog(dir, zip, ts, keepPositionMs = driveSnapshot?.first?.let(::driveSpanMs))
+                entries += addEventLog(dir, zip, ts, keepPositionMs = driveSnapshot?.first?.let(::driveSpanMs), exported)
 
                 // Active drive (when a drive is being recorded at export time).
                 // Sapphire's import expects drive_*.csv / drive_*.gpx filenames.
@@ -176,9 +199,12 @@ object DiagnosticExporter {
                 // Manifest (last entry — lists all files above)
                 addEntry("manifest.json", buildManifest(entries, driveKind.takeIf { driveSnapshot != null }).toByteArray(Charsets.UTF_8))
             }
+            partial = null
+            zipWritten(exported)
 
             FileProvider.getUriForFile(ctx, authority(ctx), zipFile)
         } catch (e: Exception) {
+            partial?.delete()
             DiagnosticLogger.event("EXPORT_ERROR", LogText.sanitizeReason(e))
             null
         }
@@ -202,6 +228,7 @@ object DiagnosticExporter {
         components: Set<ExportComponent> = ExportComponent.entries.toSet()
     ) {
         _exportProgress.value = ExportProgress.Packaging()
+        var partial: File? = null
         try {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -215,7 +242,8 @@ object DiagnosticExporter {
                     .forEach { it.delete() }
             }
 
-            val zipFile = File(dir, "openrs_export_$ts.zip")
+            val zipFile = File(dir, "openrs_export_$ts.zip").also { partial = it }
+            val exported = HashMap<File, Long>()
 
             ZipOutputStream(zipFile.outputStream().buffered()).use { zip ->
                 val entries = mutableListOf<Pair<String, String>>()
@@ -293,20 +321,12 @@ object DiagnosticExporter {
                     addProbeFiles(zip)
                     // Event log (#252): positions only in a ZIP that holds this drive's route too, and only this drive's
                     val route = ExportComponent.DRIVE_GPX in components || ExportComponent.DRIVE_CSV in components
-                    entries += addEventLog(dir, zip, ts, keepPositionMs = if (route) driveSpanMs(drive) else null)
+                    entries += addEventLog(dir, zip, ts, keepPositionMs = if (route) driveSpanMs(drive) else null, exported)
                 }
 
                 // SLCAN log (separate toggle from diagnostics — can be large)
                 if (includeDiagnostics && ExportComponent.SLCAN_LOG in components) {
-                    DiagnosticLogger.flushSlcan()
-                    val slcanFile = DiagnosticLogger.slcanLogFile
-                    if (slcanFile?.exists() == true && slcanFile.length() > 0) {
-                        val name = "slcan_log_$ts.log"
-                        zip.putNextEntry(ZipEntry(name))
-                        slcanFile.inputStream().buffered().use { it.copyTo(zip) }
-                        zip.closeEntry()
-                        entries += name to inferType(name)
-                    }
+                    addRawLog(zip, ts, exported)?.let { entries += it }
                 }
 
                 // Fault-code report: the caller's results when it passes any, else the session's scan as the GARAGE
@@ -327,6 +347,8 @@ object DiagnosticExporter {
                 // Manifest (last entry — lists all files above)
                 addEntry("manifest.json", buildManifest(entries).toByteArray(Charsets.UTF_8))
             }
+            partial = null
+            zipWritten(exported)
 
             _exportProgress.value = ExportProgress.Sharing
             val uri = FileProvider.getUriForFile(ctx, authority(ctx), zipFile)
@@ -334,19 +356,16 @@ object DiagnosticExporter {
                 type = "application/zip"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = shareClip(uri)
-                putExtra(Intent.EXTRA_SUBJECT, "openRS_ Drive Export")
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "openRS_ v${appVersion} drive export.\n" +
-                    "${points.size} waypoints, ${"%.1f".format(drive.distanceKm)} km.\n\n" +
-                    "View in Sapphire → https://klexical.github.io/openRS_/\n\n$SHARE_NOTICE"
-                )
+                val prefs = com.openrs.dash.ui.UserPrefsStore.prefs.value
+                putExtra(Intent.EXTRA_SUBJECT, driveShareSubject(components))
+                putExtra(Intent.EXTRA_TEXT, driveShareText(appVersion, points.size, drive.distanceKm, components, prefs))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startChooser(ctx, intent, "Share Drive Data")
             _exportProgress.value = ExportProgress.Done
             _exportProgress.value = ExportProgress.Idle
         } catch (e: Exception) {
+            partial?.delete()
             DiagnosticLogger.event("DRIVE_EXPORT_ERROR", LogText.sanitizeReason(e))
             _exportProgress.value = ExportProgress.Error   // stays until TRIP clears it, so EXPORT FAILED is seen
         }
@@ -362,10 +381,11 @@ object DiagnosticExporter {
         components: Set<ExportComponent> = ExportComponent.entries.toSet()
     ) {
         _exportProgress.value = ExportProgress.Packaging("Packaging ${drives.size} drives...")
+        var partial: File? = null
         try {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val zipFile = File(dir, "openrs_batch_$ts.zip")
+            val zipFile = File(dir, "openrs_batch_$ts.zip").also { partial = it }
 
             ZipOutputStream(zipFile.outputStream().buffered()).use { zip ->
                 val entries = mutableListOf<Pair<String, String>>()
@@ -412,6 +432,8 @@ object DiagnosticExporter {
 
                 addEntry("manifest.json", buildManifest(entries).toByteArray(Charsets.UTF_8))
             }
+            partial = null
+            zipWritten(emptyMap())
 
             _exportProgress.value = ExportProgress.Sharing
             val uri = FileProvider.getUriForFile(ctx, authority(ctx), zipFile)
@@ -422,18 +444,15 @@ object DiagnosticExporter {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 clipData = shareClip(uri)
                 putExtra(Intent.EXTRA_SUBJECT, "openRS_ Batch Export (${drives.size} drives)")
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "openRS_ v${appVersion} batch export.\n" +
-                    "${drives.size} drives, $totalPts waypoints, ${"%.1f".format(totalDist)} km total.\n\n" +
-                    "View in Sapphire → https://klexical.github.io/openRS_/\n\n$SHARE_NOTICE"
-                )
+                putExtra(Intent.EXTRA_TEXT, batchShareText(appVersion, drives.size, totalPts, totalDist,
+                    com.openrs.dash.ui.UserPrefsStore.prefs.value))
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startChooser(ctx, intent, "Share Batch Drive Data")
             _exportProgress.value = ExportProgress.Done
             _exportProgress.value = ExportProgress.Idle
         } catch (e: Exception) {
+            partial?.delete()
             DiagnosticLogger.event("BATCH_EXPORT_ERROR", LogText.sanitizeReason(e))
             _exportProgress.value = ExportProgress.Error   // stays until TRIP clears it, so EXPORT FAILED is seen
         }
@@ -593,13 +612,43 @@ object DiagnosticExporter {
     internal fun platformText(): String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 
     /**
+     * This session's raw log as `slcan_log_<ts>.log`: the text the recorder compressed, written back as whole lines
+     * ([RawLogStore.copy]: a line cut by a dead process is left out, never joined to the next, and the log's last line
+     * says so). Before any frame has been received the log is the header and the app's request lines held in memory,
+     * so a session in which the car stayed silent still exports what the app asked. None when there is neither.
+     * Returns the manifest's entry.
+     */
+    private fun addRawLog(zip: ZipOutputStream, ts: String, exported: MutableMap<File, Long>): Pair<String, String>? {
+        val session = DiagnosticLogger.rawLogSession?.takeIf { it.segments.isNotEmpty() }
+        val held = if (session == null) DiagnosticLogger.rawLogHeldText ?: return null else null
+        val name = "slcan_log_$ts.log"
+        if (session != null) exported[session.dir] = LogStorage.lastWriteMs(session.dir)
+        zip.putNextEntry(ZipEntry(name))
+        if (session != null) RawLogStore.copy(session, zip) else zip.write(held!!.toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+        return name to inferType(name)
+    }
+
+    /**
+     * A ZIP is whole on disk: each session whose log it holds ([exported]: the session and its last write as read just
+     * before it was copied) is marked as exported up to that write, so a session written to since then counts as not
+     * exported again, and the storage limits are applied ([SavedLogs], #767).
+     */
+    private fun zipWritten(exported: Map<File, Long>) {
+        for ((session, lastWriteMs) in exported) LogStorage.markExported(session, lastWriteMs)
+        SavedLogs.request()
+    }
+
+    /**
      * The event log's kept sessions (#252), oldest first, as `events_<ts>_s<n>.jsonl`, and `events_index_<ts>.json`, which
      * says for each its start, length and the gap since the one before. Each file is streamed ([EventLog.copy]). Nothing is
      * added in demo mode: the kept sessions are a real car's, and a demo export holds simulated data only. Returns the
      * manifest's entries. [keepPositionMs]: the clock span of the drive whose route the ZIP holds; a line outside it,
      * in any session, loses its position (null = every line does).
      */
-    private fun addEventLog(diagnosticsDir: File, zip: ZipOutputStream, ts: String, keepPositionMs: LongRange?): List<Pair<String, String>> {
+    private fun addEventLog(
+        diagnosticsDir: File, zip: ZipOutputStream, ts: String, keepPositionMs: LongRange?, exported: MutableMap<File, Long>,
+    ): List<Pair<String, String>> {
         if (com.openrs.dash.demo.DemoMode.isActive) return emptyList()
         val listed = EventLog.sessionsForExport(diagnosticsDir)
         if (listed.isEmpty()) return emptyList()
@@ -609,6 +658,7 @@ object DiagnosticExporter {
         for (s in listed) {
             // Opened before its entry: a file pruned since the listing (a session started meanwhile) is left out
             val input = EventLog.open(s) ?: continue
+            exported[s.file] = LogStorage.lastWriteMs(s.file)
             input.use {
                 zip.putNextEntry(ZipEntry(nameOf(s)))
                 EventLog.copy(s, it, zip, keepPositionMs)

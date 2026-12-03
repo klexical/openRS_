@@ -2,7 +2,10 @@ package com.openrs.dash.service
 
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.DriveModeRequests
+import com.openrs.dash.data.AutoStopRecord
+import com.openrs.dash.data.AutoStopWatch
 import com.openrs.dash.data.LiveTelemetry
+import com.openrs.dash.data.StartStop
 import com.openrs.dash.data.PerfRunEntity
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.demo.DemoMode
@@ -32,7 +35,14 @@ internal class LinkSession(
     private val perfRunSink: (PerfRunEntity) -> Unit,
     /** Test seam: runs right after a callback's ownership pre-check, before it applies anything. */
     private val afterOwnershipCheck: () -> Unit = {},
+    /** Receives each counted stop and engine auto-stop seen with start-stop switched on ([AutoStopWatch]). */
+    private val onAutoStopEvent: (AutoStopWatch.Event) -> Unit = AutoStopRecord::onEvent,
+    /** The wall clock the frame path stamps readings with; tests pass their own. */
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    /** This connection's watch for an engine auto-stop; a standstill under way is dropped at [onConnectionBack]. */
+    private val autoStop = AutoStopWatch()
+
     /** What a connection job reports to the drive recorder (#316: the recorder applies every rule itself). */
     interface Recorder {
         /** The drive a finished perf run belongs to, if one is open. */
@@ -54,12 +64,15 @@ internal class LinkSession(
      */
     private var rpmSeen = false
 
-    /** A raw CAN frame from this job's connection. */
-    fun onCanFrame(canId: Int, data: ByteArray, fps: Double) {
+    /**
+     * A raw CAN frame from this job's connection. [atRelMs] is the session time its line was read from the link, which
+     * is its time in the raw log (#767); a caller that reads and applies in one step leaves it at now.
+     */
+    fun onCanFrame(canId: Int, data: ByteArray, fps: Double, atRelMs: Long = DiagnosticLogger.sessionRelMs()) {
         if (!link.owns(gen)) return                                   // cheap pre-check; the real one is in deliver
         afterOwnershipCheck()
         var finishedRun: PerfRunEntity? = null
-        link.deliver(gen) { finishedRun = processCanFrame(canId, data, fps) }
+        link.deliver(gen) { finishedRun = processCanFrame(canId, data, fps, atRelMs) }
         finishedRun?.let(perfRunSink)                                 // blocking write, outside the lock
     }
 
@@ -101,6 +114,7 @@ internal class LinkSession(
      */
     fun onConnectionBack() { link.deliver(gen) {
         engineReported = false; rpmSeen = false
+        autoStop.reset()
         if (connectedBefore) telemetry.newConnection(LiveTelemetry.Start.AUTOMATIC)   // a drop: the knock record is kept
         connectedBefore = true
         recorder.onConnectionBack()
@@ -111,7 +125,7 @@ internal class LinkSession(
      * diagnostic frame log stay here, in the connection's frame path; [telemetry] receives the decoded change
      * (android/docs/adr/0001-live-telemetry-single-writer.md). The frame is logged once, after the update (#764).
      */
-    private fun processCanFrame(canId: Int, data: ByteArray, fps: Double): PerfRunEntity? {
+    private fun processCanFrame(canId: Int, data: ByteArray, fps: Double, atRelMs: Long): PerfRunEntity? {
         if (DemoMode.isActive) return null   // late frame after demo took over
         onFrameCounted()
         com.openrs.dash.diagnostics.PressWatch.shared.onFrame(canId, data, System.currentTimeMillis())   // off: one volatile read (#708)
@@ -134,7 +148,7 @@ internal class LinkSession(
                 }
                 decoded != null -> {
                     // #194 — stamp CAN-sourced fields (unchanged reports ≤1/s per ID, see stampFresh) so THERMAL availability works
-                    val now = System.currentTimeMillis()
+                    val now = clock()
                     val updated = CanDecoder.stampFresh(canId, current, decoded, now)
                     modeChange = DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, now)
                     controlChanges = CommandLog.changes(current, updated)
@@ -149,10 +163,10 @@ internal class LinkSession(
         // The frame's bytes as the raw log holds them (masked where the log masks), for the event log's change lines (#252)
         var loggedData = ""
         when {
-            logged == null -> DiagnosticLogger.logUnknownFrame(canId, data)
-            unchanged -> CanDecoder.describeUnchanged(canId, data).let { (desc, issue) -> DiagnosticLogger.logFrame(canId, data, logged, desc, issue) }
+            logged == null -> DiagnosticLogger.logUnknownFrame(canId, data, atRelMs)
+            unchanged -> CanDecoder.describeUnchanged(canId, data).let { (desc, issue) -> DiagnosticLogger.logFrame(canId, data, logged, desc, issue, atRelMs) }
             else -> loggedData = DiagnosticLogger.logFrame(canId, data, logged, CanDecoder.describeDecoded(canId, logged, data),
-                CanDecoder.validateDecoded(canId, logged))
+                CanDecoder.validateDecoded(canId, logged), atRelMs)
         }
 
         // #628: log a mode change the app did not ask for (older firmware changed it at start-up unseen)
@@ -160,6 +174,14 @@ internal class LinkSession(
         // #252: every change the car reports on a control goes to the event log, asked for or not, with the frame's bytes
         // as the raw log holds them (an earlier session keeps its event log and no raw log)
         for (change in controlChanges) CommandLog.changed(change, canId, loggedData)
+
+        // The engine, the speed or the start-stop switch was heard: one reading for the auto-stop watch
+        if (logged != null && (canId == CanDecoder.ID_ENGINE_RPM || canId == CanDecoder.ID_SPEED || canId == CanDecoder.ID_START_STOP_2D8)) {
+            val now = clock()
+            fun age(tag: String) = logged.fieldLastUpdateMs[tag]?.let { now - it }
+            autoStop.onSample(now, StartStop.reported(logged, now)?.not(), logged.speedKph, age(CanDecoder.SPEED_TAG),
+                logged.rpm, age(CanDecoder.RPM_TAG), logged.ignitionStatus).forEach(onAutoStopEvent)
+        }
 
         // #316 F5: this connection's own RPM — a 0x090 that decoded (a short one is refused by the decoder and is no reading)
         if (canId == CanDecoder.ID_ENGINE_RPM && outcome.decoded) rpmSeen = true

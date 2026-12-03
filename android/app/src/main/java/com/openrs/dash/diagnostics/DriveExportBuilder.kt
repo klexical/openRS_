@@ -52,6 +52,12 @@ internal object DriveExportBuilder {
      */
     const val GPX_EXTENSION_NAMESPACE = "https://github.com/klexical/openRS_"
 
+    /**
+     * The text summary's line for a fault code whose module asks for a warning lamp (#745). The export's own wording:
+     * a change to what the screen says does not change an export (`DtcWarningLampStorageTest` holds the line).
+     */
+    const val DTC_WARNING_LAMP_LINE = "Warning lamp on"
+
     // ── Readings not yet received (#523): an empty field (CSV) or no element (GPX) in every format, never the sentinel.
     //    The recorder stores VehicleState as it stands, so a point taken before a frame or poll arrived holds the
     //    sentinel (CLAUDE.md, VehicleState Rules). Each rule matches the app's own reading of that field. ──
@@ -349,6 +355,8 @@ internal object DriveExportBuilder {
             codes.forEach { dtc ->
                 val desc = if (dtc.description.isNotEmpty()) dtc.description else "(no description)"
                 appendLine("  ${dtc.displayCode}  [${dtc.status.label}]  $desc")
+                // On a line of its own (#745): the code's line keeps the shape Sapphire's text import reads
+                if (dtc.warningLamp == true) appendLine("      $DTC_WARNING_LAMP_LINE")
             }
             appendLine()
         }
@@ -377,6 +385,8 @@ internal object DriveExportBuilder {
                 dtc.failureType?.let { put("failureType", String.format(java.util.Locale.ROOT, "%02X", it)); put("fullCode", dtc.displayCode) }
                 put("description", dtc.description)
                 put("status", dtc.status.name)
+                // Additive (#745): status bit 7, the module asks for a warning lamp. Left out when not known
+                dtc.warningLamp?.let { put("warningLamp", it) }
                 put("severity", com.openrs.dash.data.DtcSeverity.fromCode(dtc.code).name)
             }
             // Include freeze frame if available
@@ -437,7 +447,6 @@ internal object DriveExportBuilder {
             // #229: which 0x0F8 bytes oil / PTU came from — present only when saved with the drive; absent = unknown
             drive.oilPtuMapping?.let { put("oilPtuMapping", it) }
             put("fuelUsedL", drive.fuelUsedL)
-            put("aggressionScore", drive.aggressionScore)
             put("tags", drive.tags)
             // T5A: fuel economy averages
             if (drive.avgFuelL100km > 0) put("avgFuelL100km", drive.avgFuelL100km)

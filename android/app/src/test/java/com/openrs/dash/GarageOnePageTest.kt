@@ -94,6 +94,18 @@ class GarageOnePageTest {
         assertEquals("the export first, tools last: $said", order.sorted(), order)
     }
 
+    /** Start-stop's control is GARAGE's tile in RS FEATURES (the owner's choice of place, #799), under the feature states. */
+    @Test fun `RS FEATURES holds the start-stop tile with the link up, and nothing of it with the link down`() {
+        val said = garageSays(live.copy(rduEnabled = true))
+        assertEquals("the tile, once: $said", 1, said.count { it == "Auto Start-Stop" })
+        assertTrue("its options, spoken in full: $said", "Start-stop: on" in said && "Start-stop: off" in said)
+        assertTrue("no 0x2D8 on this connection: $said", "WAITING FOR CAR" in said)
+        val at = said.indexOf("Auto Start-Stop")
+        assertTrue("inside RS FEATURES: $said", at > said.indexOf("Rear Drive Unit") && at < said.indexOf("ADAPTER"))
+        val down = garageSays(live.copy(isConnected = false))
+        assertEquals("link down: $down", emptyList<String>(), down.filter { it == "Auto Start-Stop" || it.startsWith("Start-stop:") })
+    }
+
     /** Each fact once: the link state is the header pill's, and the fault-code result is the CAR card's headline. */
     @Test fun `GARAGE says nothing twice - no LIVE status, one fault-code line, one charging figure`() {
         val said = garageSays(live.copy(rduEnabled = true, batteryVoltage = 14.2))

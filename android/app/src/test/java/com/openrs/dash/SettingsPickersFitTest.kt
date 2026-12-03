@@ -33,7 +33,7 @@ import java.time.Duration
 
 /**
  * #477 at 360 dp: Settings' pickers outside UNITS (Theme mode, Classic fonts, the edge glow's Color and Intensity, the
- * thermal profile, the adapter, the connection method and the update channel) since every Settings picker option became a
+ * thermal profile, the adapter, the connection method and the first page's update channel) since every Settings picker option became a
  * 48 dp target. The production [SettingsDialog] under the app's MaterialTheme (its text inherits Material's letter
  * spacing), each category opened as a user opens it, at font scale 1.0 and 1.3: each row's label is one line, each
  * option is one line (the adapter names may wrap: SegmentedPicker keeps their model code that way) and a 48 dp target.
@@ -56,8 +56,11 @@ class SettingsPickersFitTest {
         Triple("THERMAL", "Active profile", listOf("STREET", "TRACK", "RACE")),
         Triple("CONNECTION", "Hardware", listOf("MeatPi USB (C3)", "MeatPi Pro (S3)")),
         Triple("CONNECTION", "Connection method", listOf("WiFi", "Bluetooth")),
-        Triple("ABOUT", "Update channel", listOf("stable", "beta")),
+        Triple("DIAGNOSTICS", "Keep logs for", listOf("3 days", "7 days", "30 days", "90 days", "Until storage is full")),
+        Triple("DIAGNOSTICS", "Storage limit", listOf("500 MB", "1 GB", "2 GB", "5 GB")),
+        Triple(FIRST_PAGE, "Update channel", listOf("stable", "beta")),   // the version strip: first page only (#789)
     )
+    private companion object { const val FIRST_PAGE = "" }
     private val mayWrap = setOf("MeatPi USB (C3)", "MeatPi Pro (S3)")
 
     /** The dialog's bottom actions, always shown under every category (#508: CANCEL broke onto two lines at font 1.3). */
@@ -89,7 +92,8 @@ class SettingsPickersFitTest {
         fun find(v: View): ViewRootForTest? = v as? ViewRootForTest
             ?: (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
         return windows().asReversed().filter { it.isAttachedToWindow }.mapNotNull { find(it) }.firstOrNull { root ->
-            nodes(root.semanticsOwner.unmergedRootSemanticsNode).any { textOf(it) == "Search settings…" }
+            // CANCEL and RESET: always there (the search field is on the first page only, #789)
+            nodes(root.semanticsOwner.unmergedRootSemanticsNode).let { n -> n.any { textOf(it) == "CANCEL" } && n.any { textOf(it) == "RESET" } }
         }
     }
 
@@ -147,10 +151,8 @@ class SettingsPickersFitTest {
             if (t.isEmpty()) out += "$a: not found" else if (t.any { it.lines != 1 }) out += "$a: ${t.maxOf { it.lines }} lines"
         }
         for (category in rows.map { it.first }.distinct()) {
-            click { textOf(it)?.startsWith(category) == true }
-            if (category == "ABOUT") {
-                click { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show updates" }
-            }
+            if (category == FIRST_PAGE) click { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show updates" }
+            else click { textOf(it)?.startsWith(category) == true }
             val all = shown(density)
             for ((_, label, options) in rows.filter { it.first == category }) {
                 val l = all.filter { !it.clickable && it.text == label }
@@ -165,7 +167,7 @@ class SettingsPickersFitTest {
                         .forEach { out += "$label / $o: ${it.wDp} × ${it.hDp} dp" }
                 }
             }
-            click { it.config.getOrNull(SemanticsActions.OnClick)?.label == "All settings" }
+            if (category != FIRST_PAGE) click { it.config.getOrNull(SemanticsActions.OnClick)?.label == "All settings" }
         }
         controller.pause().stop().destroy()
         idle(8)

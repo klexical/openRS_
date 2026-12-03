@@ -960,8 +960,8 @@ class CanDataService : Service() {
                     }
                 },
                 getCurrentState = { OpenRSDashApp.instance.vehicleState.value }
-            ).collect { (canId, data) ->
-                session.onCanFrame(canId, data, conn.fps)
+            ).collect { frame ->
+                session.onCanFrame(frame.id, frame.data, conn.fps, frame.atRelMs)
             }
         }
         true

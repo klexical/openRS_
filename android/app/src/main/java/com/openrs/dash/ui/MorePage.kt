@@ -59,14 +59,17 @@ import kotlinx.coroutines.launch
 // ═══════════════════════════════════════════════════════════════════════════
 /**
  * GARAGE's RS FEATURES and ADAPTER cards, drawn by DiagPage under the CAR card. GARAGE has no drive mode or ESC control:
- * the Mode stage, opened from the header control, is the one place that changes either (owner's choice, after #668), so
- * nothing here sends a command to the car. The ADAPTER card opens the Adapter sheet: the device's details and reboot, then
+ * the Mode stage, opened from the header control, is the one place that changes either (owner's choice, after #668). The
+ * one command GARAGE sends to the car is start-stop's, from [StartStopTile] in RS FEATURES (owner's choice of place: it
+ * is set once and seldom looked at). The ADAPTER card opens the Adapter sheet: the device's details and reboot, then
  * [adapterExtras] (this session's counters, the session reset and the crash history, which DiagPage owns).
  */
 @Composable fun GarageModulesAndAdapter(
     vs: VehicleState,
     snackbarHostState: SnackbarHostState,
     adapterExtras: @Composable () -> Unit = {},
+    /** The connection's command sender, for the start-stop tile; null = no command path. */
+    firmwareApi: com.openrs.dash.can.FirmwareCommandSender? = null,
 ) {
     val isFw   by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
     val fwLabel by OpenRSDashApp.instance.firmwareVersionLabel.collectAsState()
@@ -89,10 +92,11 @@ import kotlinx.coroutines.launch
             GarageCardHead("RS FEATURES", opens = false)
             Spacer(Modifier.height(8.dp))
             data class ModuleInfo(val label: String, val state: Boolean?, val timedOut: Boolean, val subtitle: String)
+            // No tile for the module at 0x727 (FENG, "Engine Sound") or PSCM DID 0xFD07 (PDC, "Pull Drift Comp"): what
+            // either reads on the RS is unconfirmed, so the owner had both removed (UI review item 33). Both are still
+            // polled and stay in the diagnostic export.
             val modules = listOf(
                 ModuleInfo("RDU",  vs.rduEnabled,  false, "Rear Drive Unit"),
-                ModuleInfo("PDC",  vs.pdcEnabled,  false, "Pull Drift Comp"),
-                ModuleInfo("FENG", vs.fengEnabled, vs.fengTimedOut, "Engine Sound")
             )
             if (!vs.isConnected) {
                 Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
@@ -102,8 +106,8 @@ import kotlinx.coroutines.launch
                 // States read neutral: OFF / PROBING are not problems; ON takes an accent dot.
                 // #289: Launch Control shows only the cluster's "LC" (fresh 0x420 bit 2, LaunchControl) or "—". The 0x731 probe
                 // DIDs (DE00 armed, DE01 setpoint, DE02 Auto Start-Stop) are undocumented, at the keyless module's address:
-                // diagnostics only, and the probe still runs. No Auto Start-Stop row (owner: "Drop the row"; it had no other
-                // source). The firmware line on the ADAPTER card names the firmware feature, not this row.
+                // diagnostics only, and the probe still runs. Start-stop is never read from them: its tile under these
+                // reads the switch from 0x2D8 (StartStopTile).
                 data class Feature(val name: String, val code: String?, val glyph: String, val state: String, val color: Color)
                 val lcShown = com.openrs.dash.data.LaunchControl.shown(vs, com.openrs.dash.ui.wallClockMs(500L))
                 val lcState = if (lcShown) Triple("●", "LC", actionInk(accent)) else Triple("", "—", Dim)
@@ -145,6 +149,12 @@ import kotlinx.coroutines.launch
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                StartStopTile(
+                    vs = vs, canControl = isFw && vs.isConnected, firmwareApi = firmwareApi,
+                    startStopSupported = com.openrs.dash.can.FirmwareStartStop.supported(fwLabel),
+                    snackbarHostState = snackbarHostState,
+                )
             }
         }
 
@@ -168,7 +178,7 @@ import kotlinx.coroutines.launch
                     Spacer(Modifier.width(8.dp))
                     MonoLabel("$fwLabel detected", 11.sp, Frost, letterSpacing = 0.2.sp)
                 } else {
-                    MonoLabel("Flash openrs-fw to unlock CAN write, LC, Auto Start-Stop & more.",
+                    MonoLabel(ADAPTER_FIRMWARE_PITCH,
                         11.sp, Mid, letterSpacing = 0.2.sp)
                 }
             }
@@ -339,3 +349,7 @@ internal suspend fun rebootAndSay(reboot: suspend () -> Unit, closeSheet: () -> 
     closeSheet()
     say(ADAPTER_REBOOTING)
 }
+
+/** The ADAPTER card's line without openRS firmware: the owner's wording (UI review item 33), what the firmware adds today. */
+internal const val ADAPTER_FIRMWARE_PITCH =
+    "Adapter firmware adds drive mode, ESC, launch control and start-stop control from the app."

@@ -54,7 +54,8 @@ paths:
   raised when it learns the new contract.
 - **Adapter lines and diagnostic logs are bounded, and the export says when a limit was reached (#253)** — every received
   line, WebSocket upgrade, session event list, inventory, trace, SLCAN log and probe list has a cap, and reaching one is
-  counted in LOG LIMITS / `logLimits` (`BufferBoundsTest`). A new log or collection in `DiagnosticLogger` gets a cap and a
+  counted in LOG LIMITS / `logLimits` (`BufferBoundsTest`). The SLCAN log's cap is a size, and it drops the oldest lines
+  (see "The raw log is compressed while it is recorded"). A new log or collection in `DiagnosticLogger` gets a cap and a
   count the same way.
 - **Public export fixtures carry synthetic times only (#253)** — the Sapphire fixtures under
   `web/src/lib/__fixtures__/android-export-rc8/` use the stamp `…_20260101_000000` and `exportedAt` 1767225600000
@@ -82,6 +83,18 @@ paths:
   - Readers match frame lines anchored at the line's start (`check_export.py`, `tools/replay/candump_to_slcan.py`): keep
     that anchor. No build has been loaded in SavvyCAN, and Kayak was not read, so no text in the app names either as
     compatible until that load is done once (`RequestLogTest`, `RequestLogExportTest`, `SlcanLogTimeFieldTest`)
+- **A received frame's time in the raw log is when its line was read (#767)** — the frame loop takes the session time
+  as each line comes off the link and the frame carries it (`ReceivedFrame.atRelMs`) through the connection's buffer
+  and the readings' update to `logFrame` / `logUnknownFrame` / `logObdFrame`; the trace and the inventory's samples use
+  it too. A new path that logs a received frame passes that time, never "now" at the log call: the gap between the two
+  grows with load, which is when the times matter. So lines are not in time order across kinds either (a module reply
+  is logged by the frame loop, a broadcast frame by the collector): order by the time field.
+  - A frame refused as shorter than its ID's decoder reads (#551) is a `# RX (time) can0 ID#DATA refusedShort` comment
+    line, masked like a frame; it is in no inventory, trace or count but the refused ones. A line that does not parse
+    as a frame is still never written anywhere (#253). No header line starts with `# RX `.
+  - The session clock is still the phone's wall clock: a clock correction during a session moves every time after it.
+    The adapter's own frame timestamp is not kept: the app never asks for it (`Z1`), and a connection another client
+    left timestamped has its suffix checked and dropped (`FrameArrivalTimeTest`)
 - **UI timing in the export is counts only, per session (#421)** — `uiTiming` / UI TIMING counts main-thread lateness,
   frame durations by settled tab, link-lock waits and Bluetooth delivery; never a clock time, reset at `sessionStart`,
   additive (no schema bump; Sapphire ignores it). The listener sees the activity's window only: a dialog window's frames
@@ -169,8 +182,60 @@ paths:
   - A `change` line says what the car reported, not who caused it: `req` names the app's command inside the 20 s window,
     `likely` is a guess by name. A new command adds a `CarControl` entry and one line in `LoggedCommandSender`; every
     sender the app builds is wrapped in it (`CanDataService.buildConnection`).
-  - `EventLog.clearSaved` deletes the kept sessions; no screen calls it yet (the button's wording is the owner's).
+  - Its saved sessions are part of the saved logs: see "The saved logs are one budget". The event log's own rule
+    (20 sessions, 50 MB) still applies at each session start.
 - **A GARAGE export says which drive it holds (#708)** — the manifest's `drive` key is `recording` or `saved`
   (`DiagnosticExporter.DRIVE_*`), written only when the ZIP holds a drive; a TRIP export, whose drive is its subject, has
   none. A saved drive can be from another connection or day than the session log and fault-code scan beside it, so a
   reader (Sapphire) must not tie that session's findings to it. Additive: no schema bump (`ExportLatestDriveTest`)
+- **The raw log is compressed while it is recorded (#767)** — `RawLogStore` writes it under `diagnostics/rawlog/s<n>/` as
+  gzip segments, and an export inflates them back into the same `slcan_log_<ts>.log` text (no schema bump; readers
+  unchanged).
+  - **What is kept.** A session's folder is made by its first received frame, so a connection that never heard the car
+    keeps nothing and pushes no earlier session out; until then the newest 512 request lines are held in memory, and an
+    export made before any frame holds them (a silent car's requests are what there is to read). A session holds 300 MiB compressed at most and drops its oldest
+    segments past that (the end of a drive is what is kept; LOG LIMITS gives the time the kept log starts at). Nothing is
+    written under 1 GiB of free storage, and the gap is a `# RAW LOG PAUSED` line. The recorder deletes no earlier
+    session: the user's two limits do (see "The saved logs are one budget"). These numbers are the owner's decision:
+    change one only on the owner's word.
+  - **Export keys.** `logLimits.slcanCapReached` / `slcanLinesDropped` belonged to the old line cap and meant "later
+    lines are missing": they are written as false and 0 and never reused. What this log does not hold has its own keys
+    (`slcanOldestLinesDropped`, `slcanStartsAtMs`, `slcanLowStorageLines`, `slcanRequestLinesNotKept`), and a new way of
+    losing lines gets a new key and a LOG LIMITS line the same way.
+    `EXPORT_SCHEMA_VERSION` was not raised for this (decided with the change, #767, not by the owner): the old keys
+    keep their meaning and are true as written, the new losses are added keys, and Sapphire reads none of them. A
+    reader that took `slcanCapReached = false` for "the whole session is here" must read the new keys instead.
+  - **A dead process.** The open segment is sync-flushed about once a second and is a gzip stream with no trailer until
+    it closes; `RawLogStore.copy` gives every whole line before the cut and never joins a cut line to the next
+    (`RawLogStoreTest`, "a log cut at any byte"), and the exported log's last line says when lines were left out. A new
+    reader of the segments must tolerate the missing trailer the same way.
+  - **Limits.** Earlier sessions' raw logs are kept but are in no export yet (#767).
+    Not run on a phone: the compression ratio comes from a desktop run over one export's frame mix, and the flush each
+    second has not been timed on a phone (#767).
+- **The saved logs are one budget (#767, owner decisions)** — Settings → "Data & logs" has "Keep logs for" (default 30
+  days) and "Storage limit" (default 1 GB); `LogStorage` holds the rules and `SavedLogs` applies them on one background
+  thread at app start, when the raw log grows, after each export and on SAVE.
+  - **What counts.** Raw log sessions, event log sessions, saved ZIPs (diagnostic, drive and batch) and crash files,
+    all under `filesDir/diagnostics/`. A new kind of saved log goes there and into `LogStorage.items`, or neither limit
+    sees it. Saved drives are never logs: nothing here deletes one.
+  - **Keep logs for** deletes an old ZIP and an old session that has been exported; a session never exported is not
+    deleted for its age, nor is the newest session of its kind (a phone clock set ahead must not delete the last drive).
+  - **Storage limit** deletes the oldest until the logs fit, exported sessions and ZIPs before sessions never exported.
+    Recording never stops for it: the running session is never deleted, so a small limit is exceeded while it runs.
+    A ZIP younger than an hour is never deleted automatically (it may still be uploading); crash files are deleted by
+    neither rule, only kept to the newest 20.
+  - **Exported** is a mark beside the session carrying the session's last write as read just before the copy, so it
+    is compared with the session's own file times and never with the clock; a ZIP cut short marks nothing and is
+    deleted. A ZIP written whole marks its sessions whether or not it was then shared: the app cannot tell whether a
+    share finished (the owner's rule; the help text says "put into an export"). A new export path that copies a
+    session's log marks it the same way (`DiagnosticExporter.zipWritten`).
+  - **Clear saved logs** asks first, then deletes every saved log but the running session's, plus the connection
+    history (but the open connection's row) and the fault-scan history.
+  - **SAVE asks before it deletes (owner decision).** A shorter "Keep logs for" or a smaller "Storage limit" that
+    would delete logs the saved settings keep shows "Delete saved logs?" with the size first
+    (`SavedLogs.deletedBySaving`, a dry run of the same rules, `LogStorage.wouldRemove`); CANCEL saves nothing. A
+    setting that deletes nothing more, or a looser one, saves at once. Any new setting that deletes saved logs when
+    stored asks the same way.
+  - The section's words, its help texts, both questions and the usage row (its label, its form and the bar's amber and critical levels) are the owner's
+    (`LogSettingsText`): change one only on the owner's word. Not run on a phone or an emulator (`LogStorageTest`,
+    `SavedLogsExportTest`, `DataAndLogsSettingsTest`)
