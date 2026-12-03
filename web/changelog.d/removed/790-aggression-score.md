@@ -1,0 +1,1 @@
+- **No aggression score** — Overview no longer shows an Aggression figure and Compare no longer has an Aggression card. The app stopped computing the score: its weights had no source. Drives already stored keep the old value, unread, and the range note now names only fuel used and economy as whole-drive figures. ([#790](https://github.com/klexical/openRS_/issues/790))
