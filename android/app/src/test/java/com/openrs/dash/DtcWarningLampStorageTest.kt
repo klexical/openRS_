@@ -77,6 +77,12 @@ class DtcWarningLampStorageTest {
         assertEquals("a status name this build does not know reads as saved", "BOGUS · Warning lamp on", dtcSavedStatusLine(saved(true, "BOGUS")))
     }
 
+    @Test fun `a simulated scan is a scan just made - its codes carry a known flag, never not known`() {
+        val simulated = com.openrs.dash.demo.DemoScenario.entries.flatMap { com.openrs.dash.demo.DemoMode.dtcsFor(it) }
+        assertTrue("the demo has codes to check", simulated.isNotEmpty())
+        assertEquals(simulated.map { false }, simulated.map { it.warningLamp })
+    }
+
     @Test fun `the export's scan JSON carries warningLamp when it is known and leaves it out when it is not`() {
         val codes = JSONObject(DriveExportBuilder.buildDtcJson(listOf(code(true, "P0200"), code(false, "P0300"), code(null, "P0100")))).getJSONArray("codes")
         assertEquals(true, codes.getJSONObject(0).getBoolean("warningLamp"))

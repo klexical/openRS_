@@ -52,6 +52,12 @@ internal object DriveExportBuilder {
      */
     const val GPX_EXTENSION_NAMESPACE = "https://github.com/klexical/openRS_"
 
+    /**
+     * The text summary's line for a fault code whose module asks for a warning lamp (#745). The export's own wording:
+     * a change to what the screen says does not change an export (`DtcWarningLampStorageTest` holds the line).
+     */
+    const val DTC_WARNING_LAMP_LINE = "Warning lamp on"
+
     // ── Readings not yet received (#523): an empty field (CSV) or no element (GPX) in every format, never the sentinel.
     //    The recorder stores VehicleState as it stands, so a point taken before a frame or poll arrived holds the
     //    sentinel (CLAUDE.md, VehicleState Rules). Each rule matches the app's own reading of that field. ──
@@ -350,7 +356,7 @@ internal object DriveExportBuilder {
                 val desc = if (dtc.description.isNotEmpty()) dtc.description else "(no description)"
                 appendLine("  ${dtc.displayCode}  [${dtc.status.label}]  $desc")
                 // On a line of its own (#745): the code's line keeps the shape Sapphire's text import reads
-                if (dtc.warningLamp == true) appendLine("      ${com.openrs.dash.ui.DTC_WARNING_LAMP_TAG}")
+                if (dtc.warningLamp == true) appendLine("      $DTC_WARNING_LAMP_LINE")
             }
             appendLine()
         }
