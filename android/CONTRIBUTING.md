@@ -7,22 +7,20 @@ Thanks for your interest in contributing to openRS_! This project aims to give F
 1. **Fork** the repository and clone your fork
 2. Create a **feature branch** from `staging`: `git checkout -b feature/your-feature`
 3. Make your changes
-4. **Test** on a real device if possible (especially CAN/OBD changes)
+4. **Test** on a real device if you can (above all for CAN or OBD changes)
 5. Submit a **pull request** against `staging`
 
 ## Development Environment
 
-- **Android Studio** Ladybug 2024.2+
-- **JDK 17** (bundled with Android Studio)
-- **Android SDK 35** + Build Tools 35.0.0
-- **Kotlin 2.0.21** (managed by Gradle)
+- **JDK 17** (Android Studio brings one)
+- **Android SDK 35**
+- Kotlin and every other dependency come through Gradle. [README.md](README.md#build) has the build commands.
 
-## Code Style
+## Code standards
 
-- Follow standard [Kotlin coding conventions](https://kotlinlang.org/docs/coding-conventions.html)
-- Follow [Kotlin coding conventions](https://kotlinlang.org/docs/coding-conventions.html) for formatting
-- Keep the monospace/dark theme aesthetic in UI code
-- Document CAN frame IDs and PID formulas with source references
+[CODING_STANDARDS.md](../CODING_STANDARDS.md) is what review checks. Before you edit an area, read its file in
+[`.claude/rules/`](../.claude/rules/): each one lists that area's pitfalls (for example `obd-polling.md` before a new
+DID, `can-decoding.md` before a new CAN frame). Document CAN IDs and DID formulas with their source.
 
 ## Architecture Guidelines
 
@@ -33,7 +31,9 @@ Thanks for your interest in contributing to openRS_! This project aims to give F
 3. Add the response parser in `ObdResponseParser.kt` (e.g. inside `parsePcmResponse()` or `parseBcmResponse()`) and stamp it with `markFresh()` — the coverage-guard tests in `ObdResponseParserTest` fail for a polled DID without a stamping decoder
 4. Merge it in `data/ObdMerge.kt` → `ObdMerge.merge()` — the production merge, called by `LiveTelemetry.onObdReply` for every reply (`CanDataService.mergeObdState()` hands each one in). A field keeps its value through its "not received" sentinel; a field whose valid range includes its default (a decoded 0 is a reading) must be taken by the reply's own stamp (`carried`), never by value ([#226](https://github.com/klexical/openRS_/issues/226))
 5. Add UI display in the appropriate tab composable
-6. Document the PID in `docs/pid-reference.md`
+6. Document the PID in [`android/docs/pid-reference.md`](docs/pid-reference.md)
+
+How often each group is polled is set in `ObdConstants.kt`; `.claude/rules/obd-polling.md` explains the groups.
 
 ### Adding a New CAN Frame
 
@@ -42,53 +42,39 @@ Thanks for your interest in contributing to openRS_! This project aims to give F
 3. Add the decode case in the `when` block
 4. Add the field(s) to `VehicleState.kt` (same slot limit as above — [#199](https://github.com/klexical/openRS_/issues/199))
 
-### OBD Polling Intervals
-
-OBD queries are grouped by ECU and sent at fixed intervals defined in `ObdConstants.kt`:
-
-| ECU | Interval | Parameters |
-|-----|----------|------------|
-| PCM (Mode 22) | 30 s | ETC, WGDC, KR, OAR, AFR, TIP, VCT, charge air, catalyst temp, oil life, HP fuel rail, fuel level |
-| BCM (Mode 22) | 30 s | Battery SOC, battery temp, cabin temp, **TPMS LF/RF/LR/RR** (0x2813–0x2816) |
-| BCM extended session | 60 s | Odometer (0xDD01) |
-| AWD module (ext session) | 60 s | RDU oil temp |
-
 ### Connection Architecture
 
-openRS_ connects to the WiCAN adapter via **WebSocket SLCAN** (`ws://192.168.80.1:80/ws`). The app sends SLCAN init commands (`C` / `S6` / `O`) on connect and receives passive CAN frames at ~2100 fps. OBD queries are sent as SLCAN transmit frames interleaved with the passive stream.
+`can/SlcanConnection.kt` owns the connection to the adapter and runs over one of three transports:
+`WebSocketSlcanTransport.kt` (MeatPi USB over Wi-Fi), `TcpSlcanTransport.kt` (MeatPi Pro over Wi-Fi) and
+`BleSlcanTransport.kt` (either adapter over Bluetooth LE). [README.md](README.md#how-the-app-talks-to-the-car) has the
+overview; `.claude/rules/connection-link.md` and `ble.md` have the details.
 
-Two adapter backends exist:
-- `WiCanConnection.kt` — WebSocket SLCAN (MeatPi WiCAN)
-- `MeatPiConnection.kt` — Raw TCP SLCAN (MeatPi WiCAN Pro, `192.168.0.10:35000`)
+## Pull requests
 
-Both share `ObdConstants.kt`, `ObdResponseParser.kt`, `SlcanParser.kt`, and `AdapterState.kt`.
-
-## Pull Request Checklist
-
-- [ ] Code builds without warnings
-- [ ] New PIDs are documented with formula source
-- [ ] UI changes tested on phone
-- [ ] No hardcoded strings (use `strings.xml` for user-visible text)
-- [ ] Commit messages are descriptive
+- Open the pull request against `staging`, from a branch named `feature/<topic>` or `fix/<issue>-<topic>`.
+- Fill in [the pull request template](../.github/PULL_REQUEST_TEMPLATE.md): it asks for the issue, the evidence, and how
+  the change was tested.
+- A fix comes with a test that fails without it.
+- A change a user would notice adds a changelog fragment under [`changelog.d/`](changelog.d/README.md), not an edit to
+  `CHANGELOG.md`.
+- Run `./gradlew test` and `./gradlew lint` before you push.
 
 ## Bug Reports
 
-Please include:
-- Device model and Android version
-- WiCAN firmware version (stock or openrs-fw)
-- Which screen/tab the issue occurs on
-- Relevant logcat output (`adb logcat -s openRS`)
+Use the [bug report form](https://github.com/klexical/openRS_/issues/new/choose). It asks for the app version, the
+adapter and its firmware, and how you connect. A diagnostic export helps most; read "Before you share an export" in the
+[root README](../README.md) first.
 
-## PID Research
+## Help verifying on a car
 
-We especially need help with:
-- **12V battery voltage** — CAN ID 0x3C0 does not broadcast on this vehicle; needs alternative source (BCM PID, or other CAN ID)
-- **Tire temperature PIDs** (0x2823–0x2826): These are educated guesses. If you have FORScan, please verify!
-- **Brake pressure calibration** — CAN ID 0x252 raw ADC 0–4095, need reference-pressure data
-- **MS-CAN parameters**: Accessible on the medium-speed bus at 125 kbps
-- **Additional BCM/IPC PIDs**: The BCM has hundreds of PIDs we haven't mapped
+If you have a Focus RS and FORScan or an OBDLink, help is welcome with:
+- Brake pressure calibration (raw 0–4095 from `0x252`; needs a known-pressure reference)
+- HVAC and IPC module addresses and DIDs (the app's DID prober can read them)
+- MS-CAN parameters (needs a second adapter)
+- Further BCM and IPC DIDs that are not mapped yet
 
-If you have a Focus RS with FORScan or an OBDLink MX+, your PID dumps are incredibly valuable.
+Tyre temperatures are read through BCM DID `0x280B`; the single DIDs `0x2823`–`0x2826` do not answer on this BCM
+(see [`android/docs/pid-reference.md`](docs/pid-reference.md)).
 
 ## License
 
