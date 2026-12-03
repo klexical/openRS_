@@ -337,7 +337,8 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.RequestMultiplePermissions()
             ) { }
             AutoRecordLocationGate(
-                autoRecordOn = prefs.autoRecordDrives, hold = settingsOpen || showWhatsNew,
+                // One question at a time: it waits for Settings, What's New and the notifications line
+                autoRecordOn = prefs.autoRecordDrives, hold = settingsOpen || showWhatsNew || notifReason,
                 granted = {
                     whatsNewCtx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
                         android.content.pm.PackageManager.PERMISSION_GRANTED
