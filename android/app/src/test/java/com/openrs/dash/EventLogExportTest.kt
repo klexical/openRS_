@@ -1,5 +1,6 @@
 package com.openrs.dash
 
+import com.openrs.dash.diagnostics.EXPORT_SCHEMA_VERSION
 import android.app.Application
 import android.content.ContextWrapper
 import androidx.test.core.app.ApplicationProvider
@@ -88,7 +89,7 @@ class EventLogExportTest {
         val types = zip.types()
         assertEquals(setOf("events"), events.keys.map { types.getValue(it) }.toSet())
         assertEquals("events_index", types.entries.single { it.key.startsWith("events_index_") }.value)
-        assertEquals("the schema is unchanged: the files are additive", 1, JSONObject(zip.getValue("manifest.json")).getInt("exportSchemaVersion"))
+        assertEquals("the schema is unchanged: the files are additive", EXPORT_SCHEMA_VERSION, JSONObject(zip.getValue("manifest.json")).getInt("exportSchemaVersion"))
     }
 
     @Test fun `a position stays only in an export that holds the drive's route`() {
