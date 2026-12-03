@@ -28,7 +28,7 @@ internal object LogStorage {
     const val MIB = 1024L * 1024
     const val ZIP_GRACE_MS = 60L * 60 * 1000
     const val MAX_CRASH_FILES = 20
-    /** In a raw log session's folder, or beside an event log as `session_<n>.exported`: when it last went into an export. */
+    /** In a raw log session's folder, or beside an event log as `session_<n>.exported`: its time is the session's last write that an export read. */
     const val EXPORTED_MARK = "exported"
     private val ZIP_NAME = Regex("""openrs_(diag|export|batch)_.*\.zip""")
 
@@ -43,7 +43,7 @@ internal object LogStorage {
 
     /**
      * One thing that is deleted whole: a raw log session's folder, an event log file, a ZIP or a crash file.
-     * [newestMs] is its last write; [exported] says a session's log went into an export after its last write (a ZIP
+     * [newestMs] is its last write; [exported] says a session's log went into an export that read it up to that write (a ZIP
      * is an export, so it is always true there; a crash file's is not tracked).
      */
     class Item(val kind: Kind, val path: File, val bytes: Long, val newestMs: Long, val exported: Boolean)
@@ -64,9 +64,18 @@ internal object LogStorage {
     private fun marker(item: File): File =
         if (item.isDirectory) File(item, EXPORTED_MARK) else File(item.parentFile, item.nameWithoutExtension + ".$EXPORTED_MARK")
 
-    /** Says [session] (a raw log session's folder or an event log file) has gone into an export just now. */
-    fun markExported(session: File, nowMs: Long = System.currentTimeMillis()) {
-        try { marker(session).apply { writeText(""); setLastModified(nowMs) } } catch (_: Exception) { }
+    /** A session's last write: the newest file of a raw log session's folder (its mark aside), or an event log file's own time. */
+    fun lastWriteMs(session: File): Long =
+        if (session.isDirectory) session.listFiles { f -> f.name != EXPORTED_MARK }.orEmpty().maxOfOrNull { it.lastModified() } ?: session.lastModified()
+        else session.lastModified()
+
+    /**
+     * Says [session] (a raw log session's folder or an event log file) has gone into an export that read it up to
+     * [lastWriteMs], its [lastWriteMs] taken before the copy. The mark carries that time, so it is compared with the
+     * session's own file times only, never with the clock.
+     */
+    fun markExported(session: File, lastWriteMs: Long) {
+        try { marker(session).apply { writeText(""); setLastModified(lastWriteMs) } } catch (_: Exception) { }
     }
 
     private fun exportedSince(session: File, lastWriteMs: Long): Boolean = marker(session).let { it.exists() && it.lastModified() >= lastWriteMs }
@@ -76,7 +85,7 @@ internal object LogStorage {
         val out = ArrayList<Item>()
         for (s in RawLogStore.sessions(File(dir, RawLogStore.DIR))) {
             val files = s.dir.listFiles { f -> f.name != EXPORTED_MARK }.orEmpty()
-            val newest = files.maxOfOrNull { it.lastModified() } ?: s.dir.lastModified()
+            val newest = lastWriteMs(s.dir)
             out += Item(Kind.RAW_LOG, s.dir, files.sumOf { it.length() }, newest, exportedSince(s.dir, newest))
         }
         for (f in EventLog.savedFiles(dir)) out += Item(Kind.EVENT_LOG, f, f.length(), f.lastModified(), exportedSince(f, f.lastModified()))

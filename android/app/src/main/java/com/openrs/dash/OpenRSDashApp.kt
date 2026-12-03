@@ -115,6 +115,8 @@ class OpenRSDashApp : Application() {
         com.openrs.dash.diagnostics.EventLog.position = {
             if (recorderHolder.isInitialized()) driveRecorder.freshFix()?.let { it.latitude to it.longitude } else null
         }
+        // #767: "Keep logs for" and "Storage limit" are applied from here on, first now
+        com.openrs.dash.diagnostics.SavedLogs.init(this)
         createNotificationChannel()
         com.openrs.dash.ui.StartupTrace.mark("Application.onCreate end")
     }

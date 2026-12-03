@@ -57,7 +57,9 @@ import com.openrs.dash.can.WicanDiscovery
 import com.openrs.dash.service.HudOverlayService
 import com.openrs.dash.update.UpdateManager
 import com.openrs.dash.update.UpdateState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.openrs.dash.ui.Tokens.CardBorder
 import com.openrs.dash.ui.anim.pageEntrance
 import androidx.compose.ui.graphics.graphicsLayer
@@ -180,6 +182,8 @@ fun SettingsDialog(
     var autoReconnect   by remember { mutableStateOf(current.autoReconnect) }
     var reconnectSec    by remember { mutableStateOf(current.reconnectIntervalSec.toString()) }
     var maxDiagZips     by remember { mutableStateOf(current.maxDiagZips.toString()) }
+    var logKeepDays     by remember { mutableStateOf(current.logKeepDays) }
+    var logLimitMb      by remember { mutableStateOf(current.logStorageLimitMb) }
     var autoRecordDrives by remember { mutableStateOf(current.autoRecordDrives) }
     var autoScanDtcs    by remember { mutableStateOf(current.autoScanDtcs) }
     var maxSavedDrives  by remember { mutableStateOf(current.maxSavedDrives.toString()) }
@@ -873,6 +877,16 @@ fun SettingsDialog(
             }
         },
         NavSection(
+            SettingsCategory.DIAGNOSTICS,
+            LogSettingsText.SECTION,
+            listOf("data", "log", "logs", "storage", "limit", "keep", "clear", "delete", "space"),
+        ) {
+            DataAndLogsSection(
+                keepDays = logKeepDays, onKeepDays = { logKeepDays = it; error = null },
+                limitMb = logLimitMb, onLimitMb = { logLimitMb = it; error = null },
+            )
+        },
+        NavSection(
             SettingsCategory.ABOUT,
             "ABOUT OPENRS_",
             listOf("about", "openrs", "brand", "version"),
@@ -1135,6 +1149,8 @@ fun SettingsDialog(
                         autoReconnect = AppSettings.DEFAULT_AUTO_RECONNECT
                         reconnectSec  = AppSettings.DEFAULT_RECONNECT_INTERVAL.toString()
                         maxDiagZips   = AppSettings.DEFAULT_MAX_DIAG_ZIPS.toString()
+                        logKeepDays   = AppSettings.DEFAULT_LOG_KEEP_DAYS
+                        logLimitMb    = AppSettings.DEFAULT_LOG_STORAGE_LIMIT_MB
                         autoRecordDrives = AppSettings.DEFAULT_AUTO_RECORD_DRIVES
                         autoScanDtcs = AppSettings.DEFAULT_AUTO_SCAN_DTCS
                         maxSavedDrives = AppSettings.DEFAULT_MAX_SAVED_DRIVES.toString()
@@ -1207,6 +1223,8 @@ fun SettingsDialog(
                                     autoReconnect        = autoReconnect,
                                     reconnectIntervalSec = retryInt ?: AppSettings.DEFAULT_RECONNECT_INTERVAL,
                                     maxDiagZips          = maxZips,
+                                    logKeepDays          = logKeepDays,
+                                    logStorageLimitMb    = logLimitMb,
                                     adapterType          = adapterType,
                                     connectionMethod     = connectionMethod,
                                     meatPiMicroSdLog     = meatPiMicroSd,
@@ -1238,6 +1256,8 @@ fun SettingsDialog(
                                     .getOrDefault(ThemeMode.NIGHT))
                                 setClassicFonts(classicFontsLocal)
                                 setThemeAccentPreview(null)
+                                // #767: a shorter "Keep logs for" or a smaller "Storage limit" applies now
+                                com.openrs.dash.diagnostics.SavedLogs.request()
                                 onDismiss()
                             }
                         }
@@ -1738,6 +1758,73 @@ private fun UnitRow(
             }
         } else {
             SettingsPicker(options = options.map { it.second }, selected = selected, onSelect = pick, fill = stacked)
+        }
+    }
+}
+
+/**
+ * Settings → DIAGNOSTICS → "Data & logs" (#767): the two limits (staged like every other setting; SAVE applies them),
+ * what the saved logs take now, and "Clear saved logs", which asks first and then acts at once (it is not a setting).
+ * The words are [LogSettingsText]'s. The usage is read off the main thread, again after a clear.
+ */
+@Composable
+private fun DataAndLogsSection(keepDays: Int, onKeepDays: (Int) -> Unit, limitMb: Int, onLimitMb: (Int) -> Unit) {
+    val ctx = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var usedBytes by remember { mutableStateOf<Long?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var cleared by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        usedBytes = withContext(Dispatchers.IO) { runCatching { com.openrs.dash.diagnostics.SavedLogs.usage(ctx).total }.getOrNull() }
+    }
+    SettingsSection(LogSettingsText.SECTION) {
+        SettingsRow(label = LogSettingsText.KEEP, stacked = true, help = LogSettingsText.KEEP_HELP) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.selectableGroup()) {
+                // Two to a row: four "N days" options in one row wrap at a large system font on a 360 dp phone
+                val days = AppSettings.LOG_KEEP_DAYS_OPTIONS
+                (days.filter { it > 0 }.chunked(2) + listOf(days.filter { it <= 0 })).forEach { row ->
+                    SettingsPicker(
+                        options = row.map(LogSettingsText::keepLabel),
+                        selected = LogSettingsText.keepLabel(keepDays),
+                        onSelect = { onKeepDays(LogSettingsText.keepDays(it)) },
+                        fill = true, group = false,
+                    )
+                }
+            }
+        }
+        SettingsRow(label = LogSettingsText.LIMIT, stacked = true, help = LogSettingsText.LIMIT_HELP) {
+            SettingsPicker(
+                options = AppSettings.LOG_STORAGE_LIMIT_MB_OPTIONS.map(LogSettingsText::limitLabel),
+                selected = LogSettingsText.limitLabel(limitMb),
+                onSelect = { onLimitMb(LogSettingsText.limitMb(it)) },
+                fill = true,
+            )
+        }
+        usedBytes?.let { SettingsNote(LogSettingsText.using(it, limitMb)) }
+        SettingsNote(LogSettingsText.COVERS)
+        if (!asking) {
+            SettingsAction(LogSettingsText.CLEAR, Modifier.fillMaxWidth(), tone = ActionTone.DESTRUCTIVE, enabled = !clearing) {
+                asking = true; cleared = false
+            }
+            if (cleared) SettingsNote(LogSettingsText.CLEARED)
+        } else {
+            SettingsNote(LogSettingsText.CLEAR_CONFIRM)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsAction(LogSettingsText.CLEAR_NO, Modifier.weight(1f), tone = ActionTone.NEUTRAL) { asking = false }
+                SettingsAction(LogSettingsText.CLEAR_YES, Modifier.weight(1f), tone = ActionTone.DESTRUCTIVE) {
+                    asking = false; clearing = true
+                    scope.launch {
+                        usedBytes = withContext(Dispatchers.IO) {
+                            runCatching {
+                                com.openrs.dash.diagnostics.SavedLogs.clear(ctx)
+                                com.openrs.dash.diagnostics.SavedLogs.usage(ctx).total
+                            }.getOrNull()
+                        }
+                        clearing = false; cleared = usedBytes != null
+                    }
+                }
+            }
         }
     }
 }

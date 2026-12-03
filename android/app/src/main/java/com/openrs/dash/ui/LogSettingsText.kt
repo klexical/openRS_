@@ -1,0 +1,41 @@
+package com.openrs.dash.ui
+
+/**
+ * The words of Settings → "Data & logs" (#767). The option labels and "Using X of Y" are the owner's wording; change
+ * one only on the owner's word. Sizes are binary (1 GB = 1024 MB), the same count the storage limit is applied with.
+ */
+internal object LogSettingsText {
+    const val SECTION = "DATA & LOGS"
+    const val KEEP = "Keep logs for"
+    const val LIMIT = "Storage limit"
+    const val CLEAR = "Clear saved logs"
+    const val KEEP_FOREVER = "Until storage is full"
+    const val KEEP_HELP = "Saved logs older than this are deleted. A log that was never exported stays until the " +
+        "storage limit needs its space."
+    const val LIMIT_HELP = "Past this size the oldest saved logs are deleted, exported ones first. Recording never stops for it."
+    const val COVERS = "Logs are the raw logs, event logs, saved export ZIPs, crash files, connection history and " +
+        "fault-scan history. Saved drives are never deleted here."
+    const val CLEAR_CONFIRM = "Delete every saved log on this phone? Saved drives stay. The session being recorded now stays too."
+    const val CLEAR_YES = "CLEAR"
+    const val CLEAR_NO = "CANCEL"
+    const val CLEARED = "Saved logs cleared."
+
+    fun keepLabel(days: Int): String = if (days <= 0) KEEP_FOREVER else "$days days"
+    fun keepDays(label: String): Int = AppSettings.LOG_KEEP_DAYS_OPTIONS.first { keepLabel(it) == label }
+
+    fun limitLabel(mb: Int): String = if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
+    fun limitMb(label: String): Int = AppSettings.LOG_STORAGE_LIMIT_MB_OPTIONS.first { limitLabel(it) == label }
+
+    /** A size as the section prints it: whole MB below 1 GB (anything under 1 MB that is not empty reads "under 1 MB"), one decimal of GB from there. */
+    fun size(bytes: Long): String {
+        val mib = 1024L * 1024
+        return when {
+            bytes <= 0 -> "0 MB"
+            bytes < mib -> "under 1 MB"
+            bytes < 1024 * mib -> "${bytes / mib} MB"
+            else -> "%.1f GB".format(java.util.Locale.US, bytes / (1024.0 * mib))
+        }
+    }
+
+    fun using(usedBytes: Long, limitMb: Int): String = "Using ${size(usedBytes)} of ${limitLabel(limitMb)}"
+}

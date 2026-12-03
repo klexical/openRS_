@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * It never touches a saved drive: [LogStorage] only knows the log files, and [clear] deletes from the database only
  * the connection history and the fault-code scan history.
  */
-object SavedLogs {
+internal object SavedLogs {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "saved-logs").apply { isDaemon = true } }
     private val pending = AtomicBoolean(false)
     @Volatile private var dir: File? = null
