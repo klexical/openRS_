@@ -203,15 +203,17 @@ class LaunchControlDisplayTest {
     }
 
     /**
-     * Owner's decision ("Drop the row"): GARAGE's FEATURES has no Auto Start-Stop row, whatever DE02 says (it is still
-     * probed and exported). Matched by whole text node: the firmware banner names the firmware feature in a sentence and
-     * keeps its wording.
+     * Owner's decision: nothing on GARAGE reads start-stop from DE02 (it is still probed and exported). The one Auto
+     * Start-Stop tile there reads the switch from 0x2D8 (#799), so with no 0x2D8 it waits for the car whatever DE02 says.
+     * Matched by whole text node: the firmware banner names the firmware feature in a sentence and keeps its wording.
      */
-    @Test fun `GARAGE has no Auto Start-Stop row - DE02 true, false or unknown, link up`() {
+    @Test fun `GARAGE's Auto Start-Stop tile never reads DE02 - true, false or unknown, link up`() {
         for (ass in listOf(true, false, null)) {
             val g = garage { live.copy(assEnabled = ass, rduEnabled = true) }
             assertTrue("FEATURES on screen (assEnabled = $ass): $g", "Launch Control" in g && "Rear Drive Unit" in g)
-            assertEquals("no Auto Start-Stop row (assEnabled = $ass): $g", 0, g.count { it == "Auto Start-Stop" })
+            assertEquals("one Auto Start-Stop tile (assEnabled = $ass): $g", 1, g.count { it == "Auto Start-Stop" })
+            assertTrue("no 0x2D8: the tile waits for the car (assEnabled = $ass): $g", "WAITING FOR CAR" in g)
+            assertEquals("no switch state from DE02 (assEnabled = $ass): $g", 0, g.count { it == "SWITCH ON" || it == "SWITCH OFF" })
             assertTrue("the firmware banner keeps the owner's wording: $g",
                 "Adapter firmware adds drive mode, ESC and start-stop control from the app." in g)
         }

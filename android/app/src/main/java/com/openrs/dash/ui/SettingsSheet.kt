@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.res.imageResource
 import com.openrs.dash.R
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -1639,6 +1640,10 @@ fun SegmentedPicker(
     minTarget: androidx.compose.ui.unit.Dp = 44.dp,
     descriptions: Map<String, String> = emptyMap(),
     group: Boolean = true,
+    /** false: no option can be chosen, and a screen reader hears each as disabled (GARAGE's start-stop tile). */
+    enabled: Boolean = true,
+    /** Test tags by option. */
+    tags: Map<String, String> = emptyMap(),
 ) {
     val accent = LocalThemeAccent.current
     val haptic = LocalHapticFeedback.current
@@ -1666,10 +1671,11 @@ fun SegmentedPicker(
                     .clip(RoundedCornerShape(6.dp))
                     .background(bgColor, RoundedCornerShape(6.dp))
                     .border(CardBorder, borderColor, RoundedCornerShape(6.dp))
-                    .selectable(selected = isSelected, role = Role.RadioButton) {
+                    .selectable(selected = isSelected, enabled = enabled, role = Role.RadioButton) {
                         haptic.performHapticFeedback(HapticFeedbackType.Confirm); onSelect(option)
                     }
                     .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
+                    .then(tags[option]?.let { Modifier.testTag(it) } ?: Modifier)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1679,7 +1685,7 @@ fun SegmentedPicker(
                     fontSize = 12.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                     fontFamily = ShareTechMono,
-                    color = if (isSelected) actionInk(accent) else Mid,
+                    color = when { isSelected -> actionInk(accent); enabled -> Mid; else -> Dim.copy(alpha = .7f) },
                     textAlign = TextAlign.Center,
                     lineHeight = 15.sp,
                 )
