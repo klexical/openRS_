@@ -80,16 +80,30 @@ internal fun tyreAgeText(ageMs: Long): String {
 
 /**
  * The card's one status line. A held value says so with its age ("STALE 3m"); a held value that was under Low or over
- * High keeps that fact ("WAS LOW 3m" / "WAS HIGH 3m"). A current reading shows its pressure change ([deltaText]).
+ * High keeps that fact ("WAS LOW 3m" / "WAS HIGH 3m"). A current reading shows its state word ([tyreStateWord]), then
+ * its pressure change ([deltaText]).
  */
 internal fun tyreStatusText(t: TyreView, deltaText: String): String = when (t.avail) {
     TempAvail.WARMING     -> "WARMING"
     TempAvail.UNAVAILABLE -> "N/A"
-    TempAvail.AVAILABLE   -> deltaText
+    TempAvail.AVAILABLE   -> listOfNotNull(tyreStateWord(t), deltaText.ifBlank { null }).joinToString(" ")
     TempAvail.STALE       -> {
         val word = when { t.wasLow -> "WAS LOW"; t.wasHigh -> "WAS HIGH"; else -> "STALE" }
         t.ageMs?.let { "$word ${tyreAgeText(it)}" } ?: word
     }
+}
+
+/**
+ * The word that goes with a current reading's colour (#809: a state is never shown by colour alone): under Low "LOW",
+ * over High "HIGH" (DRIVE's words for the same limits), under Warn "CAUTION" (the Settings name for that band). Null
+ * in range, and for a held or missing reading (those keep STALE / WAS LOW / WAS HIGH).
+ */
+internal fun tyreStateWord(t: TyreView): String? = when {
+    !t.current               -> null
+    t.underLow               -> "LOW"
+    t.overHigh               -> "HIGH"
+    t.heldLevel == Level.WARN -> "CAUTION"
+    else                     -> null
 }
 
 /** What the TYRES panel as a whole may say, from the four [TyreView]s (FL, FR, RL, RR). */

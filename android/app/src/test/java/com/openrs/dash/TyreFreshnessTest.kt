@@ -88,6 +88,18 @@ class TyreFreshnessTest {
         assertEquals("the caution band has no word, live or held", "STALE 2m", tyreStatusText(view(31.0, 125_000L), ""))
     }
 
+    /** #809 (UI review item 31): a current reading's colour always comes with a word; in range stays blank. */
+    @Test fun `status line - a current reading outside range says which, before its change`() {
+        assertEquals("CAUTION", tyreStatusText(view(31.0), ""))
+        assertEquals("LOW", tyreStatusText(view(25.0), ""))
+        assertEquals("HIGH", tyreStatusText(view(47.0), ""))
+        assertEquals("LOW \u25BC -1.2 psi", tyreStatusText(view(25.0), "\u25BC -1.2 psi"))
+        assertEquals("CAUTION", tyreStatusText(view(32.0 - 0.1), ""))
+        assertEquals("in range: no word", "", tyreStatusText(view(32.0), ""))
+        assertEquals("", tyreStatusText(view(45.0), ""))
+        assertEquals("held: the held fact, not the live word", "WAS LOW 3m", tyreStatusText(view(25.0, 185_000L), ""))
+    }
+
     @Test fun `panel - only current readings alarm, tint the edge or count for the spread`() {
         val p = tyrePanel(listOf(view(25.0, 185_000L), view(38.0, name = "Front Right"),
             view(38.5, name = "Rear Left"), view(37.5, name = "Rear Right")))

@@ -1,0 +1,1 @@
+- **Tyre cards name their state** — THERMAL's tyre cards now say CAUTION (under Warn), LOW (under Low) or HIGH (over High) beside the colour, so a tyre's state no longer relies on colour alone (UI review item 31). ([#809](https://github.com/klexical/openRS_/issues/809))

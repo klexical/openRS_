@@ -357,8 +357,11 @@ private fun TyreCell(
             DriveNum(if (psi < 0) "—" else p.displayTire(psi), 26.sp, if (stale) Dim else levelColor(level))
             InstrumentMeta(p.tireLabel, Modifier.padding(start = 3.dp, bottom = 4.dp))
         }
-        // Always one status line (STALE / WARMING / pressure change / blank) so all four cards match in height.
-        InstrumentMeta(tyreStatusText(tyre, deltaText), color = if (stale) WarnInk else Dim)
+        // Always one status line (STALE / WARMING / CAUTION · LOW · HIGH + pressure change / blank) so all four cards match in height.
+        InstrumentMeta(tyreStatusText(tyre, deltaText),
+            color = when { stale -> WarnInk; level.isAlert -> textColor(levelColor(level)); else -> Dim },
+            // A state word stays whole: at font 2.0 "CAUTION" is wider than a 360 dp card and broke as "CAUTI|ON"
+            fit = tyreStateWord(tyre) != null)
         if (hasTemp) DataNum(p.displayTemp(tempC) + p.tempLabel, 16.sp, if (stale) Dim else animTireTemp)
         InstrumentMeta(speedStr)
     }
