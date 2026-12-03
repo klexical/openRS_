@@ -230,8 +230,9 @@ paths:
     bump; Sapphire reads no raw log.
   - **Room.** The export is refused before its first write when free storage is under the chosen raw logs plus a
     tenth, the event logs and 8 MB (`RawLogOffer.needBytes`), with its own message (`EXPORT_NO_SPACE`). TRIP's drive
-    export is refused the same way when its set holds the raw log, and says EXPORT FAILED, TRIP's fixed words (the
-    reason is in `DRIVE_EXPORT_ERROR`). A refused export deletes nothing, so the room an old ZIP's pruning would free
+    export is refused the same way when its set holds the raw log, and names the reason in fixed words
+    (`ExportProgress.NoStorage`, "EXPORT FAILED · NOT ENOUGH STORAGE", the owner's ask; the size is in
+    `DRIVE_EXPORT_ERROR`). A refused export deletes nothing, so the room an old ZIP's pruning would free
     is not counted. Any new export that holds a raw log checks room first.
   - TRIP's drive export still holds this session's whole log and offers no choice; the batch export holds no raw log
     (#767). The dialog's words and layout (`ExportChoiceText`) are the owner's: change one only on the owner's word.

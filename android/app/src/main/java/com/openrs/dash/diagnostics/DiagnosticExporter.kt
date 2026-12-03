@@ -16,6 +16,7 @@ import com.openrs.dash.ui.units.distance
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -40,6 +41,26 @@ sealed class ExportProgress {
     data object Done : ExportProgress()
     /** A failed drive or batch export. No text: the screen shows fixed wording, never an exception's message. */
     data object Error : ExportProgress()
+    /** A drive export refused before its first write: too little free storage for the raw log it holds (#767). */
+    data object NoStorage : ExportProgress()
+
+    /** A failure of either kind: it stays on screen until TRIP clears it. */
+    val failed: Boolean get() = this is Error || this is NoStorage
+
+    /** TRIP's fixed words for this state; a failure names storage when that is the reason (the owner's ask, #767). */
+    val text: String get() = when (this) {
+        Idle -> ""
+        is Packaging -> "PACKAGING..."
+        Sharing -> "SHARING..."
+        Done -> "DONE"
+        Error -> DRIVE_EXPORT_FAILED
+        NoStorage -> DRIVE_EXPORT_NO_SPACE
+    }
+
+    companion object {
+        const val DRIVE_EXPORT_FAILED = "EXPORT FAILED"
+        const val DRIVE_EXPORT_NO_SPACE = "EXPORT FAILED · NOT ENOUGH STORAGE"
+    }
 }
 
 /** Components that can be toggled in the selective export sheet. */
@@ -111,7 +132,7 @@ object DiagnosticExporter {
 
     /** Back to Idle after a failure has been shown; a newer export's state is left alone. */
     fun clearExportError() {
-        _exportProgress.compareAndSet(ExportProgress.Error, ExportProgress.Idle)
+        _exportProgress.update { if (it.failed) ExportProgress.Idle else it }
     }
 
     /**
@@ -295,13 +316,13 @@ object DiagnosticExporter {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
-            // Room first, as GARAGE's export (#767): a drive's ZIP is large only by the raw log it holds. TRIP says
-            // EXPORT FAILED, its own fixed words; the event carries the reason
+            // Room first, as GARAGE's export (#767): a drive's ZIP is large only by the raw log it holds. TRIP names
+            // the reason in its own fixed words; the event carries the size
             if (includeDiagnostics && ExportComponent.SLCAN_LOG in components) {
                 val offer = rawLogOffer(ctx)
                 if (!offer.fits(RawLogChoice())) {
                     DiagnosticLogger.event("DRIVE_EXPORT_ERROR", "not enough free storage: about ${offer.needBytes(RawLogChoice()) / LogStorage.MIB} MB needed")
-                    _exportProgress.value = ExportProgress.Error
+                    _exportProgress.value = ExportProgress.NoStorage
                     return
                 }
             }

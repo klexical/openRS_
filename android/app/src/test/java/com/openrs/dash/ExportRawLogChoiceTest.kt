@@ -163,7 +163,7 @@ class ExportRawLogChoiceTest {
      * Before: TRIP's drive export, which holds this session's whole raw log, started whatever room the phone had; a ZIP
      * that ran out half-way was deleted, after it had filled the storage.
      */
-    @Test fun `too little free storage - TRIP's drive export writes nothing and says EXPORT FAILED, and without the raw log it is not held back`() {
+    @Test fun `too little free storage - TRIP's drive export writes nothing and names the storage, and without the raw log it is not held back`() {
         record(3)
         val drive = DriveEntity(id = 7, startTime = 1_700_000_000_000L, endTime = 1_700_000_060_000L, distanceKm = 1.0)
         val points = listOf(DrivePointEntity(driveId = 7, timestamp = 1_700_000_001_000L, lat = 51.5, lng = -0.12, speedKph = 30.0, rpm = 1800))
@@ -171,7 +171,9 @@ class ExportRawLogChoiceTest {
         DiagnosticExporter.freeBytes = { 1024L * 1024 }
 
         DiagnosticExporter.shareDrive(ctx, drive, points)
-        assertEquals(ExportProgress.Error, DiagnosticExporter.exportProgress.value)
+        assertEquals(ExportProgress.NoStorage, DiagnosticExporter.exportProgress.value)
+        assertEquals("the reason is on screen (the owner's ask)", "EXPORT FAILED · NOT ENOUGH STORAGE", DiagnosticExporter.exportProgress.value.text)
+        assertTrue(DiagnosticExporter.exportProgress.value.failed)
         assertEquals(emptyList<String>(), zips())
         assertFalse(rawItems().single().exported)
         assertTrue(DiagnosticLogger.sessionEvents.any { it.type == "DRIVE_EXPORT_ERROR" && "not enough free storage" in it.message })
@@ -179,6 +181,7 @@ class ExportRawLogChoiceTest {
         // The drive's own files are small: a set without the raw log is written as before (the share itself fails
         // here, there is no FileProvider path for the test folder, after the ZIP is whole)
         DiagnosticExporter.clearExportError()
+        assertEquals("TRIP clears it as it clears EXPORT FAILED", ExportProgress.Idle, DiagnosticExporter.exportProgress.value)
         DiagnosticExporter.shareDrive(ctx, drive, points, components = ExportSet.DRIVE.components(lapTimerFormats = false))
         assertEquals(1, zips().count { it.startsWith("openrs_export_") })
     }
