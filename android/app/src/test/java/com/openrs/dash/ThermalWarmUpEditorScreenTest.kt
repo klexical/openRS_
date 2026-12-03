@@ -65,7 +65,8 @@ class ThermalWarmUpEditorScreenTest {
         fun find(v: View): ViewRootForTest? = v as? ViewRootForTest
             ?: (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { find(g.getChildAt(it)) } }
         return windows().asReversed().filter { it.isAttachedToWindow }.mapNotNull { find(it) }.firstOrNull { root ->
-            nodes(root.semanticsOwner.unmergedRootSemanticsNode).any { textOf(it) == "Search settings…" }
+            // CANCEL and RESET: on every Settings page (the search field is on the first page only, #789)
+            nodes(root.semanticsOwner.unmergedRootSemanticsNode).let { n -> n.any { textOf(it) == "CANCEL" } && n.any { textOf(it) == "RESET" } }
         }
     }
 
