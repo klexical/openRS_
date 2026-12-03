@@ -1,0 +1,1 @@
+- **THERMAL keeps PTU and RDU in capitals** — With several readings past a limit, the reason line read "Oil and pTU above critical limit"; names after the first now go lower-case only when they are ordinary words, so it reads "Oil and PTU above critical limit". ([#822](https://github.com/klexical/openRS_/issues/822))
