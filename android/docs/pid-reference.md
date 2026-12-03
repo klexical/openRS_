@@ -131,7 +131,7 @@ Decoding `0x280B` data bytes (after `62 280B`):
 
 > **Unsupported (0x2823–0x2826):** On this BCM, those per-tire temp PIDs are rejected (`7F 22 31`). Tire temperatures in the app use **0x280B** (see the **TPMS — BCM Mode 22** section above), not these rows.
 
-| PID | Name | Request | Bytes | Formula (MeatPi) | Unit | Status |
+| PID | Name | Request | Bytes | Older formula | Unit | Status |
 |-----|------|---------|-------|-----------------|------|--------|
 | 0x2813 | Tire Pressure LF | `222813` | 2 | `([B4:B5] / 10) / 2.036` | PSI | Legacy |
 | 0x2814 | Tire Pressure RF | `222814` | 2 | `([B4:B5] / 10) / 2.036` | PSI | Legacy |
