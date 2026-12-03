@@ -1,0 +1,1 @@
+- **An export says which drive it holds** — GARAGE's export now notes in its file list whether the drive inside is the one being recorded or your most recent saved one, so a reader does not tie this session's fault codes to an older drive. (addresses [#708](https://github.com/klexical/openRS_/issues/708))
