@@ -132,6 +132,11 @@ data/
                             frame (returns a finished perf run; the service saves it), an OBD reply (+ the drive's GPS fix),
                             demo ticks. Resets: newConnection (every reading, #600) / userReset / resetPeaks / demoReplay / demoExit.
                             No Room, GPS or recorder; wall clock passed in; tells ThermalReadinessSession through Thermal
+  AutoStopWatch.kt        — Engine auto-stop watch (#799): pure, one per connection, fed by LinkSession from 0x090 / 0x130 /
+                            0x2D8; a stop = a standstill ≥ 5 s with the switch reported on, an auto-stop = the engine read
+                            stopped ≥ 1 s then running inside one. Not checked on a car where start-stop runs
+  AutoStopRecord.kt       — The watch's totals across sessions (two numbers in prefs, read on first use) for GARAGE's tile +
+                            its `ss.stop` / `ss.autostop` event-log lines and SS_STOP / SS_AUTOSTOP session events; nothing in demo
   FuelEconomy.kt          — Real-time fuel economy: 60s rolling window, instant/avg, distance-to-empty
   FuelUsed.kt             — Fuel used from the gauge (#336): a figure only after a drop of 4 steps (0.4 % each); a start on
                             the 100 % clamp moves to the first reading below it; the drive's figure and DRIVE's cell share it.
@@ -175,12 +180,17 @@ diagnostics/
                             (#527) masked at the same choke point, each counted in LOG LIMITS
                             sessionTransport field: transport label for diagnostic reports and share intents
   EventLog.kt             — The event log (#252): one JSON line per event in `diagnostics/events/session_<n>.jsonl`, written by
-                            one thread behind a fixed queue (`emit` never blocks); 20 MB per session, 20 sessions / 30 days /
+                            one thread behind a fixed queue (`emit` never blocks); 20 MB per session, 20 sessions /
                             50 MB kept, pruned at session start; `copy` / `indexJson` for the export; nothing in demo mode
   CommandLog.kt           — `CarControl` (drive mode, ESC, start-stop: how the car's report reads) + the event log's `ui`,
                             `cmd.sent`, `cmd.reply`, `change` and `cmd.result` lines; `req` by the 20 s request window
   RawLogStore.kt          — The raw log on disk (#767): gzip segments per session under diagnostics/rawlog/, size cap
-                            keeping the newest part, free-space floor, newest 3 sessions; `copy` writes it back as text
+                            keeping the newest part, free-space floor; `copy` writes it back as text; `onGrew` tells
+                            SavedLogs when it has taken more room
+  LogStorage.kt           — The saved logs as one budget (#767): what "Keep logs for" and "Storage limit" delete, the
+                            exported mark, usage, clear. Pure file rules, the clock passed in
+  SavedLogs.kt            — LogStorage's app side: one background thread applies the two settings (app start, raw log
+                            grew, export written, SAVE); `clear` = the files + connection and fault-scan history
   DiagnosticExporter.kt   — ZIP orchestrator + share intents + crash history; delegates format generation
                             to DiagnosticReportBuilder and DriveExportBuilder; rc.6 adds drive_knock_session_*.csv (KnockSessionLog)
                             putBuildIdentity: the build + the Android release and API level, nothing else about the

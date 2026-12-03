@@ -213,16 +213,8 @@ class EventLogTest {
         val dir = File(h.dir, "prune-count").also { it.mkdirs() }
         val now = 2_000_000_000_000L
         (1..25).forEach { session(dir, it, nowMs = now) }
-        EventLog.prune(dir, now)
+        EventLog.prune(dir)
         assertEquals((7..25).map { "session_$it.jsonl" }.sorted(), kept(dir))
-    }
-
-    @Test fun `pruning drops a session older than 30 days whatever the count`() {
-        val dir = File(h.dir, "prune-age").also { it.mkdirs() }
-        val now = 2_000_000_000_000L
-        session(dir, 1, ageDays = 31, nowMs = now); session(dir, 2, ageDays = 29, nowMs = now); session(dir, 3, nowMs = now)
-        EventLog.prune(dir, now)
-        assertEquals(listOf("session_2.jsonl", "session_3.jsonl"), kept(dir))
     }
 
     @Test fun `pruning drops the oldest until a full new session fits in the total`() {
@@ -230,7 +222,7 @@ class EventLogTest {
         val now = 2_000_000_000_000L
         val mb = 1024L * 1024
         session(dir, 1, 12 * mb, nowMs = now); session(dir, 2, 12 * mb, nowMs = now); session(dir, 3, 12 * mb, nowMs = now)
-        EventLog.prune(dir, now)
+        EventLog.prune(dir)
         assertEquals("36 MB kept + a 20 MB session would pass 50 MB", listOf("session_2.jsonl", "session_3.jsonl"), kept(dir))
         assertTrue(EventLog.MAX_TOTAL_BYTES >= 24 * mb + EventLog.MAX_SESSION_BYTES)
     }

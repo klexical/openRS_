@@ -89,6 +89,16 @@ object AppSettings {
     const val KEY_MAX_DIAG_ZIPS     = "max_diag_zips"
     const val DEFAULT_MAX_DIAG_ZIPS = 5          // keep last N ZIP exports
 
+    // ── Data & logs (#767; the options and defaults are the owner's) ────────
+    const val KEY_LOG_KEEP_DAYS            = "log_keep_days"
+    const val KEY_LOG_STORAGE_LIMIT_MB     = "log_storage_limit_mb"
+    /** "Keep logs for": 3, 7, 30 or 90 days, or 0 = "Until storage is full". */
+    val LOG_KEEP_DAYS_OPTIONS              = listOf(3, 7, 30, 90, 0)
+    const val DEFAULT_LOG_KEEP_DAYS        = 30
+    /** "Storage limit": 500 MB, 1 GB, 2 GB or 5 GB. */
+    val LOG_STORAGE_LIMIT_MB_OPTIONS       = listOf(500, 1024, 2048, 5120)
+    const val DEFAULT_LOG_STORAGE_LIMIT_MB = 1024
+
     // ── Drives ──────────────────────────────────────────────────────────────
     const val KEY_AUTO_RECORD_DRIVES     = "auto_record_drives"
     const val DEFAULT_AUTO_RECORD_DRIVES = false    // opt-in: auto-start on connect
@@ -223,6 +233,13 @@ object AppSettings {
 
     fun getMaxDiagZips(ctx: Context): Int =
         prefs(ctx).getInt(KEY_MAX_DIAG_ZIPS, DEFAULT_MAX_DIAG_ZIPS)
+
+    /** A stored value that is not one of the offered options (an edited or damaged file) reads as the default. */
+    fun getLogKeepDays(ctx: Context): Int =
+        prefs(ctx).getInt(KEY_LOG_KEEP_DAYS, DEFAULT_LOG_KEEP_DAYS).takeIf { it in LOG_KEEP_DAYS_OPTIONS } ?: DEFAULT_LOG_KEEP_DAYS
+
+    fun getLogStorageLimitMb(ctx: Context): Int =
+        prefs(ctx).getInt(KEY_LOG_STORAGE_LIMIT_MB, DEFAULT_LOG_STORAGE_LIMIT_MB).takeIf { it in LOG_STORAGE_LIMIT_MB_OPTIONS } ?: DEFAULT_LOG_STORAGE_LIMIT_MB
 
     fun getAutoRecordDrives(ctx: Context): Boolean =
         prefs(ctx).getBoolean(KEY_AUTO_RECORD_DRIVES, DEFAULT_AUTO_RECORD_DRIVES)
@@ -371,6 +388,8 @@ object AppSettings {
             putBoolean(KEY_AUTO_RECONNECT,    p.autoReconnect)
             putInt   (KEY_RECONNECT_INTERVAL, p.reconnectIntervalSec)
             putInt   (KEY_MAX_DIAG_ZIPS,      p.maxDiagZips)
+            putInt   (KEY_LOG_KEEP_DAYS,      p.logKeepDays)
+            putInt   (KEY_LOG_STORAGE_LIMIT_MB, p.logStorageLimitMb)
             putString(KEY_THEME_ID,    p.themeId)
             putString(KEY_TEMP_PRESET, p.tempPreset)
             p.customThermal?.let { putString(KEY_THERMAL_CUSTOM, it.toJson(p.customThermalBase)) }
@@ -453,6 +472,8 @@ object AppSettings {
         autoReconnect        = getAutoReconnect(ctx),
         reconnectIntervalSec = getReconnectInterval(ctx),
         maxDiagZips          = getMaxDiagZips(ctx),
+        logKeepDays          = getLogKeepDays(ctx),
+        logStorageLimitMb    = getLogStorageLimitMb(ctx),
         themeId              = getThemeId(ctx),
         tempPreset           = getTempPreset(ctx).let { if (it == "custom" && getCustomThermal(ctx) == null) DEFAULT_TEMP_PRESET else it },
         customThermal        = getCustomThermal(ctx)?.first,
@@ -526,6 +547,13 @@ object AppSettings {
 
     fun setSectionExpanded(ctx: Context, key: String, expanded: Boolean) =
         prefs(ctx).edit { putBoolean("section_$key", expanded) }
+
+    /** GARAGE's start-stop tile: stops counted with the switch on and engine auto-stops seen (AutoStopRecord). */
+    fun autoStopTotals(ctx: Context) = com.openrs.dash.data.AutoStopRecord.Totals(
+        stops = prefs(ctx).getInt("ss_stops_switch_on", 0), autoStops = prefs(ctx).getInt("ss_auto_stops_seen", 0))
+
+    fun setAutoStopTotals(ctx: Context, t: com.openrs.dash.data.AutoStopRecord.Totals) =
+        prefs(ctx).edit { putInt("ss_stops_switch_on", t.stops); putInt("ss_auto_stops_seen", t.autoStops) }
 
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

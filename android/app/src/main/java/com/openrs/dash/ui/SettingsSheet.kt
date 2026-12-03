@@ -26,8 +26,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.res.imageResource
 import com.openrs.dash.R
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +60,9 @@ import com.openrs.dash.can.WicanDiscovery
 import com.openrs.dash.service.HudOverlayService
 import com.openrs.dash.update.UpdateManager
 import com.openrs.dash.update.UpdateState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.openrs.dash.ui.Tokens.CardBorder
 import com.openrs.dash.ui.anim.pageEntrance
 import androidx.compose.ui.graphics.graphicsLayer
@@ -77,7 +82,8 @@ import androidx.compose.ui.window.DialogProperties
 // ═══════════════════════════════════════════════════════════════════════════
 
 private enum class SettingsCategory(val label: String, val blurb: String) {
-    DISPLAY("DISPLAY", "Theme · shift light · overlay"),
+    DISPLAY("DISPLAY", "Theme · shift light"),
+    DASHBOARDS("DASHBOARDS", "Custom dashboard · floating HUD"),   // second in the list (#789)
     UNITS("UNITS", "Speed · temp · pressure"),
     THERMAL("THERMAL", "Profiles · warm-up · limits"),
     CONNECTION("CONNECTION", "Adapter · WiFi · Bluetooth"),
@@ -180,6 +186,13 @@ fun SettingsDialog(
     var autoReconnect   by remember { mutableStateOf(current.autoReconnect) }
     var reconnectSec    by remember { mutableStateOf(current.reconnectIntervalSec.toString()) }
     var maxDiagZips     by remember { mutableStateOf(current.maxDiagZips.toString()) }
+    var logKeepDays     by remember { mutableStateOf(current.logKeepDays) }
+    var logLimitMb      by remember { mutableStateOf(current.logStorageLimitMb) }
+    // #767: SAVE with a shorter "Keep logs for" or a smaller "Storage limit" that deletes logs now asks first.
+    // The size to be deleted and the save itself, held while the question is open
+    var saveDeletes     by remember { mutableStateOf<Pair<Long, () -> Unit>?>(null) }
+    var saveChecking    by remember { mutableStateOf(false) }
+    val saveScope = rememberCoroutineScope()
     var autoRecordDrives by remember { mutableStateOf(current.autoRecordDrives) }
     var autoScanDtcs    by remember { mutableStateOf(current.autoScanDtcs) }
     var maxSavedDrives  by remember { mutableStateOf(current.maxSavedDrives.toString()) }
@@ -395,7 +408,7 @@ fun SettingsDialog(
             }
         },
         NavSection(
-            SettingsCategory.DISPLAY,
+            SettingsCategory.DASHBOARDS,
             "FLOATING HUD",
             listOf("hud", "overlay", "floating", "window", "boost", "rpm", "picture"),
         ) {
@@ -868,6 +881,16 @@ fun SettingsDialog(
             }
         },
         NavSection(
+            SettingsCategory.DIAGNOSTICS,
+            LogSettingsText.SECTION,
+            listOf("data", "log", "logs", "storage", "limit", "keep", "clear", "delete", "space"),
+        ) {
+            DataAndLogsSection(
+                keepDays = logKeepDays, onKeepDays = { logKeepDays = it; error = null },
+                limitMb = logLimitMb, onLimitMb = { logLimitMb = it; error = null },
+            )
+        },
+        NavSection(
             SettingsCategory.ABOUT,
             "ABOUT OPENRS_",
             listOf("about", "openrs", "brand", "version"),
@@ -889,7 +912,7 @@ fun SettingsDialog(
 
         },
         NavSection(
-            SettingsCategory.ABOUT,
+            SettingsCategory.DASHBOARDS,
             "CUSTOM DASHBOARD",
             listOf("custom", "dashboard", "gauge", "layout"),
         ) {
@@ -997,22 +1020,23 @@ fun SettingsDialog(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Compact about strip (always visible at top)
-                AboutStrip(
-                    expanded = aboutExpanded,
-                    onToggle = { aboutExpanded = !aboutExpanded },
-                    updateChannel = updateChannel,
-                    onChannelChange = { updateChannel = it },
-                    versionLabel = versionLabel,
-                )
-
-                // Search bar
-                SearchField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                )
-
                 val isSearching = searchQuery.isNotBlank()
+                // The version strip and the search field are the first page's (and search results'): a category page
+                // starts at its breadcrumb, so its first setting is on the first screen at large fonts too (#789)
+                if (isSearching || selectedCategory == null) {
+                    AboutStrip(
+                        expanded = aboutExpanded,
+                        onToggle = { aboutExpanded = !aboutExpanded },
+                        updateChannel = updateChannel,
+                        onChannelChange = { updateChannel = it },
+                        versionLabel = versionLabel,
+                    )
+                    SearchField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                    )
+                }
+
                 when {
                     isSearching -> {
                         // Rank each section: best rank across title / category / keywords.
@@ -1078,6 +1102,10 @@ fun SettingsDialog(
                 )
             }
 
+            saveDeletes?.let { (bytes, commit) ->
+                SaveDeletesLogsDialog(bytes, onConfirm = { saveDeletes = null; commit() }, onDismiss = { saveDeletes = null })
+            }
+
             // ── Action buttons ───────────────────────────────────────────────
             // The version lives in the strip at the top of the body — the footer is only the actions,
             // which leaves the settings more room on short screens.
@@ -1130,6 +1158,8 @@ fun SettingsDialog(
                         autoReconnect = AppSettings.DEFAULT_AUTO_RECONNECT
                         reconnectSec  = AppSettings.DEFAULT_RECONNECT_INTERVAL.toString()
                         maxDiagZips   = AppSettings.DEFAULT_MAX_DIAG_ZIPS.toString()
+                        logKeepDays   = AppSettings.DEFAULT_LOG_KEEP_DAYS
+                        logLimitMb    = AppSettings.DEFAULT_LOG_STORAGE_LIMIT_MB
                         autoRecordDrives = AppSettings.DEFAULT_AUTO_RECORD_DRIVES
                         autoScanDtcs = AppSettings.DEFAULT_AUTO_SCAN_DTCS
                         maxSavedDrives = AppSettings.DEFAULT_MAX_SAVED_DRIVES.toString()
@@ -1189,7 +1219,9 @@ fun SettingsDialog(
                             maxDrives == null || maxDrives < 1 -> error = "Max drives must be ≥ 1"
                             edgeShiftLight && (shiftRpm == null || shiftRpm !in 1000..9000) -> error = "Shift RPM must be 1000–9000"
                             thermalErrors.isNotEmpty() -> error = "THERMAL: fix the highlighted custom values"
+                            saveChecking -> Unit      // the logs are being read for the question below
                             else -> {
+                              val commit = {
                                 AppSettings.save(ctx, host, p)
                                 bleDraft.commit(save = { a, n -> AppSettings.saveBleDevice(ctx, a, n) },
                                     clear = { AppSettings.clearBleDevice(ctx) })
@@ -1202,6 +1234,8 @@ fun SettingsDialog(
                                     autoReconnect        = autoReconnect,
                                     reconnectIntervalSec = retryInt ?: AppSettings.DEFAULT_RECONNECT_INTERVAL,
                                     maxDiagZips          = maxZips,
+                                    logKeepDays          = logKeepDays,
+                                    logStorageLimitMb    = logLimitMb,
                                     adapterType          = adapterType,
                                     connectionMethod     = connectionMethod,
                                     meatPiMicroSdLog     = meatPiMicroSd,
@@ -1233,7 +1267,27 @@ fun SettingsDialog(
                                     .getOrDefault(ThemeMode.NIGHT))
                                 setClassicFonts(classicFontsLocal)
                                 setThemeAccentPreview(null)
+                                // #767: a shorter "Keep logs for" or a smaller "Storage limit" applies now
+                                com.openrs.dash.diagnostics.SavedLogs.request()
                                 onDismiss()
+                              }
+                              val staged = com.openrs.dash.diagnostics.LogStorage.Policy.of(logKeepDays, logLimitMb)
+                              val saved = com.openrs.dash.diagnostics.LogStorage.Policy.of(current.logKeepDays, current.logStorageLimitMb)
+                              if (!staged.tighterThan(saved)) commit()
+                              else {
+                                  // Only a tighter setting can delete more: how much is read off the main thread, and a
+                                  // read that fails saves without a question, as before
+                                  saveChecking = true
+                                  val appCtx = ctx.applicationContext
+                                  val keep = logKeepDays; val limit = logLimitMb
+                                  saveScope.launch {
+                                      val bytes = withContext(Dispatchers.IO) {
+                                          runCatching { com.openrs.dash.diagnostics.SavedLogs.deletedBySaving(appCtx, keep, limit) }.getOrDefault(0L)
+                                      }
+                                      saveChecking = false
+                                      if (bytes > 0) saveDeletes = bytes to commit else commit()
+                                  }
+                              }
                             }
                         }
                     },
@@ -1386,23 +1440,31 @@ private fun CategoryRow(category: SettingsCategory, onClick: () -> Unit) {
     }
 }
 
+/**
+ * "‹ Settings › DISPLAY". The category name is its own item of a flow row: where the line has no room for it, the whole
+ * name moves to the next line, never split inside the word ("DISPL" / "AY" at font 2.0, #789).
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun Breadcrumb(category: SettingsCategory, onBack: () -> Unit) {
-    Row(
+    androidx.compose.foundation.layout.FlowRow(
         Modifier.fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClickLabel = "All settings", onClick = onBack)
             .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Text("‹", fontSize = 22.sp, color = Mid, fontFamily = ShareTechMono,
-            modifier = Modifier.padding(end = 10.dp))
-        Text("Settings", fontSize = 12.sp, color = Mid, fontFamily = ShareTechMono,
-            letterSpacing = 0.08.sp)
-        Text("  ›  ", fontSize = 12.sp, color = Dim, fontFamily = ShareTechMono)
+        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+            Text("‹", fontSize = 22.sp, color = Mid, fontFamily = ShareTechMono,
+                modifier = Modifier.padding(end = 10.dp))
+            Text("Settings", fontSize = 12.sp, color = Mid, fontFamily = ShareTechMono,
+                letterSpacing = 0.08.sp, softWrap = false)
+            Text("  ›  ", fontSize = 12.sp, color = Dim, fontFamily = ShareTechMono, softWrap = false)
+        }
         Text(category.label, fontSize = 12.sp, color = Frost, fontFamily = ShareTechMono,
-            fontWeight = FontWeight.Bold, letterSpacing = 0.08.sp)
+            fontWeight = FontWeight.Bold, letterSpacing = 0.08.sp, softWrap = false,
+            modifier = Modifier.align(Alignment.CenterVertically))
     }
 }
 
@@ -1545,6 +1607,10 @@ fun SegmentedPicker(
     minTarget: androidx.compose.ui.unit.Dp = 44.dp,
     descriptions: Map<String, String> = emptyMap(),
     group: Boolean = true,
+    /** false: no option can be chosen, and a screen reader hears each as disabled (GARAGE's start-stop tile). */
+    enabled: Boolean = true,
+    /** Test tags by option. */
+    tags: Map<String, String> = emptyMap(),
 ) {
     val accent = LocalThemeAccent.current
     val haptic = LocalHapticFeedback.current
@@ -1572,10 +1638,11 @@ fun SegmentedPicker(
                     .clip(RoundedCornerShape(6.dp))
                     .background(bgColor, RoundedCornerShape(6.dp))
                     .border(CardBorder, borderColor, RoundedCornerShape(6.dp))
-                    .selectable(selected = isSelected, role = Role.RadioButton) {
+                    .selectable(selected = isSelected, enabled = enabled, role = Role.RadioButton) {
                         haptic.performHapticFeedback(HapticFeedbackType.Confirm); onSelect(option)
                     }
                     .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
+                    .then(tags[option]?.let { Modifier.testTag(it) } ?: Modifier)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1585,7 +1652,7 @@ fun SegmentedPicker(
                     fontSize = 12.sp,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                     fontFamily = ShareTechMono,
-                    color = if (isSelected) actionInk(accent) else Mid,
+                    color = when { isSelected -> actionInk(accent); enabled -> Mid; else -> Dim.copy(alpha = .7f) },
                     textAlign = TextAlign.Center,
                     lineHeight = 15.sp,
                 )
@@ -1735,6 +1802,140 @@ private fun UnitRow(
             SettingsPicker(options = options.map { it.second }, selected = selected, onSelect = pick, fill = stacked)
         }
     }
+}
+
+/**
+ * Settings → DIAGNOSTICS → "Data & logs" (#767): the two limits (staged like every other setting; SAVE applies them),
+ * what the saved logs take now, and "Clear saved logs", which asks first and then acts at once (it is not a setting).
+ * The words are [LogSettingsText]'s. The usage is read off the main thread, again after a clear.
+ */
+@Composable
+private fun DataAndLogsSection(keepDays: Int, onKeepDays: (Int) -> Unit, limitMb: Int, onLimitMb: (Int) -> Unit) {
+    val ctx = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var usedBytes by remember { mutableStateOf<Long?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var cleared by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        usedBytes = withContext(Dispatchers.IO) { runCatching { com.openrs.dash.diagnostics.SavedLogs.usage(ctx).total }.getOrNull() }
+    }
+    SettingsSection(LogSettingsText.SECTION) {
+        SettingsRow(label = LogSettingsText.KEEP, stacked = true, help = LogSettingsText.KEEP_HELP) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.selectableGroup()) {
+                // Two to a row: four "N days" options in one row wrap at a large system font on a 360 dp phone
+                val days = AppSettings.LOG_KEEP_DAYS_OPTIONS
+                (days.filter { it > 0 }.chunked(2) + listOf(days.filter { it <= 0 })).forEach { row ->
+                    SettingsPicker(
+                        options = row.map(LogSettingsText::keepLabel),
+                        selected = LogSettingsText.keepLabel(keepDays),
+                        onSelect = { onKeepDays(LogSettingsText.keepDays(it)) },
+                        fill = true, group = false,
+                    )
+                }
+            }
+        }
+        SettingsRow(label = LogSettingsText.LIMIT, stacked = true, help = LogSettingsText.LIMIT_HELP) {
+            SettingsPicker(
+                options = AppSettings.LOG_STORAGE_LIMIT_MB_OPTIONS.map(LogSettingsText::limitLabel),
+                selected = LogSettingsText.limitLabel(limitMb),
+                onSelect = { onLimitMb(LogSettingsText.limitMb(it)) },
+                fill = true,
+            )
+        }
+        // Each text stands apart: line on line, the question read as the note's last sentence
+        Spacer(Modifier.height(8.dp))
+        usedBytes?.let { used -> LogUsage(used, limitMb); Spacer(Modifier.height(10.dp)) }
+        SettingsNote(LogSettingsText.COVERS)
+        Spacer(Modifier.height(12.dp))
+        if (!asking) {
+            SettingsAction(LogSettingsText.CLEAR, Modifier.fillMaxWidth(), tone = ActionTone.DESTRUCTIVE, enabled = !clearing) {
+                asking = true; cleared = false
+            }
+            if (cleared) { Spacer(Modifier.height(6.dp)); SettingsNote(LogSettingsText.CLEARED) }
+        } else {
+            // The question in the ink of a setting's label, not a note's: it is what the two buttons answer
+            Text(LogSettingsText.CLEAR_CONFIRM, fontSize = 12.sp, color = Frost, fontFamily = ShareTechMono, lineHeight = 16.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsAction(LogSettingsText.CLEAR_NO, Modifier.weight(1f), tone = ActionTone.NEUTRAL) { asking = false }
+                SettingsAction(LogSettingsText.CLEAR_YES, Modifier.weight(1f), tone = ActionTone.DESTRUCTIVE) {
+                    asking = false; clearing = true
+                    scope.launch {
+                        usedBytes = withContext(Dispatchers.IO) {
+                            runCatching {
+                                com.openrs.dash.diagnostics.SavedLogs.clear(ctx)
+                                com.openrs.dash.diagnostics.SavedLogs.usage(ctx).total
+                            }.getOrNull()
+                        }
+                        clearing = false; cleared = usedBytes != null
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * How full the storage limit is (#767, the owner's ask and form): a label, then what the saved logs take, the limit
+ * and the per cent on the same line, and a slim bar under them on a dark track, with no frame. The bar and the per
+ * cent take the paint accent, amber from [LogSettingsText.WARN_FROM_PCT] and the critical colour from
+ * [LogSettingsText.CRIT_FROM_PCT], which a staged limit shows before SAVE. A large font puts the figures under the
+ * label. The bar says the same as the words: it is the progress the screen reader announces.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LogUsage(usedBytes: Long, limitMb: Int) {
+    val ink = when (LogSettingsText.level(usedBytes, limitMb)) {
+        Level.CRIT -> Orange
+        Level.WARN -> Warn
+        else -> LocalThemeAccent.current
+    }
+    val alert = LogSettingsText.level(usedBytes, limitMb).isAlert
+    val fraction = LogSettingsText.fraction(usedBytes, limitMb)
+    Column(Modifier.fillMaxWidth()) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(LogSettingsText.USAGE, fontSize = 13.sp, color = Frost, fontFamily = ShareTechMono, lineHeight = 17.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(LogSettingsText.usedOf(usedBytes, limitMb), fontSize = 12.sp, color = Mid, fontFamily = ShareTechMono, lineHeight = 17.sp)
+                Text(LogSettingsText.percent(usedBytes, limitMb), fontSize = 12.sp, color = if (alert) textColor(ink) else Frost,
+                    fontFamily = ShareTechMono, fontWeight = if (alert) FontWeight.Bold else FontWeight.Medium, lineHeight = 17.sp, maxLines = 1, softWrap = false)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier.fillMaxWidth().height(5.dp).background(Brd, RoundedCornerShape(3.dp))
+                .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }
+        ) {
+            // A little use still shows: the fill is never narrower than it is tall
+            if (usedBytes > 0) Box(Modifier.widthIn(min = 5.dp).fillMaxWidth(fraction).height(5.dp).background(ink, RoundedCornerShape(3.dp)))
+        }
+    }
+}
+
+/**
+ * Asks before SAVE stores a "Keep logs for" or "Storage limit" that deletes saved logs now (#767, the owner's decision),
+ * in the form of TRIP's delete question: only DELETE calls [onConfirm]; CANCEL, Back and a tap outside call [onDismiss]
+ * and nothing is saved.
+ */
+@Composable
+private fun SaveDeletesLogsDialog(bytes: Long, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Surf,
+        title = { UIText(LogSettingsText.SAVE_DELETES_TITLE, 16.sp, Frost, FontWeight.Bold) },
+        text = { MonoLabel(LogSettingsText.saveDeletes(bytes), 11.sp, Mid) },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                MonoLabel(LogSettingsText.SAVE_DELETES_NO, 12.sp, Mid, FontWeight.Bold, 0.5.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.heightIn(min = 48.dp)) {
+                MonoLabel(LogSettingsText.SAVE_DELETES_YES, 12.sp, Orange, FontWeight.Bold, 0.5.sp)
+            }
+        },
+    )
 }
 
 /** Explanatory text under a setting — one size and colour for every note (were 9–10 sp). */

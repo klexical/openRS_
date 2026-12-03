@@ -715,8 +715,10 @@ internal object DiagnosticReportBuilder {
  * whose type, unit, scale or meaning changes. Additive changes keep the number (a new section such as `linkIntegrity`, a new
  * key, a new file): readers ignore what they don't know and detect an added section by its presence. Sapphire imports every
  * number and says so when one is higher than it knows (`web/src/lib/exportSchema.ts`).
+ *
+ * 2 (#790): the drive profile JSON no longer carries `aggressionScore`.
  */
-internal const val EXPORT_SCHEMA_VERSION = 1
+internal const val EXPORT_SCHEMA_VERSION = 2
 
 /** LINK INTEGRITY summary lines (rc.8 #253) — counts only, never a raw line. */
 internal fun linkIntegrityText(li: DiagnosticLogger.LinkIntegrity, nrcUnattributed: Int): List<String> = listOf(

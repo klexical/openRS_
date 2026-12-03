@@ -482,6 +482,8 @@ internal data class Readout(
     val color: Color = Color.Unspecified,
     val sub: String? = null,
     val spark: List<Float>? = null,
+    /** A unit on its own small line under the value (#787: "0.52 US gal" wrapped onto two centred lines). */
+    val unit: String? = null,
     /** The tag's colour: amber ([WarnInk], a warning such as STALE) unless set; a tag that is no warning passes [Dim]. */
     val subColor: Color = Color.Unspecified,
     /** One plain sentence on what the reading is: tapping the reading opens it in a sheet. */
@@ -581,6 +583,7 @@ internal data class Readout(
                                     (if (c < row.lastIndex) Modifier.padding(end = 4.dp) else Modifier)
                                         .then(if (oneWord) Modifier.shrinkToFit() else Modifier),
                                     textAlign = if (oneWord) TextAlign.Start else TextAlign.Center)
+                                r.unit?.let { InstrumentMeta(it) }
                                 r.sub?.let { MonoLabel(it, 9.sp, r.tagColor(), letterSpacing = 0.2.sp) }
                                 if (r.spark != null && !placeholder) {
                                     Spacer(Modifier.height(3.dp))
