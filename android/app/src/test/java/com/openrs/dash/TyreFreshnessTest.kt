@@ -11,6 +11,9 @@ import com.openrs.dash.ui.ThemeMode
 import com.openrs.dash.ui.alertChipInk
 import com.openrs.dash.ui.pillBgAlpha
 import com.openrs.dash.ui.setThemeMode
+import com.openrs.dash.ui.DataMark
+import com.openrs.dash.ui.RsPaints
+import com.openrs.dash.ui.Warn
 import com.openrs.dash.ui.anim.lastKnownWheels
 import com.openrs.dash.ui.anim.LAST_KNOWN_TYRE_ALPHA
 import com.openrs.dash.ui.anim.tyreArtColor
@@ -110,15 +113,24 @@ class TyreFreshnessTest {
     }
 
     @Test fun `colours - a held reading is never tinted by its pressure`() {
-        val accent = Color(0xFF0091EA)
         assertEquals(Orange, tyreStateColor(view(25.0), 30.0, 32.0, 45.0))
         assertEquals(Dim, tyreStateColor(view(25.0, 185_000L), 30.0, 32.0, 45.0))
         assertEquals(Dim, tyreStateColor(view(-1.0, null), 30.0, 32.0, 45.0))
-        assertEquals(accent, tyreArtColor(view(38.0), 30.0, 32.0, 45.0, accent))
-        assertEquals(Orange, tyreArtColor(view(25.0), 30.0, 32.0, 45.0, accent))
-        assertEquals(Dim.copy(alpha = LAST_KNOWN_TYRE_ALPHA), tyreArtColor(view(25.0, 185_000L), 30.0, 32.0, 45.0, accent))
-        assertEquals(Dim.copy(alpha = LAST_KNOWN_TYRE_ALPHA), tyreArtColor(view(38.0, 185_000L), 30.0, 32.0, 45.0, accent))
-        assertTrue(Ok != accent)
+        assertEquals(Orange, tyreArtColor(view(25.0), 30.0, 32.0, 45.0))
+        assertEquals(Dim.copy(alpha = LAST_KNOWN_TYRE_ALPHA), tyreArtColor(view(25.0, 185_000L), 30.0, 32.0, 45.0))
+        assertEquals(Dim.copy(alpha = LAST_KNOWN_TYRE_ALPHA), tyreArtColor(view(38.0, 185_000L), 30.0, 32.0, 45.0))
+    }
+
+    /** UI review item 10 (owner): a healthy tyre is the neutral data mark — in Race Red the paint drew all four red. */
+    @Test fun `colours - a healthy tyre is the neutral data mark, never the paint`() {
+        for (mode in listOf(ThemeMode.NIGHT, ThemeMode.DAY)) {
+            setThemeMode(mode)
+            val healthy = tyreArtColor(view(38.0), 30.0, 32.0, 45.0)
+            assertEquals("$mode", DataMark, healthy)
+            for (paint in RsPaints) assertTrue("$mode ${paint.name}", healthy != paint.accent)
+            assertTrue("$mode", healthy != Ok && healthy != Warn && healthy != Orange)
+        }
+        setThemeMode(ThemeMode.NIGHT)
     }
 
     @Test fun `artwork - only a held reading is banded, never a current or a missing one`() {

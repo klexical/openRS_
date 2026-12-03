@@ -619,7 +619,7 @@ object CanDecoder {
                 lastUpdate   = now
             ) else null
 
-            // ── 0x2C0: AWD / GKN Twinster torque (#226) ──────────────────────────
+            // ── 0x2C0: AWD rear-unit torque (#226) ───────────────────────────────
             // RS_HS.dbc AWDmsg02: four 12-bit Motorola signals, one per big-endian 16-bit word —
             //   TorqueVectoringRequestedLeftTorq 3|12, ActualLeftTorque 19|12,
             //   RequestedRightTor 35|12, ActualRightTorque 51|12 ("Nm", factor 1)

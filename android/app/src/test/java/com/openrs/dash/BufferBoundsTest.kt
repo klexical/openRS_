@@ -81,8 +81,8 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Legal line lengths, from source: longest SLCAN data frame 30 chars (`T` + 8 ID + DLC + 16 data + 4 timestamp); longest
  * documented adapter line = the `AT+FRS?` state reply, ~84 chars (firmware/README.md); `OPENRS:<version>\r\n`
- * (firmware/patches/apply_patches.py). The first line of every connection is consumed by the SLCAN handshake, so frame
- * tests send a throwaway frame first.
+ * (firmware/patches/apply_patches.py). The first well-formed frame of a connection ends the SLCAN handshake and is passed
+ * on like any other (#767), so a frame test's first frame is delivered too.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class BufferBoundsTest {
@@ -103,7 +103,7 @@ class BufferBoundsTest {
 
     /** CAN 0x123 — not a module response ID, so it reaches the collector; [i] sits in the data for order checks. */
     private fun frame(i: Int) = "t1238%016X".format(i)
-    private fun index(f: Pair<Int, ByteArray>) = ByteBuffer.wrap(f.second).long.toInt()
+    private fun index(f: com.openrs.dash.can.ReceivedFrame) = ByteBuffer.wrap(f.data).long.toInt()
     private fun oil(c: Int) = "t0F88005A0000000000%02X".format(c + 60)
 
     private fun detail() = JSONObject(DiagnosticReportBuilder.buildDetailJson("t"))
@@ -168,7 +168,7 @@ class BufferBoundsTest {
         rpm: Double = 0.0,
         firmware: (SlcanConnection.FirmwareStatus) -> Unit = {},
         onObd: (VehicleState) -> Unit = {},
-        onFrame: suspend (Pair<Int, ByteArray>) -> Unit = {},
+        onFrame: suspend (com.openrs.dash.can.ReceivedFrame) -> Unit = {},
     ): SlcanConnection {
         val conn = SlcanConnection(
             transportFactory = { t }, maxRetries = 1, rpmProvider = { rpm },
@@ -216,11 +216,11 @@ class BufferBoundsTest {
         val seen = mutableListOf<SlcanConnection.FirmwareStatus>()
         val got = mutableListOf<Int>()
         connect(b, firmware = { seen += it }) { got += index(it) }
-        b.notifyText(frame(0) + "\r"); runCurrent()                       // the handshake takes this one
+        b.notifyText(frame(0) + "\r"); runCurrent()                       // ends the handshake, and is passed on
         b.notifyText("OPENRS:" + "A".repeat(300) + "\r" + frame(1) + "\r"); runCurrent()
         assertFalse("a truncated OPENRS: line unlocked firmware controls: ${seen.lastOrNull()?.label?.take(30)}",
             seen.any { it.openRs })
-        assertEquals(listOf(1), got)
+        assertEquals(listOf(0, 1), got)
     }
 
     @Test fun `ble - an overlong +FRS line is not a command reply`() = runTest {
@@ -283,7 +283,7 @@ class BufferBoundsTest {
         val got = mutableListOf<Int>()
         connect(b) { gate.await(); got += index(it) }
         val total = 2_000
-        b.notifyText(frame(0) + "\r"); runCurrent()                       // the handshake takes this one
+        b.notifyText(frame(0) + "\r"); runCurrent()                       // ends the handshake, and is passed on
         for (i in 1 until total step 100) {
             for (j in i until minOf(i + 100, total)) b.notifyText(frame(j) + "\r")
             advanceTimeBy(10L); runCurrent()
@@ -293,7 +293,7 @@ class BufferBoundsTest {
         advanceTimeBy(1_000L)
         val dropped = linkCount("linesDropped")
         assertTrue("a flood past the queues must drop (dropped=$dropped)", dropped > 0)
-        assertEquals("delivered ${got.size} + dropped $dropped + 1 handshake line", total, got.size + dropped + 1)
+        assertEquals("delivered ${got.size} + dropped $dropped", total, got.size + dropped)
         assertEquals("delivered in order", got.sorted(), got)
         b.notifyText(frame(5_000) + "\r"); advanceTimeBy(10L)
         assertEquals("still working", 5_000, got.last())
@@ -403,7 +403,7 @@ class BufferBoundsTest {
             tcpConnection(server.port, frames)
             waitFor({ "frame 3 after the reconnect; frames=$frames" }) { 3 in frames }
             assertEquals(2, server.accepted.get())
-            assertEquals("frame 0 and 2 go to each connection's handshake", listOf(1, 3), frames.toList())
+            assertEquals("each connection's first frame included", listOf(0, 1, 2, 3), frames.toList())
         }
         assertEquals(1, linkCount("overlongLines"))
     }
@@ -423,7 +423,7 @@ class BufferBoundsTest {
         val b = Ble()
         val got = mutableListOf<Int>()
         connect(b) { got += index(it) }
-        b.notifyText("OPENRS:TEST v0\r\n"); runCurrent()                  // the handshake takes the reply
+        b.notifyText("OPENRS:TEST v0\r\n"); runCurrent()                  // the reply ends the handshake
         b.notifyText(frame(1) + "\r" + frame(2) + "\r"); runCurrent()
         assertEquals(listOf(1, 2), got)
     }
@@ -535,7 +535,7 @@ class BufferBoundsTest {
         s.feed(frame(0)); runCurrent()
         s.feed(*Array(40) { "+FRS:ERROR,$it" })
         s.feed(frame(1)); runCurrent()
-        assertEquals("frames still flow past a full reply channel", listOf(1), got)
+        assertEquals("frames still flow past a full reply channel", listOf(0, 1), got)
         val kept = generateSequence { conn.commandResponseChannel.tryReceive().getOrNull() }.toList()
         assertEquals((0 until 16).map { "+FRS:ERROR,$it" }, kept)
         assertEquals(24, linkCount("commandRepliesDropped"))
@@ -564,7 +564,7 @@ class BufferBoundsTest {
         assertTrue(got.isEmpty())
         gate.complete(Unit)
         advanceTimeBy(1_000L)
-        assertEquals("all but the handshake's line, in order, none lost", (1 until 1_000).toList(), got)
+        assertEquals("every line, the handshake's included, in order, none lost", (0 until 1_000).toList(), got)
         assertEquals(0, linkCount("linesDropped"))
     }
 

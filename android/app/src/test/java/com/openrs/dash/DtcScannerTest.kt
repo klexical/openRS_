@@ -115,7 +115,7 @@ class DtcScannerTest {
     @Test fun `the warning lamp flag is the tag beside the status, for the scan just made (#745)`() {
         fun one(status: Int) = DtcScanner.parsePayload("PCM", byteArrayOf(0x59, 0x02, 0xFF.toByte(), 0x01, 0x23, 0x00, status.toByte())).single()
         val lamp = one(0x88)
-        assertTrue(lamp.warningLamp)
+        assertEquals(true, lamp.warningLamp)
         assertEquals("History · Warning lamp on", com.openrs.dash.ui.dtcStatusLine(lamp))
         assertTrue(com.openrs.dash.ui.dtcExplanation(lamp).endsWith("The module asks for a warning lamp for this code."))
         val none = one(0x08)
