@@ -1066,7 +1066,16 @@ internal const val DTC_SCAN_HINT = "Reads active, pending, and history fault cod
 
 /** The status line of a fault code's row: its status, and the lamp tag when the module asks for a warning lamp. */
 internal fun dtcStatusLine(dtc: DtcResult): String =
-    if (dtc.warningLamp) "${dtc.status.label} · $DTC_WARNING_LAMP_TAG" else dtc.status.label
+    if (dtc.warningLamp == true) "${dtc.status.label} · $DTC_WARNING_LAMP_TAG" else dtc.status.label
+
+/**
+ * The status line of one saved occurrence of a fault code (the detail sheet's history): the status under its current
+ * name, and the lamp tag when that scan saved it. A code saved before the flag was stored shows the status alone.
+ */
+internal fun dtcSavedStatusLine(entry: com.openrs.dash.data.DtcCodeEntity): String {
+    val label = runCatching { com.openrs.dash.data.DtcStatus.valueOf(entry.status).label }.getOrDefault(entry.status)
+    return if (entry.warningLamp == true) "$label · $DTC_WARNING_LAMP_TAG" else label
+}
 
 /** Status bit 7 (warningIndicatorRequested) as shown: the owner's wording (#745). */
 internal const val DTC_WARNING_LAMP_TAG = "Warning lamp on"
@@ -1076,7 +1085,7 @@ internal const val DTC_WARNING_LAMP_TEXT = "The module asks for a warning lamp f
 
 /** A fault code's explanation in its detail sheet: its status, then the lamp sentence when the module asks for one. */
 internal fun dtcExplanation(dtc: DtcResult): String =
-    if (dtc.warningLamp) "${dtc.status.explanation}\n$DTC_WARNING_LAMP_TEXT" else dtc.status.explanation
+    if (dtc.warningLamp == true) "${dtc.status.explanation}\n$DTC_WARNING_LAMP_TEXT" else dtc.status.explanation
 
 internal fun dtcClearBody(moduleCount: Int, modules: String): String =
     "This sends UDS Service 0x14 to all $moduleCount " +
