@@ -13,6 +13,7 @@ import com.openrs.dash.ui.units.range
 import com.openrs.dash.ui.units.distanceUnitText
 import com.openrs.dash.ui.units.fuelVolume
 import com.openrs.dash.ui.units.fuelUnitText
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.background
@@ -424,6 +425,8 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
     }
 }
 
+private const val PEDAL_WIDEST = "THROTTLE"
+
 /** Vertical pedal gauge flanking the gear (fill from the bottom, % on top, name below). */
 @Composable private fun PedalBar(label: String, pct: Double, color: Color, modifier: Modifier = Modifier) {
     val frac by animateFloatAsState((pct / 100.0).toFloat().coerceIn(0f, 1f),
@@ -440,7 +443,12 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
         }
         Spacer(Modifier.height(6.dp))
         // One line in the bar's 60 dp at any font size: "THROTTLE" shrinks rather than wrapping (#293)
-        FitLabel(label, 9.sp, Mid, letterSpacing = 0.2.sp)
+        // Both pedals' names at one size (#810): each is fitted as if it were the longer name, so THROTTLE no longer
+        // shrinks beside a full-size BRAKE
+        Box(Modifier.shrinkToFit(), contentAlignment = Alignment.Center) {
+            MonoLabel(PEDAL_WIDEST, 9.sp, Color.Transparent, letterSpacing = 0.2.sp, modifier = Modifier.clearAndSetSemantics {})
+            MonoLabel(label, 9.sp, Mid, letterSpacing = 0.2.sp)
+        }
     }
 }
 
@@ -632,6 +640,8 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
         Spacer(Modifier.width(10.dp))
         // The reason takes all the width the headline leaves (it used to share it with the spacer).
         if (top != null) { DataNum(value, 17.sp, Frost); Spacer(Modifier.weight(1f)) }
+        // Large text (#810): the headline alone (the reason is on THERMAL, one tap away); it was cut mid-word
+        else if (isLargeTextLayout()) Spacer(Modifier.weight(1f))
         else androidx.compose.material3.Text(
             value, color = textColor(if (alerting) Frost else Dim), fontFamily = JetBrainsMonoFamily,
             fontSize = 10.sp, letterSpacing = 0.1.sp, maxLines = 1, softWrap = false,

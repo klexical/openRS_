@@ -474,6 +474,22 @@ internal fun alertChipInk(level: Level, day: Boolean): Color =
 @Composable fun PanelDivider(modifier: Modifier = Modifier) =
     Box(modifier.width(1.dp).height(44.dp).background(Brd.copy(alpha = borderAlpha(0.5f))))
 
+/**
+ * The large-text layout (#810, owner's rule): the phone's font size is [LARGE_TEXT_FONT_SCALE] or more and the screen is
+ * narrow for it, under [LARGE_TEXT_TEXT_WIDTH_DP] once its width in dp is divided by the font size (a 360 dp phone at
+ * 1.5 is 240). Grids then take fewer columns instead of drawing single captions smaller, which put different sizes side by
+ * side. A wide landscape screen (an 800 dp head unit is 400 at 2.0) keeps its layout.
+ */
+internal fun isLargeTextLayout(fontScale: Float, screenWidthDp: Int): Boolean =
+    fontScale >= LARGE_TEXT_FONT_SCALE && screenWidthDp / fontScale < LARGE_TEXT_TEXT_WIDTH_DP
+
+internal const val LARGE_TEXT_FONT_SCALE = 1.5f
+internal const val LARGE_TEXT_TEXT_WIDTH_DP = 400f
+
+/** [isLargeTextLayout] for this screen and the phone's font size. */
+@Composable fun isLargeTextLayout(): Boolean =
+    isLargeTextLayout(LocalDensity.current.fontScale, androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp)
+
 /** One reading in a [ReadoutGrid]: caption, value (with its unit), optional tag and trend line. */
 internal data class Readout(
     val label: String,
@@ -532,6 +548,15 @@ internal data class Readout(
     rows: List<List<Readout?>>, level: Level = Level.NORMAL, captions: Map<Int, String> = emptyMap(),
     dense: Boolean = false, footer: (@Composable () -> Unit)? = null,
 ) {
+    // Large text (#810): two readings per row, each sub-heading moved with its row
+    val (rows, captions) = if (isLargeTextLayout() && rows.any { it.size > 2 }) {
+        val out = mutableListOf<List<Readout?>>(); val caps = mutableMapOf<Int, String>()
+        rows.forEachIndexed { i, row ->
+            captions[i]?.let { caps[out.size] = it }
+            row.filterNotNull().chunked(2).forEach { out += if (it.size == 2) it else it + null }
+        }
+        out to caps
+    } else rows to captions
     Column(
         Modifier.fillMaxWidth().instrumentSurface(level)
             .padding(horizontal = 14.dp, vertical = if (dense) 10.dp else 12.dp),

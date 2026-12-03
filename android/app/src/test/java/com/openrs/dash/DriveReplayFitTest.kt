@@ -153,16 +153,21 @@ class DriveReplayFitTest {
                         "$TOP_DP..${navTop / s.density} dp (under the header or the bottom navigation)"
                 if (r.left < -0.5f || r.right > s.nodes.first().bounds.right + 0.5f) failures += "[$case] '$name' cut at the side"
             }
-            // Every reading can be brought on screen above the controls: at the end of the page's scroll range (none at
-            // the default font) each reading's unclipped bounds sit between the header and the controls
+            // Every reading can be brought on screen above the controls: at some point of the page's scroll range (none at
+            // the default font) its unclipped bounds sit between the header and the controls. In the large-text layout
+            // (#810) the readings take two per row, taller than the room at 320 dp, so no one scroll shows them all
             val maxScroll = s.nodes.mapNotNull { it.node.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue() }
                 .maxOrNull() ?: 0f
             for (label in readings) {
                 val n = s.byText(label)?.node
                 if (n == null) { failures += "[$case] reading '$label' not composed"; continue }
-                val y = n.positionInRoot.y - maxScroll
-                if (y < top - 0.5f || y + n.size.height > controlsTop(s) + 0.5f)
-                    failures += "[$case] reading '$label' can't be brought on screen: ${y / s.density}..${(y + n.size.height) / s.density} dp"
+                val y = n.positionInRoot.y
+                // The least scroll that brings its bottom above the controls, and the most that keeps its top under the header
+                val least = maxOf(0f, y + n.size.height - controlsTop(s) - 0.5f)
+                val most = minOf(maxScroll, y - top + 0.5f)
+                if (least > most)
+                    failures += "[$case] reading '$label' can't be brought on screen: ${y / s.density}..${(y + n.size.height) / s.density} dp " +
+                        "unscrolled, scroll range ${maxScroll / s.density} dp"
             }
             // A tap on +10s reaches the playhead: the elapsed label reads 0:10
             s.byDescription("Forward 10 seconds")?.node?.config?.getOrNull(SemanticsActions.OnClick)?.action?.invoke()

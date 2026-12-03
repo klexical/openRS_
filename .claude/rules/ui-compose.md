@@ -89,3 +89,9 @@ paths:
 - **Header motion stays out of tests** — the closed control's breathing edge and arrow ripple run only while
   `AppHeader(stageHint = true)`, which MainActivity passes until the stage has been opened twice (`ModeStageHints`). The
   default is off so header goldens and fit tests never capture a moving frame (the LIVE pill's pulse already needs a mask)
+- **Large text changes the layout, not single label sizes (#810, owner's rule)** — `isLargeTextLayout()` (Instrument.kt):
+  font size 1.5 or more and screen width / font size under 400 dp. A 360 dp phone switches at 1.5; an 800 dp landscape
+  head unit (a user runs the app on the car's display) keeps its layout even at 2.0. In it, reading grids take two per
+  row, temperature panels at most two columns, DRIVETRAIN rows stack the name over the scale and DRIVE's StatusLine shows
+  its headline alone. A new grid or row of readings follows the same rule rather than shrinking one caption beside
+  full-size ones (`LargeTextLayoutTest`)
