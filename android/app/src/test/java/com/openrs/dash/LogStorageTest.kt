@@ -112,6 +112,22 @@ class LogStorageTest {
         assertEquals(2, removed.items)
     }
 
+    /**
+     * The running session is asked for again before each deletion. Before: it was read once, ahead of the folder's
+     * listing, so a session that started between the two was listed and was not "running".
+     */
+    @Test fun `a session that starts while a check is under way is not deleted by it`() {
+        raw(1, 100 * kb, ageMs = 5 * day, exported = true)                              // the oldest: the first to go
+        val started = raw(2, 900 * kb, ageMs = 4 * day, exported = true)
+        val startedEvents = event(2, 50 * kb, ageMs = 4 * day, exported = true)
+        raw(3, ageMs = day); event(3, ageMs = day)
+        var asked = 0
+        LogStorage.enforce(dir, Policy(null, 10 * kb), now) {
+            if (asked++ == 0) LogStorage.Running() else LogStorage.Running(started, startedEvents)   // it starts after the first answer
+        }
+        assertEquals(listOf("event session_2", "raw s2"), left())
+    }
+
     @Test fun `a ZIP younger than an hour is never deleted automatically - it may still be uploading`() {
         zip("openrs_diag_new.zip", 900 * kb, ageMs = 59 * 60 * 1000L)
         zip("openrs_diag_old.zip", 900 * kb, ageMs = 61 * 60 * 1000L)

@@ -143,6 +143,22 @@ class DataAndLogsSettingsTest {
         assertTrue("the limit in the line is the staged one", "Using 3 MB of 2 GB" in texts())
     }
 
+    /** Before: the usage line, the note, the question and its buttons stood line on line, and the question read as the note's last sentence. */
+    @Test fun `the usage line, the note and the clear question stand apart`() {
+        openSection()
+        until("the usage line") { "Using 3 MB of 1 GB" in texts() }
+        val gap = 6 * 3                                              // 6 dp at xxhdpi
+        fun node(text: String) = nodes(dialogView().semanticsOwner.unmergedRootSemanticsNode)
+            .first { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { t -> t.text } == text }
+        fun top(text: String) = node(text).positionInRoot.y
+        fun bottom(text: String) = node(text).let { it.positionInRoot.y + it.size.height }
+        assertTrue("usage to note", top(LogSettingsText.COVERS) - bottom("Using 3 MB of 1 GB") >= gap)
+        assertTrue("note to button", top(LogSettingsText.CLEAR) - bottom(LogSettingsText.COVERS) >= gap)
+        click(LogSettingsText.CLEAR)
+        assertTrue("note to question", top(LogSettingsText.CLEAR_CONFIRM) - bottom(LogSettingsText.COVERS) >= gap)
+        assertTrue("question to buttons", top(LogSettingsText.CLEAR_YES) - bottom(LogSettingsText.CLEAR_CONFIRM) >= gap)
+    }
+
     @Test fun `a choice is stored by SAVE and by nothing before it`() {
         openSection()
         click("7 days"); click("2 GB")

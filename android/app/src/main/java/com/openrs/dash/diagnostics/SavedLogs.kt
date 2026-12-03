@@ -59,7 +59,7 @@ internal object SavedLogs {
         worker.execute {
             pending.set(false)
             try {
-                val removed = LogStorage.enforce(d, policy(), System.currentTimeMillis(), running())
+                val removed = LogStorage.enforce(d, policy(), System.currentTimeMillis(), ::running)
                 if (removed.items > 0) DiagnosticLogger.event("STORAGE", "${removed.items} saved log(s) deleted by the storage settings, ${removed.bytes / LogStorage.MIB} MB")
             } catch (e: Exception) {
                 DiagnosticLogger.event("STORAGE", "storage check failed: ${LogText.sanitizeReason(e)}")

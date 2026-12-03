@@ -1801,15 +1801,20 @@ private fun DataAndLogsSection(keepDays: Int, onKeepDays: (Int) -> Unit, limitMb
                 fill = true,
             )
         }
-        usedBytes?.let { SettingsNote(LogSettingsText.using(it, limitMb)) }
+        // Each text stands apart: line on line, the question read as the note's last sentence
+        Spacer(Modifier.height(8.dp))
+        usedBytes?.let { SettingsNote(LogSettingsText.using(it, limitMb)); Spacer(Modifier.height(6.dp)) }
         SettingsNote(LogSettingsText.COVERS)
+        Spacer(Modifier.height(12.dp))
         if (!asking) {
             SettingsAction(LogSettingsText.CLEAR, Modifier.fillMaxWidth(), tone = ActionTone.DESTRUCTIVE, enabled = !clearing) {
                 asking = true; cleared = false
             }
-            if (cleared) SettingsNote(LogSettingsText.CLEARED)
+            if (cleared) { Spacer(Modifier.height(6.dp)); SettingsNote(LogSettingsText.CLEARED) }
         } else {
-            SettingsNote(LogSettingsText.CLEAR_CONFIRM)
+            // The question in the ink of a setting's label, not a note's: it is what the two buttons answer
+            Text(LogSettingsText.CLEAR_CONFIRM, fontSize = 12.sp, color = Frost, fontFamily = ShareTechMono, lineHeight = 16.sp)
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsAction(LogSettingsText.CLEAR_NO, Modifier.weight(1f), tone = ActionTone.NEUTRAL) { asking = false }
                 SettingsAction(LogSettingsText.CLEAR_YES, Modifier.weight(1f), tone = ActionTone.DESTRUCTIVE) {

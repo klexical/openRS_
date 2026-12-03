@@ -107,7 +107,13 @@ internal object LogStorage {
     }
 
     /** Applies [policy] at [nowMs]: the age rule, the crash file count, then the storage limit. Returns what was deleted. */
-    fun enforce(dir: File, policy: Policy, nowMs: Long, running: Running = Running()): Removed {
+    fun enforce(dir: File, policy: Policy, nowMs: Long, running: Running = Running()): Removed = enforce(dir, policy, nowMs) { running }
+
+    /**
+     * The same with the running session asked for again before each deletion: a session that starts while a check is
+     * under way is in the folder's listing but was not the running one when the check began.
+     */
+    fun enforce(dir: File, policy: Policy, nowMs: Long, running: () -> Running): Removed {
         var removed = Removed()
         val all = items(dir).toMutableList()
         fun drop(item: Item) { removed += delete(item); all.remove(item) }
@@ -115,7 +121,7 @@ internal object LogStorage {
 
         if (policy.keepMs != null) {
             for (item in all.toList()) {
-                if (running.holds(item) || nowMs - item.newestMs <= policy.keepMs) continue
+                if (nowMs - item.newestMs <= policy.keepMs || running().holds(item)) continue
                 val byAge = when (item.kind) {
                     Kind.ZIP -> true
                     Kind.RAW_LOG, Kind.EVENT_LOG -> item.exported && item.path !in newestOfKind
@@ -129,10 +135,13 @@ internal object LogStorage {
 
         // Past the limit: exported logs and ZIPs before logs never exported, the oldest first within each
         val candidates = all.filter { item ->
-            item.kind != Kind.CRASH && !running.holds(item) &&
+            item.kind != Kind.CRASH &&
                 !(item.kind == Kind.ZIP && nowMs - item.newestMs < ZIP_GRACE_MS)        // a clock set back makes it "younger": kept
         }.sortedWith(compareBy<Item>({ !it.exported }, { it.newestMs })).toMutableList()
-        while (all.sumOf { it.bytes } > policy.limitBytes && candidates.isNotEmpty()) drop(candidates.removeAt(0))
+        while (all.sumOf { it.bytes } > policy.limitBytes && candidates.isNotEmpty()) {
+            val oldest = candidates.removeAt(0)
+            if (!running().holds(oldest)) drop(oldest)
+        }
 
         // An event log deleted by its own count rule leaves its marker behind
         File(dir, EventLog.DIR).listFiles { f -> f.name.endsWith(".$EXPORTED_MARK") }.orEmpty()
