@@ -46,6 +46,22 @@
 # an image or attachment in the pull request's title or description are each a finding until a reviewer's OK: the
 # label privacy-ok-compressed being added to the pull request (that label event's run only, and only when the event's
 # head is the head scanned, so a later push needs a new OK; the label on the pull request at any other event is no OK).
+# One exception (the owner's decision, 2026-12-03): a screenshot-test golden needs no OK. A golden is a file a new
+# commit adds or changes, in a pull request scan only (never --history), at exactly
+# android/app/src/testDebug/screenshots/<name>_font<D>_<D>.png (that folder itself, no subfolder; <name> lower-case
+# letters and digits in words joined by _; the font-scale suffix the screenshot tests write), as a regular file (mode
+# 100644), that the helper reads as a plain screenshot PNG of the one size and kind the tests write (GOLDEN_SIZE:
+# 360 x 720, 8-bit RGBA, no interlace): the signature, IHDR, one or more IDAT, IEND and nothing after it, every chunk's
+# CRC right, and the IDAT data one zlib stream that ends where the data ends and inflates to exactly the image's rows,
+# each with a filter type 0-4. No text, metadata or private chunk, and no byte of anything else, can ride along, and a
+# phone screenshot (another size) does not pass. A golden's file bytes are still read whole against the list (as bytes,
+# UTF-16 / UTF-32 and base64) and by gitleaks, and its inflated pixel rows are read against the list as bytes too; a
+# match in either is a finding. That finds an identifier written into the pixel bytes, never one drawn as text in the
+# picture: nothing here looks at what a golden shows. It trusts the folder, the name, the size and the PNG's structure,
+# and that the tests render demo data; the reviewers' look at a changed golden stays the check of the picture. Nothing
+# here ties a golden to a test that draws it either. A golden is only kept off the list that waits for the OK, and
+# counted in the summary ("test screenshots passed by rule N"). GOLDEN_RE and GOLDEN_SIZE are fixed here;
+# test-privacy-scan.sh fails if their text changes.
 # Base64 on any scanned line, a run of 8 characters or more (or wrapped over several lines, the last one short), is
 # decoded, padded rather than cut, and decoded again if it is base64 itself; gzip, zlib, bzip2, xz and lzma found in
 # it by their checksummed formats are decompressed. Wrapped base64 whose pieces share their lines with other text is
@@ -89,6 +105,10 @@ LISTRAW=${PRIVACY_IDENTIFIERS-}; unset PRIVACY_IDENTIFIERS
 export LC_ALL=C.UTF-8
 export GIT_ATTR_SOURCE=4b825dc642cb6eb9a060e54bf8d69288fbee4904   # the empty tree: no .gitattributes applies
 die() { echo "privacy scan: $1" >&2; exit 2; }
+# the one folder whose PNGs pass without the OK (see above): the Roborazzi goldens, rendered from demo data, named as
+# the tests name them. Never a pattern wider than this folder's own files; test-privacy-scan.sh checks this line word
+# for word
+readonly GOLDEN_RE='^android/app/src/testDebug/screenshots/[a-z0-9]+(_[a-z0-9]+)*_font[0-9]_[0-9]\.png$'
 # --history <tip sha>...: the one-time full-history scan (privacy-history.yml, by hand): every commit reachable from
 # the tips, with no pull request and no event file
 HISTORY=0; [ "${1:-}" != --history ] || { HISTORY=1; shift; }
@@ -349,6 +369,46 @@ def blob(data, ents, bares):   # (a match in DATA read whole, the kind of a comp
             break
     return hit, comp
 
+# the one size and kind the screenshot tests write (MainScreensScreenshotTest, ModeStageScreenshotTest: 360 x 720 dp at
+# resizeScale 1/3 of xxhdpi), width, height, bit depth, colour type (6, RGBA); test-privacy-scan.sh checks this line
+GOLDEN_SIZE = (360, 720, 8, 6)
+
+def golden_png(d):
+    # signature, IHDR, IDAT..., IEND, nothing after; every CRC right; GOLDEN_SIZE, no interlace; the IDAT data one zlib
+    # stream ending with the data and inflating to exactly the rows, each led by a filter type 0-4. Returns the
+    # inflated rows, or None
+    import struct, zlib
+    if len(d) > 4 * 1024 * 1024 or d[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    i, types, idat = 8, [], []
+    while i + 12 <= len(d):
+        n, = struct.unpack(">I", d[i:i + 4]); t = d[i + 4:i + 8]
+        if i + 12 + n > len(d) or zlib.crc32(d[i + 4:i + 8 + n]) != struct.unpack(">I", d[i + 8 + n:i + 12 + n])[0]:
+            return None
+        types.append(t)
+        if t == b"IHDR":
+            ihdr = d[i + 8:i + 8 + n]
+        elif t == b"IDAT":
+            idat.append(d[i + 8:i + 8 + n])
+        i += 12 + n
+        if t == b"IEND":
+            break
+    if i != len(d) or len(types) < 3 or types[0] != b"IHDR" or types[-1] != b"IEND" \
+            or any(t != b"IDAT" for t in types[1:-1]) or len(ihdr) != 13 or d[i - 12:i - 8] != b"\0\0\0\0":
+        return None
+    w, h, depth, color, comp, filt, lace = struct.unpack(">IIBBBBB", ihdr)
+    if (w, h, depth, color) != GOLDEN_SIZE or (comp, filt, lace) != (0, 0, 0):
+        return None
+    row = 1 + w * 4
+    z = zlib.decompressobj()
+    try:
+        raw = z.decompress(b"".join(idat), row * h + 1)
+    except zlib.error:
+        return None
+    if not z.eof or z.unused_data or z.unconsumed_tail or len(raw) != row * h:
+        return None
+    return raw if all(raw[r * row] <= 4 for r in range(h)) else None
+
 cmd = sys.argv[1]
 # the other modules only where they are used: classify runs once per file, and its start-up time is most of the run
 if cmd not in ("classify", "kind", "texts"):
@@ -365,6 +425,11 @@ elif cmd == "classify":   # classify <file>...: per file, "<kind or ->\t<binary 
         print(f"{kind(data) or '-'}\t{int(is_binary(data))}\t{int(zipok)}")
 elif cmd == "kind":
     print(kind(open(sys.argv[2], "rb").read(512)))
+elif cmd == "golden":     # golden <file> <rows out>: "ok" and its inflated rows written out when the file is a golden
+    raw = golden_png(open(sys.argv[2], "rb").read())   # (see the header), else "no"
+    if raw is not None:
+        open(sys.argv[3], "wb").write(raw)
+    print("no" if raw is None else "ok")
 elif cmd == "texts":      # texts <file> <out>: its UTF-16 / UTF-32 readings, if any, for gitleaks
     t = decoded_texts(open(sys.argv[2], "rb").read())
     if t:
@@ -613,9 +678,19 @@ for c in $commits; do
       fi ;; esac
     # scan_zip is never a condition: inside one, bash ignores set -e and the ERR trap
     if [ "$kind" = zip ] || [ "$zipok" = 1 ]; then scan_zip "$c12" "$sp" "$T/blob"; fi
+    # a screenshot-test golden (see the header): kept off the OK list, still read whole below
+    golden=0
+    if [ "$HISTORY" = 0 ] && [ "$kind" = PNG ] && [ "$zipok" = 0 ] && [[ $p =~ $GOLDEN_RE ]] \
+        && [ "$(git ls-tree --format='%(objectmode) %(objecttype)' "$c" -- "$p")" = "100644 blob" ] \
+        && [ "$(python3 -I "$H" golden "$T/blob" "$T/rows")" = ok ]; then golden=1; fi
     # a ZIP-format file waits for the OK too, its members still read: bytes outside the members (before the first
     # entry, in the archive comment, after the end record) can hold compressed data that nothing here opens
-    if [ -n "$kind" ] && [ "$kind" != zip ]; then
+    if [ "$golden" = 1 ]; then
+      printf '%s\ta test screenshot, passed by rule\t%s\t\n' "$c12" "$sp" >> "$T/goldens"
+      # its inflated pixel rows against the list, as bytes (the file's own bytes are read whole below)
+      blob_hits "$T/rows"; rm -f "$T/rows"
+      [ "$hit" -eq 0 ] || printf '%s\tbinary content (inflated pixel rows)\t%s\t\n' "$c12" "$sp" >> "$T/binhits"
+    elif [ -n "$kind" ] && [ "$kind" != zip ]; then
       printf '%s\tcompressed file (%s)\t%s\t\n' "$c12" "$kind" "$sp" >> "$T/compressed"
     elif [ "$kind" = zip ]; then
       printf '%s\ta ZIP file, whose bytes outside its members may hold compressed data\t%s\t\n' "$c12" "$sp" >> "$T/compressed"
@@ -781,7 +856,7 @@ withhold "$WHERE" > "$T/where.safe"
 # base64 runs on the scanned lines: one that decodes to a list match is a finding; one that decodes to a compressed
 # file (an embedded image, say) joins the compressed files below, for a reviewer's OK
 python3 -I "$H" b64 "$LIST" "$T/listbare" "$TEXT" > "$T/b64"
-touch "$T/binhits" "$T/compressed"
+touch "$T/binhits" "$T/compressed" "$T/goldens"
 awk -F'\t' -v OFS='\t' -v bin="$T/binhits" -v comp="$T/compressed" '
   FILENAME == ARGV[1] { k[$1] = (k[$1] == "" ? $2 : k[$1] "\n" $2); next }
   FNR in k { on = ($2 == "added line" ? "an added line" : $2); n = split(k[FNR], ks, "\n")
@@ -878,5 +953,5 @@ else
 fi
 okneed=no; [ ! -s "$T/compressed" ] || okneed=yes   # anything that waits for privacy-ok-compressed, OK'd or not
 idm=$(($(wc -l < "$T/out.list") + $(wc -l < "$T/out.bin"))); [ "$NOLIST" = 0 ] || idm="not checked"
-echo "privacy scan: $n new commit(s); $who; ok label needed $okneed; identifier matches $idm, gitleaks findings $glcount, gitleaks suppressions $(wc -l < "$T/out.allow"), compressed files $(wc -l < "$T/out.comp") unreviewed and $(wc -l < "$T/out.reviewed") reviewed; pull request images $primg; $total finding(s) in all"
+echo "privacy scan: $n new commit(s); $who; ok label needed $okneed; identifier matches $idm, gitleaks findings $glcount, gitleaks suppressions $(wc -l < "$T/out.allow"), compressed files $(wc -l < "$T/out.comp") unreviewed and $(wc -l < "$T/out.reviewed") reviewed; test screenshots passed by rule $(wc -l < "$T/goldens"); pull request images $primg; $total finding(s) in all"
 [ "$total" -eq 0 ] || exit 1

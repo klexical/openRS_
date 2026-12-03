@@ -210,7 +210,9 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
                     val r = Rect()
                     masks().forEach { region -> RegionIterator(region).let { while (it.next(r)) drawRect(r, paint) } }
                 }
-                shot.captureRoboImage("src/testDebug/screenshots/$file.png", options)
+                val golden = "src/testDebug/screenshots/$file.png"
+                shot.captureRoboImage(golden, options)
+                GoldenLedger.written(golden)
                 faults += TextFitAudit.audit(windows()).map { "$file: $it" }
                 if (!paged || !scrollOnePage()) break
                 check(++page <= MAX_PAGES) { "$name at font $fontScale scrolls past $MAX_PAGES screenfuls" }
