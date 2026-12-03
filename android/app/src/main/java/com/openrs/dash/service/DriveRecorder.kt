@@ -783,6 +783,8 @@ class DriveRecorder(
                 val latGNow = vs.lateralG.takeIf { has(PointGap.LAT_G) }
                 val wheels = has(PointGap.WHEELS)
                 fun tyre(v: Double, tag: String, none: Double) = if (PointGap.tyreCurrent(vs, tag, now)) v else none
+                // What this fix says beside its position, each value only when the fix carries it (#814)
+                val gps = com.openrs.dash.data.GpsFixDetail.of(location)
                 val point = DrivePointEntity(
                     driveId        = driveId,
                     timestamp      = now,
@@ -823,7 +825,12 @@ class DriveRecorder(
                     wgdcPct        = if (wgdcFresh) vs.wgdcDesired else -1.0,
                     mapKpa         = if (mapFresh) com.openrs.dash.data.MapF40b.kpa(vs) else null,
                     isRaceReady    = raceReady,
-                    noReading      = missing
+                    noReading      = missing,
+                    gpsAltitudeM   = gps.altitudeM,
+                    gpsMslAltitudeM = gps.mslAltitudeM,
+                    gpsSpeedMps    = gps.speedMps,
+                    gpsBearingDeg  = gps.bearingDeg,
+                    gpsAccuracyM   = gps.accuracyM
                 )
 
                 // Knock event capture (#174/#186) — one event per cylinder per fresh KR decode

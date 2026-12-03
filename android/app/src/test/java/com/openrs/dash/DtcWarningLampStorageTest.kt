@@ -50,12 +50,12 @@ class DtcWarningLampStorageTest {
             old.version = 13
         }
         val upgraded = Room.databaseBuilder(app, DriveDatabase::class.java, file.absolutePath)
-            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16, DriveDatabase.MIGRATION_16_17)
+            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16, DriveDatabase.MIGRATION_16_17, DriveDatabase.MIGRATION_17_18)
             .allowMainThreadQueries().build()
         try {
             val dao = upgraded.driveDao()
             assertNull("a code saved before v17: not known, never false", dao.getDtcCodes(scanId).single().warningLamp)   // Room validates v17 on open
-            assertEquals(17, upgraded.openHelper.readableDatabase.version)
+            assertEquals(18, upgraded.openHelper.readableDatabase.version)
 
             // What the scanner saves for a scan just made (DtcScanner.codeEntity is the row it inserts)
             dao.insertDtcCodes(listOf(DtcScanner.codeEntity(scanId, code(true, "P0200")), DtcScanner.codeEntity(scanId, code(false, "P0300"))))

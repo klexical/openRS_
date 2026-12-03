@@ -1,0 +1,1 @@
+- **A drive keeps what the GPS said about each point** — beside the position, every recorded point now stores the fix's altitude, its speed, its bearing and its accuracy when the phone reports them, and the drive CSV and GPX carry them. Drives recorded before this keep reading as they did. ([#814](https://github.com/klexical/openRS_/issues/814))
