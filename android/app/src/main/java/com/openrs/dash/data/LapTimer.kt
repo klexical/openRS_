@@ -295,8 +295,8 @@ class LapTimer {
         const val MIN_SPEED_KPH = 20.0
         const val MAX_HEADING_DIFF = 30f
         const val MIN_LAP_MS = 10_000L
-        /** A fix older than this when delivered is not used (1 Hz requests). */
-        const val MAX_FIX_AGE_MS = 2_000L
+        /** A fix older than this when delivered is not used: the guard on what the timer is fed, at [CarPosition]'s limit. */
+        const val MAX_FIX_AGE_MS = CarPosition.MAX_FIX_AGE_MS
         /** No crossing is interpolated across a longer gap between fixes (up to 4 missed 1 Hz fixes). */
         const val MAX_SEGMENT_MS = 5_000L
 

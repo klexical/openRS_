@@ -46,9 +46,11 @@ paths:
 - **`lap_sessions` has no FK to `drives`** — after any drive deletion call `deleteOrphanLapSessions()` (laps cascade from
   lap_sessions). Sessions older than 30 days are pruned at each connection start (by design)
 - **A position belongs to one drive (#311)** — anything that records or places a position reads
-  `DriveRecorder.freshFix()` (the recording drive's own fix, at most `LapTimer.MAX_FIX_AGE_MS` old): before the drive's
-  first fix and in a GPS gap a note / MARK has no position and SET S/F is refused. Never carry a fix from one drive into
-  the next, and never record the platform's last-known fix as a drive position
+  `DriveRecorder.freshFix()` (`CarPosition.placeable`: the recording drive's own fix, at most `CarPosition.MAX_FIX_AGE_MS`
+  old): before the drive's first fix and in a GPS gap a note / MARK has no position and SET S/F is refused. Never carry a
+  fix from one drive into the next, and never record the platform's last-known fix as a drive position. Anything that
+  shows the car's position (TRIP's dot and readout) reads `CarPosition.shown`; a fix's age is `CarPosition.ageMs`
+  (#320, `CarPositionTest` fails on any other reader)
 - **A drive's job exists before it runs (#314)** — `startDrive` assigns `recorderJob` on the caller's thread before
   starting it. Never assign the job from inside its own coroutine or after a launch: a STOP that reads it first neither
   cancels nor joins the loop (`DriveStartStopRaceTest`)
