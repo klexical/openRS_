@@ -68,7 +68,10 @@ paths:
   the privacy scan passes a golden without the reviewer OK (`privacy-ok-compressed`) when it sits directly in
   `src/testDebug/screenshots/` and is a plain screenshot PNG (owner's decision; the rule and its limits are in
   `.github/scripts/privacy-scan.sh`'s header, held by `test-privacy-scan.sh`); it is still read against the identifier
-  list and by gitleaks. Any other PNG or image in a pull request, a golden in a subfolder included, still needs the OK
+  list and by gitleaks. Nothing looks at what a golden shows: the rule trusts the folder and the PNG's structure, so the
+  two reviewers still look at every changed golden. A pull request that changes goldens is never "Light, no owner
+  words" (Q215): it merges on a merge card (Q240). Any other PNG or image in a pull request, a golden in a subfolder
+  included, still needs the OK
 - **Mode stage: the one mode + ESC control (owner's design)** — the header control (`HeaderModeControl`) opens `ModeStage`
   over the page. Owner rules: a mode change is one tap, ESC Off is a 1 s hold (TalkBack: double-tap and hold), every step
   back to safer is one tap, no speed limit (`ModeStageControlTest`). The four mode colours are fixed across paint themes
