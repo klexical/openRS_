@@ -62,6 +62,11 @@ paths:
   hide an earlier save that is still writing, and the foreground service could be released under it
 - **A parked drive adds no distance (#335)** — the loop drops a GPS step only while `DriveState.carParked` (fresh 0x130
   speed of 0); a car with no known speed keeps its steps (`ParkedDistanceTest`, `NewConnectionServiceTest`)
+- **A parked stretch is drawn still, and stored as reported (#442)** — TRIP's map draws a point the car stood still at
+  (`parkedPoints`: a stored speed of exactly 0, on a v16+ point or in a drive whose points show the car's speed) where
+  the route already is (`DriveMap.drawnPositions`, used by the route, pause marks and the finish flag). Never drop or move
+  the stored point itself: exports and the drive record keep every fix (`ParkedRouteTest`). Not applied to route
+  thumbnails or the replay's moving dot
 - **A drive's summary is built one way (#321)** — STOP, the export of a drive still recording and a drive closed at the
   next launch all go through `DriveRecorder.summarize`. Never read the run's accumulators from outside the loop while it runs: an export reads the loop's
   published `SummaryParts` (`DriveSummaryOneRuleTest`)
