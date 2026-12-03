@@ -71,6 +71,30 @@ async function drop(target: Element, files: File[]) {
 const status = () => screen.getByRole('region', { name: 'Import' })
 const done = () => waitFor(() => expect(status().textContent).toMatch(/Done/), { timeout: 5000 })
 
+describe('#843: the welcome panel\'s sample drive', () => {
+  it('Try a sample drive stores one made-up drive through the import, names it as made-up and opens it', async () => {
+    const { useStore, storage } = await start()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Try a sample drive' })) })
+    await done()
+    await waitFor(() => expect(useStore.getState().drives.map((d) => d.name)).toEqual(['Sample drive (made-up data)']), { timeout: 5000 })
+    const d = useStore.getState().drives[0]
+    expect(d.hasDrive).toBe(true)
+    expect(window.location.hash).toBe(`#/drive/${d.id}`)
+    const stored = await storage.loadDrive(d.id)
+    expect(stored?.trip?.points).toHaveLength(25 * 60)
+  })
+
+  it('the sample is the same drive every time: a second import stores nothing new', async () => {
+    const { useStore } = await start()
+    const { sampleDriveFile } = await import('./lib/sampleDrive')
+    await drop(document.querySelector('main')!, [await sampleDriveFile()])
+    await done()
+    await drop(document.querySelector('main')!, [await sampleDriveFile()])
+    await waitFor(() => expect(status().textContent).toMatch(/Done/), { timeout: 5000 })
+    expect(useStore.getState().drives).toHaveLength(1)
+  })
+})
+
 describe('#384 ticket 06: Import is an action', () => {
   it('there is no Import place; the Import button takes several files', async () => {
     const { root } = await start()

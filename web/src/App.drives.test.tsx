@@ -197,14 +197,21 @@ describe('#384 ticket 03: home is the list of drives', () => {
     expect(pointReads).toEqual([])
   })
 
-  it('with no drives stored: a plain empty state with the Import button and where the ZIP comes from', async () => {
+  it('with no drives stored: the welcome panel (#843) with the three steps, Import, the sample drive and the app', async () => {
     const { App } = await boot()
     render(<App />)
     const empty = await screen.findByRole('region', { name: 'Drives' }, { timeout: 3000 })
-    await waitFor(() => expect(empty.textContent).toMatch(/No drives stored/i))
+    await waitFor(() => expect(within(empty).getByRole('heading', { name: 'Welcome to Sapphire' })).toBeInTheDocument())
+    expect(empty.textContent).toMatch(/kept in this browser only/)
+    expect(within(empty).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Record a drive with the openRS_ app on your phone.',
+      'Export it from the app as a ZIP file.',
+      'Import the ZIP here, or drop it anywhere on this page.',
+    ])
     expect(within(empty).getByRole('button', { name: 'Import' })).toBeInTheDocument()
-    expect(empty.textContent).toMatch(/openRS_ app/)
-    expect(empty.textContent).toMatch(/ZIP/)
+    expect(within(empty).getByRole('button', { name: 'Try a sample drive' })).toBeInTheDocument()
+    expect(within(empty).getByRole('link', { name: 'Get the app' })).toHaveAttribute('href', 'https://github.com/klexical/openRS_#choose-a-release')
+    expect(empty.textContent).toMatch(/made-up data, not from a car/)
   })
 
   it('the empty state is not shown while the storage update waits on another tab', async () => {
@@ -213,7 +220,7 @@ describe('#384 ticket 03: home is the list of drives', () => {
     const { App } = await boot()
     render(<App />)
     await waitFor(() => expect(document.body.textContent).toContain("Close Sapphire's other tabs to finish the update"))
-    expect(document.body.textContent).not.toMatch(/No drives stored/i)
+    expect(document.body.textContent).not.toMatch(/Welcome to Sapphire/)
     old.close()
     const root = await list()
     await waitFor(() => expect(rowNames(root)).toEqual(['Held drive']))

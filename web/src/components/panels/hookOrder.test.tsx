@@ -122,14 +122,14 @@ describe('hook order across data transitions (same mounted component)', () => {
   it('DrivesPage — no drives → three drives → selection changed → no drives', () => {
     set({ drivesLoaded: true })
     const { container } = render(<DrivesPage />)
-    expect(container.textContent).toContain('No drives stored')
+    expect(container.textContent).toContain('Welcome to Sapphire')
 
     set(storeWithSessions([driveA, driveB, diagOnly], driveA.id))
     expect(container.textContent).toContain('3-street-to-race')
     set({ activeSessionId: diagOnly.id, activeSession: diagOnly })
     expect(container.textContent).toContain('diag-only')
     set(storeWithSessions([]))
-    expect(container.textContent).toContain('No drives stored')
+    expect(container.textContent).toContain('Welcome to Sapphire')
     expectNoHookErrors()
   })
 })

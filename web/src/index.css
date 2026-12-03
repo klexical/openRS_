@@ -174,6 +174,13 @@
 .look-a .a-empty { background: var(--a-card); border: 1.5px dashed var(--a-brd2); border-radius: 12px; padding: 24px; }
 .look-a .a-empty > * + * { margin-top: 12px; }
 .look-a .a-empty p { color: var(--a-mid); }
+.look-a .a-welcome { border-style: solid; max-width: 640px; }
+.look-a .a-welcome h2 { font-size: 18px; font-weight: 700; color: var(--a-ink); }
+.look-a .a-howto { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; gap: 8px; }
+.look-a .a-howto li { counter-increment: step; display: grid; grid-template-columns: 28px 1fr; align-items: baseline; color: var(--a-mid); }
+.look-a .a-howto li::before { content: counter(step); font-family: var(--font-mono); color: var(--color-accent); font-weight: 700; }
+.look-a .a-howto b { color: var(--a-ink); }
+.look-a .a-welcome-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 /* the old views keep their own stacking inside one context: Leaflet's panes and the map's own controls (z-index up to
    1000) must not paint over the places bar */
 .look-a .old-view { isolation: isolate; }

@@ -1,0 +1,1 @@
+- **Welcome panel with a sample drive** — A browser with no drives now shows what Sapphire is, the three steps from the app to here, and a "Try a sample drive" button that stores a made-up drive to explore. ([#843](https://github.com/klexical/openRS_/issues/843))

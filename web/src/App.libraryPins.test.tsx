@@ -208,7 +208,7 @@ describe('the Current drive (pins, Drive library commit 1)', () => {
     await waitFor(() => expect(err).toHaveBeenCalledWith('[Sapphire] Failed to load drives from IndexedDB:', expect.anything()))
     err.mockRestore()
     expect(useStore.getState().drivesLoaded).toBe(false)
-    expect(document.body.textContent).not.toMatch(/No drives stored/)
+    expect(document.body.textContent).not.toMatch(/Welcome to Sapphire/)
   })
 
   it('P7: the best-lap fill is skipped while the list is not loaded yet', async () => {
