@@ -3,8 +3,12 @@ package com.openrs.dash
 import android.app.Application
 import android.content.ContextWrapper
 import androidx.test.core.app.ApplicationProvider
+import com.openrs.dash.data.DriveEntity
+import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.diagnostics.DiagnosticExporter
 import com.openrs.dash.diagnostics.DiagnosticLogger
+import com.openrs.dash.diagnostics.ExportProgress
+import com.openrs.dash.diagnostics.ExportSet
 import com.openrs.dash.diagnostics.LogStorage
 import com.openrs.dash.diagnostics.RawLogChoice
 import com.openrs.dash.diagnostics.RawLogStore
@@ -153,6 +157,53 @@ class ExportRawLogChoiceTest {
         DiagnosticExporter.export(ctx)
         assertEquals(DiagnosticExporter.SNAPSHOT_EXPORT_FAILED, DiagnosticExporter.lastFailureText)
         assertEquals(1, dir.listFiles { f -> f.name.endsWith(".zip") }!!.size)
+    }
+
+    /**
+     * Before: TRIP's drive export, which holds this session's whole raw log, started whatever room the phone had; a ZIP
+     * that ran out half-way was deleted, after it had filled the storage.
+     */
+    @Test fun `too little free storage - TRIP's drive export writes nothing and says EXPORT FAILED, and without the raw log it is not held back`() {
+        record(3)
+        val drive = DriveEntity(id = 7, startTime = 1_700_000_000_000L, endTime = 1_700_000_060_000L, distanceKm = 1.0)
+        val points = listOf(DrivePointEntity(driveId = 7, timestamp = 1_700_000_001_000L, lat = 51.5, lng = -0.12, speedKph = 30.0, rpm = 1800))
+        fun zips() = dir.listFiles { f -> f.name.endsWith(".zip") }.orEmpty().map { it.name }
+        DiagnosticExporter.freeBytes = { 1024L * 1024 }
+
+        DiagnosticExporter.shareDrive(ctx, drive, points)
+        assertEquals(ExportProgress.Error, DiagnosticExporter.exportProgress.value)
+        assertEquals(emptyList<String>(), zips())
+        assertFalse(rawItems().single().exported)
+        assertTrue(DiagnosticLogger.sessionEvents.any { it.type == "DRIVE_EXPORT_ERROR" && "not enough free storage" in it.message })
+
+        // The drive's own files are small: a set without the raw log is written as before (the share itself fails
+        // here, there is no FileProvider path for the test folder, after the ZIP is whole)
+        DiagnosticExporter.clearExportError()
+        DiagnosticExporter.shareDrive(ctx, drive, points, components = ExportSet.DRIVE.components(lapTimerFormats = false))
+        assertEquals(1, zips().count { it.startsWith("openrs_export_") })
+    }
+
+    /**
+     * A demo session's export holds simulated data only. Before the two guards: the kept sessions of a real car were
+     * offered in demo mode, and a choice that named one put its raw log into the demo export.
+     */
+    @Test fun `in demo mode no earlier session is offered, and one that is named is not exported`() {
+        record(3); h.start()                                   // session 1: a real car's
+        record(1)                                              // session 2, this one
+        assertEquals("offered outside demo mode", listOf(1), DiagnosticExporter.rawLogOffer(ctx).earlier.map { it.number })
+
+        EventLogHarness.inDemoMode {
+            assertEquals(emptyList<Int>(), DiagnosticExporter.rawLogOffer(ctx).earlier.map { it.number })
+            assertFalse("nothing to choose from", DiagnosticExporter.rawLogOffer(ctx).needsChoice)
+            DiagnosticExporter.export(ctx, null, null, RawLogChoice(earlier = setOf(1)))
+        }
+        val z = zip()
+        assertEquals(z.keys.toString(), emptyList<String>(), z.keys.filter { it.endsWith("_s1.log") })
+        val files = z.manifest().getJSONArray("files")
+        assertEquals(0, (0 until files.length()).count { files.getJSONObject(it).getString("type") == "slcan_log_earlier" })
+        val rawLog = z.manifest().getJSONObject("rawLog")
+        assertEquals(0, rawLog.getInt("earlierSessions")); assertEquals(0, rawLog.getInt("earlierSessionsOnPhone"))
+        assertFalse("the real car's session is not marked as exported", rawItems().first().exported)
     }
 
     @Test fun `the share text says which part of the session's lines the log holds, and names earlier sessions' logs`() {

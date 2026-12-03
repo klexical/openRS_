@@ -295,6 +295,17 @@ object DiagnosticExporter {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
+            // Room first, as GARAGE's export (#767): a drive's ZIP is large only by the raw log it holds. TRIP says
+            // EXPORT FAILED, its own fixed words; the event carries the reason
+            if (includeDiagnostics && ExportComponent.SLCAN_LOG in components) {
+                val offer = rawLogOffer(ctx)
+                if (!offer.fits(RawLogChoice())) {
+                    DiagnosticLogger.event("DRIVE_EXPORT_ERROR", "not enough free storage: about ${offer.needBytes(RawLogChoice()) / LogStorage.MIB} MB needed")
+                    _exportProgress.value = ExportProgress.Error
+                    return
+                }
+            }
+
             // Prune old export ZIPs
             val maxKeep = com.openrs.dash.ui.UserPrefsStore.prefs.value.maxDiagZips
             val oldExports = dir.listFiles { f -> f.name.startsWith("openrs_export_") && f.name.endsWith(".zip") }
