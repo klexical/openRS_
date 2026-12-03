@@ -1658,14 +1658,12 @@ private fun DriveCard(
                     modifier = Modifier.weight(1f, fill = false).clickable { onRename() }
                 )
 
-                // Badges only for states worth noticing — every finished drive used to say COMPLETE
-                // (green) and the intensity score was coloured on bands that aren't limits.
+                // Badges only for states worth noticing — every finished drive used to say COMPLETE (green)
                 if (isActive) CardBadge("ACTIVE", Orange)
                 if (!drive.hasGps) CardBadge("NO GPS", Dim)
                 // ≥ 95 % of the critical limit saved with the drive — the summary's TEMP FLAG lines (DriveThermalReview)
                 val thermalFlag = remember(drive.thermalPeaksJson) { DriveThermalReview.from(drive.thermalPeaksJson).flagged }
                 if (thermalFlag) CardBadge("TEMP", Warn)
-                if (drive.aggressionScore > 0) CardBadge("SCORE ${drive.aggressionScore}", Mid)
             }
 
             MonoText(durationStr, 12.sp, Mid, FontWeight.Medium)

@@ -61,8 +61,7 @@ paths:
 - **A parked drive adds no distance (#335)** — the loop drops a GPS step only while `DriveState.carParked` (fresh 0x130
   speed of 0); a car with no known speed keeps its steps (`ParkedDistanceTest`, `NewConnectionServiceTest`)
 - **A drive's summary is built one way (#321)** — STOP, the export of a drive still recording and a drive closed at the
-  next launch all go through `DriveRecorder.summarize`. The aggression score covers every stored point of the drive (the
-  owner, on #321). Never read the run's accumulators from outside the loop while it runs: an export reads the loop's
+  next launch all go through `DriveRecorder.summarize`. Never read the run's accumulators from outside the loop while it runs: an export reads the loop's
   published `SummaryParts` (`DriveSummaryOneRuleTest`)
 - **A stored speed is a current 0x130 reading or none (#515)** — the loop stores `DriveState.freshSpeedKph` (stamp at most
   `BoostRule.LINK_FRESH_MS` old), else `DrivePointEntity.NO_SPEED` (−1). Any new reader of a stored point's speed goes

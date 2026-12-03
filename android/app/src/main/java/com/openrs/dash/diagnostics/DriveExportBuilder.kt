@@ -437,7 +437,6 @@ internal object DriveExportBuilder {
             // #229: which 0x0F8 bytes oil / PTU came from — present only when saved with the drive; absent = unknown
             drive.oilPtuMapping?.let { put("oilPtuMapping", it) }
             put("fuelUsedL", drive.fuelUsedL)
-            put("aggressionScore", drive.aggressionScore)
             put("tags", drive.tags)
             // T5A: fuel economy averages
             if (drive.avgFuelL100km > 0) put("avgFuelL100km", drive.avgFuelL100km)

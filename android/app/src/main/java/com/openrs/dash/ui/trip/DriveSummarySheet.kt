@@ -511,7 +511,6 @@ private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPre
     val trend = com.openrs.dash.data.StoredBoost.peakTrend(recentDrives)
     val thisPeak = trend?.first
     val boostPeaks = trend?.second.orEmpty().map { boostIn(it).toFloat() }
-    val aggrScores = recentDrives.map { it.aggressionScore.toFloat() }
     val fuelEcon = recentDrives.map { d -> prefs.economyIn(d.avgFuelL100km).toFloat() }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -523,9 +522,6 @@ private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPre
             val fmt = "%.${prefs.boostDecimals}f"
             val label = if (thisPeak is com.openrs.dash.data.StoredBoost.Legacy) "PEAK BOOST (SRC N/R)" else "PEAK ${thisPeak.label}"
             TrendRow(label, boostPeaks, accentMid(), "${fmt.format(boostPeaks.last())} $boostUnit")
-        }
-        if (aggrScores.any { it > 0f }) {
-            TrendRow("SCORE", aggrScores, accentMid(), "%.0f".format(aggrScores.last()))
         }
         if (fuelEcon.any { it > 0f }) {
             TrendRow("ECONOMY", fuelEcon, accentMid(),

@@ -604,12 +604,12 @@ class DriveExportBuilderTest {
     }
 
     @Test fun `profile json contains drive summary`() {
-        val drive = testDrive(distanceKm = 42.5, maxSpeedKph = 180.0, aggressionScore = 65)
+        val drive = testDrive(distanceKm = 42.5, maxSpeedKph = 180.0, aggressionScore = 65)   // an old row's stored score
         val json = JSONObject(DriveExportBuilder.buildProfileJson(drive, listOf(testPoint())))
         val driveObj = json.getJSONObject("drive")
         assertEquals(42.5, driveObj.getDouble("distanceKm"), 0.01)
         assertEquals(180.0, driveObj.getDouble("maxSpeedKph"), 0.01)
-        assertEquals(65, driveObj.getInt("aggressionScore"))
+        assertFalse("the removed score is not exported, even from a row that stored one (#790)", driveObj.has("aggressionScore"))
     }
 
     @Test fun `profile json contains thermal progression`() {

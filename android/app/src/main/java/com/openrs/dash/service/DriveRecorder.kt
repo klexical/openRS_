@@ -82,7 +82,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.math.abs
-import kotlin.math.min
 
 /**
  * Records GPS waypoints fused with live [VehicleState] telemetry at ~1 Hz.
@@ -159,7 +158,7 @@ class DriveRecorder(
         fun bufferedCount() = synchronized(pointsBuffer) { pointsBuffer.size }
         fun takePoints(): List<DrivePointEntity> =
             synchronized(pointsBuffer) { ArrayList(pointsBuffer).also { pointsBuffer.clear() } }
-        /** Recent points kept in memory for live polyline rendering + the aggression score. */
+        /** Recent points kept in memory for live polyline rendering. */
         val recentPoints = ArrayList<DrivePointEntity>(MAX_RECENT_POINTS)
         /** Start-of-drive temps captured from VehicleState at startDrive(). */
         val startOilTempC = vs.oilTempC
@@ -604,8 +603,8 @@ class DriveRecorder(
                 try {
                     val id = state.driveId
                     val drive = dao.getDrive(id) ?: return@launch
-                    // Every point of the drive, after the loop's flush and the outside writers above: the summary's
-                    // score covers the whole drive (#321, owner), and the thumbnail is drawn from the same read
+                    // Every point of the drive, after the loop's flush and the outside writers above: the thumbnail is
+                    // drawn from this read
                     val allPoints = dao.getPoints(id)
 
                     // Auto-name via reverse geocoder if no user name set — outside the transaction (network)
@@ -998,8 +997,7 @@ class DriveRecorder(
     /**
      * Writes the summary STOP would write now (#512, [summarize] with the run's live parts) to the open drive's row, which
      * stays open (endTime 0). The name and tags are the row's own, read in the same transaction; a deleted row gets
-     * nothing. The aggression score is left to the close ([closedOrphan] or STOP), which scores every stored point. A failed
-     * write is logged and the drive records on; STOP's own write replaces it.
+     * nothing. A failed write is logged and the drive records on; STOP's own write replaces it.
      */
     private suspend fun checkpointSummary(driveId: Long, run: DriveRun, vs: VehicleState) {
         val state = _driveState.value.takeIf { it.driveId == driveId } ?: return
@@ -1009,7 +1007,7 @@ class DriveRecorder(
                 db.runInTransaction(Runnable {
                     val current = dao.getDrive(driveId) ?: return@Runnable
                     if (current.endTime != 0L) return@Runnable
-                    dao.updateDrive(summarize(current, emptyList(), live).copy(endTime = 0L, aggressionScore = current.aggressionScore))
+                    dao.updateDrive(summarize(current, emptyList(), live).copy(endTime = 0L))
                 })
             }
         } catch (e: Exception) {
@@ -1149,7 +1147,7 @@ class DriveRecorder(
                 val allPoints = dao.getPoints(state.driveId)
 
                 // The summary STOP would write at this moment (#321), from the same builder: the live accumulators, the
-                // in-memory parts the loop published with its last point, and the score over every stored point. The end
+                // in-memory parts the loop published with its last point. The end
                 // time and the name stay unset (the drive is open); end temperatures are the current readings.
                 val live = LiveSummary(_driveState.value.takeIf { it.driveId == state.driveId } ?: state, r.summaryParts,
                     r.startOilTempC, r.startCoolantTempC, vehicleStateFlow.value, FuelEconomy.state.value)
@@ -1163,37 +1161,10 @@ class DriveRecorder(
         }
     }
 
-    // ── Aggression score ───────────────────────────────────────────────────
-
-    /**
-     * Computes a 0-100 aggression score from session averages:
-     *   30% avg throttle, 25% avg |lateralG|, 25% avg RPM fraction, 20% avg boost fraction.
-     */
-    private fun computeAggressionScore(totalPointCount: Int, points: List<DrivePointEntity>): Int {
-        if (totalPointCount < 10) return 0
-        if (points.isEmpty()) return 0
-
-        // #722: each term over the points that hold a reading of it; none at all counts as 0, as a drive of zeros did
-        fun avg(v: List<Double>) = if (v.isEmpty()) 0.0 else v.average()
-        val avgThrottle = avg(points.mapNotNull { it.throttleReading() }) / 100.0
-        val avgLatG = avg(points.mapNotNull { it.lateralGReading()?.let(::abs) }) / 1.0
-        val avgRpmFrac = avg(points.mapNotNull { it.rpmReading()?.toDouble() }) / 6800.0
-        // Boost term from readings of one source only (the drive peak's, #207); points without a reading are left out,
-        // never averaged in as 0. No reading at all: the other three terms carry the score.
-        val src = com.openrs.dash.data.StoredBoost.primarySource(points)
-        val boostPsis = points.mapNotNull { (com.openrs.dash.data.StoredBoost.point(it) as? com.openrs.dash.data.StoredBoost.Reading)
-            ?.takeIf { r -> r.source == src }?.psi }
-        val base = avgThrottle * 0.30 + avgLatG * 0.25 + avgRpmFrac * 0.25
-        val raw = if (boostPsis.isEmpty()) base / 0.80 * 100.0
-                  else (base + boostPsis.sumOf { it.coerceAtLeast(0.0) } / boostPsis.size / 22.0 * 0.20) * 100.0
-        return min(100, raw.toInt().coerceAtLeast(0))
-    }
-
     /**
      * A drive left open by a process death, closed (#262): it ends at its last stored point (its start without one), and
      * gets the summary fields that follow from the stored points alone — max / average speed, peak RPM, peak |lateral G|,
-     * peak / first / last oil and coolant (valid readings only), the mode breakdown and the aggression score (over every
-     * stored point, as at STOP and in an export during the drive: [summarize], #321). Distance joins only consecutive stored points at most
+     * peak / first / last oil and coolant (valid readings only), and the mode breakdown ([summarize], #321). Distance joins only consecutive stored points at most
      * [ORPHAN_SEGMENT_MAX_GAP_MS] apart: a pause or a link loss breaks the live polyline and its fixes are never stored, so
      * a longer gap is not driven distance (a late fix is left out too, and a single skipped fix can be bridged — so it can
      * differ slightly from what STOP would have written); a step at a later point with speed 0 is dropped only when some point
@@ -1209,13 +1180,11 @@ class DriveRecorder(
 
     /**
      * The one drive summary (#321), for STOP, the export of a drive still recording, and a drive closed at the next launch
-     * ([live] null). The aggression score covers every stored point of the drive on every path (owner, 2026-11-11). With
-     * [live], the rest comes from the recording's own accumulators, as STOP has always written it; without, from the stored
+     * ([live] null). With [live], the rest comes from the recording's own accumulators, as STOP has always written it; without, from the stored
      * points alone ([closedOrphan]'s rules). The end time and the name are the caller's; [row] keeps every other column.
      */
     private fun summarize(row: DriveEntity, points: List<DrivePointEntity>, live: LiveSummary?): DriveEntity {
-        val score = computeAggressionScore(points.size, points)
-        if (live == null) return fromStoredPoints(row, points).copy(aggressionScore = score)
+        if (live == null) return fromStoredPoints(row, points)
         val state = live.state
         val modeJson = JSONObject().apply {
             val total = state.modeCounts.values.sum()
@@ -1239,7 +1208,6 @@ class DriveRecorder(
             startCoolantTempC = live.startCoolantTempC,
             endCoolantTempC = live.endVs.coolantTempC,
             peakCoolantTempC = state.peakCoolantTempC,
-            aggressionScore = score,
             avgFuelL100km = if (fuel.isValid) fuel.avgL100km else 0.0,
             avgFuelMpg = if (fuel.isValid) fuel.avgMpg else 0.0,
             thermalPeaksJson = live.parts.thermalJson,
@@ -1251,7 +1219,7 @@ class DriveRecorder(
         )
     }
 
-    /** The summary fields that follow from a drive's stored points alone ([closedOrphan], #262); the score is [summarize]'s. */
+    /** The summary fields that follow from a drive's stored points alone ([closedOrphan], #262). */
     private fun fromStoredPoints(orphan: DriveEntity, points: List<DrivePointEntity>): DriveEntity {
         if (points.isEmpty()) return orphan
         var distanceKm = 0.0

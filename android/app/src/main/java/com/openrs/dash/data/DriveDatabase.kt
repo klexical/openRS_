@@ -34,7 +34,8 @@ data class DriveEntity(
     val startCoolantTempC: Double = -99.0,
     val endCoolantTempC: Double = -99.0,
     val tags: String = "",                        // comma-separated: "TRACK,SPIRITED"
-    val aggressionScore: Int = 0,                 // 0-100 drive intensity rating
+    // The removed aggression score (#790): no longer written or read. The column stays, since dropping it needs a migration
+    val aggressionScore: Int = 0,
     // ── Fuel economy (v8) ───────────────────────────────────
     val avgFuelL100km: Double = 0.0,
     val avgFuelMpg: Double = 0.0,

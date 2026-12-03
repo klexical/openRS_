@@ -30,11 +30,10 @@ import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * #321 — a drive's summary is built one way, whichever way the drive ends or is exported. STOP scored aggression from the
- * points kept in memory (the last 3,600), a drive closed at the next launch (#262) from all its stored points, and an
- * export made during the drive carried no score, mode breakdown, start / peak temperatures, fuel economy, trims, pulls or
- * thermal record. The owner's rule (2026-11-11): the score covers the whole drive, on every path. The real DriveRecorder on
- * an in-memory Room database, fixes through its own loop from a fake location source.
+ * #321 — a drive's summary is built one way, whichever way the drive ends or is exported: an export made during the drive
+ * once carried no mode breakdown, start / peak temperatures, fuel economy, trims, pulls or thermal record. The driving
+ * score that rule also covered is removed (#790): no path stores one. The real DriveRecorder on an in-memory Room
+ * database, fixes through its own loop from a fake location source.
  */
 @RunWith(RobolectricTestRunner::class)
 class DriveSummaryOneRuleTest {
@@ -81,12 +80,9 @@ class DriveSummaryOneRuleTest {
         latitude = 51.5 + (i % 500) * 1e-5; longitude = -0.1; bearing = 0f; speed = 10f; time = System.currentTimeMillis()
     }
 
-    /** Full throttle, 1 g lateral, 6,800 rpm (each term of the score at its full scale); no boost reading. */
+    /** Full throttle, 1 g lateral, 6,800 rpm (each term of the removed score at its full scale); no boost reading. */
     private fun aggressive() = VehicleState(isConnected = true, speedKph = 50.0, rpm = 6_800.0, throttlePct = 100.0,
         throttleHasSource = true, lateralG = 1.0).carValuesCurrent()
-    /** Every term of the score at 0. */
-    private fun calm() = VehicleState(isConnected = true, speedKph = 50.0, rpm = 0.0, throttlePct = 0.0,
-        throttleHasSource = true, lateralG = 0.0).carValuesCurrent()
     /** Warm engine readings with fresh stamps, so the thermal record and the start / peak temperatures are filled. */
     private fun warm(oil: Double): VehicleState {
         val now = System.currentTimeMillis()
@@ -120,13 +116,10 @@ class DriveSummaryOneRuleTest {
 
     private fun join(job: Job) = runBlocking { withTimeout(30_000) { job.join() } }
 
-    @Test fun `a drive longer than 3,600 points gets the whole drive's score at STOP, in an export during it, and when closed at launch`() {
+    @Test fun `no path stores a driving score - STOP, an export during the drive and a drive closed at launch (#790)`() {
         val rec = recorder()
         val id = start(rec)
-        bulk(rec, 700, aggressive())
-        bulk(rec, 3_300, calm())
-        // Whole drive: 700 of 4,000 points at full scale on three terms → 0.175 of the full score → 17.
-        // (The last 3,600 alone hold 300 of them → 8, which STOP used to store.)
+        bulk(rec, 20, aggressive())                            // full scale on three terms: the removed score read 100
         val exported = runBlocking { rec.snapshotActiveDrive() }!!.first
         join(rec.stopDrive())
         val stopped = dao.getDrive(id)!!
@@ -138,8 +131,9 @@ class DriveSummaryOneRuleTest {
         check(waitUntil(10_000) { (dao.getDrive(openId)?.endTime ?: 0L) != 0L }) { "the open drive was never closed" }
         val closed = dao.getDrive(openId)!!
 
+        // The column stays (dropping it needs a migration) but nothing writes it: the owner removed the score (#790)
         assertEquals("export during the drive / STOP / closed at launch",
-            listOf(17, 17, 17), listOf(exported.aggressionScore, stopped.aggressionScore, closed.aggressionScore))
+            listOf(0, 0, 0), listOf(exported.aggressionScore, stopped.aggressionScore, closed.aggressionScore))
     }
 
     @Test fun `an export during a drive carries the summary STOP writes at that moment - end time and name stay unset`() {
@@ -162,7 +156,7 @@ class DriveSummaryOneRuleTest {
         assertEquals(listOf("  Status      : IN PROGRESS — end time, name and laps are written at drive end"),
             text.lines().filter { it.contains("IN PROGRESS") })
         fun summary(d: DriveEntity) = listOf(d.distanceKm, d.avgSpeedKph, d.maxSpeedKph, d.peakRpm, d.peakLateralG,
-            d.driveModeBreakdown, d.aggressionScore, d.startOilTempC, d.peakOilTempC, d.endOilTempC, d.startCoolantTempC,
+            d.driveModeBreakdown, d.startOilTempC, d.peakOilTempC, d.endOilTempC, d.startCoolantTempC,
             d.peakCoolantTempC, d.endCoolantTempC, d.avgFuelL100km, d.avgFuelMpg, d.thermalPeaksJson, d.avgStftPct, d.avgLtftPct,
             d.trimSamples, d.pullCount, d.knockPullCount, d.fuelUsedL)
         assertEquals(summary(stopped), summary(exported))
