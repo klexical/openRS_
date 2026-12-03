@@ -45,12 +45,14 @@ name: project-review
 # app's own post comes back from another login than `<app slug>[bot]`, the history above would read nothing, so the
 # run fails loudly (after the post) instead of letting later clears pass.
 #
-# Two models (Q231, revised by Q232, the owner's words 2026-12-02): every pull request is reviewed independently by Fable
-# and by Opus, each in its own review session that did not write the change and does not read the other's report.
-# Sonnet no longer reviews. Each verdict names the reviewer's model (`model`: opus or fable), and its status text carries
-# it. One reviewer tag keeps one model; the run refuses a tag that gave a verdict on the head as the other model. The
-# first clear posts pending ("Review clear 1/2"), and only a clear from the other model posts success ("Review clear
-# 2/2"), so the required check stays unmet until both models have cleared the same head. A REAL-GAP from either still
+# Two reviewers (Q231, revised by Q232, the owner's words 2026-12-02; Fable dropped by the owner's words 2026-12-03):
+# every pull request is reviewed independently by two Opus reviewers, `opus` and `opus-2`, each in its own review session
+# that did not write the change and does not read the other's report. Sonnet and Fable no longer review. Each verdict
+# names the reviewer's seat (`model`: opus or opus-2), and its status text carries it. One reviewer tag keeps one seat;
+# the run refuses a tag that gave a verdict on the head as the other seat. The first clear posts pending ("Review clear
+# 1/2"), and only a clear from the other seat posts success ("Review clear 2/2"), so the required check stays unmet until
+# both seats have cleared the same head. A Fable status already on a head stays readable: its REAL-GAPs and withdrawals
+# still count, its clear counts for no seat. A REAL-GAP from either still
 # blocks every clear, as before. A withdrawal that leaves no REAL-GAP posts "REAL-GAP withdrawn n/2", success only at
 # 2/2. Statuses from before Q231 carry no model: their REAL-GAPs and withdrawals still count, their clears count for no
 # model. That the reviewing session is not the writing one, and the model it names, are rules the reviewers keep (every
@@ -94,7 +96,7 @@ on:
         description: "The model the reviewing session ran on (its get_session check)"
         required: true
         type: choice
-        options: [ opus, fable ]
+        options: [ opus, opus-2 ]
 
 permissions: {}
 
@@ -132,7 +134,7 @@ jobs:
           [[ "$REVIEWER" =~ ^[0-9a-f]{12}$ ]] || fail "reviewer: the reviewer tag, 12 lower-case hex characters"
           [[ "$REPORT" =~ ^[a-z0-9][a-z0-9._-]{0,43}$ ]] || fail "report: a report file name (a-z, 0-9, . _ -), at most 44"
           case "$VERDICT" in clear|real-gap|withdrawn-gap) ;; *) fail "verdict: clear, real-gap or withdrawn-gap" ;; esac
-          case "$MODEL" in opus|fable) ;; *) fail "model: opus or fable (Q232)" ;; esac
+          case "$MODEL" in opus|opus-2) ;; *) fail "model: opus or opus-2 (Q232; Fable dropped 2026-12-03)" ;; esac
 
       - name: Check the head and post the verdict
         env:
@@ -199,14 +201,15 @@ jobs:
               <<< "$list" >> "$seen" || fail "the head's statuses could not be read"
             [ "$(jq 'length' <<< "$list")" = 100 ] || break
           done
-          # Q231/Q232: every verdict names the reviewer's model. A clear counts once per model, and the status turns
-          # success only when both Opus and Fable have each cleared this head with no REAL-GAP standing; until then a clear
-          # posts pending. One-reviewer statuses from before Q231 (no model in the text) still count as REAL-GAPs and
+          # Q231/Q232: every verdict names the reviewer's seat. A clear counts once per seat, and the status turns success
+          # only when both seats (opus, opus-2) have each cleared this head with no REAL-GAP standing; until then a clear
+          # posts pending. A fable status from before 2026-12-03 is read: its REAL-GAPs and withdrawals count, its clear
+          # counts for no seat. One-reviewer statuses from before Q231 (no model in the text) still count as REAL-GAPs and
           # withdrawals, but a clear of theirs counts for no model.
           hist=$(jq -cs '
             (add // []) | reverse
             | reduce .[] as $s ({gaps: {}, clears: {}, tags: {}};
-                ((($s.description // "") | capture("^(?<k>Review found a REAL-GAP|Review REAL-GAP withdrawn|Review clear \\(REAL-GAP withdrawn\\)|REAL-GAP withdrawn|Review clear)(?<n> [0-2]/2)?: (?<r>(?<t>[0-9a-f]{12})/[a-z0-9][a-z0-9._-]{0,43})(?<v> (?<m>opus|fable))? \\(PR ")) // {k: ""}) as $m
+                ((($s.description // "") | capture("^(?<k>Review found a REAL-GAP|Review REAL-GAP withdrawn|Review clear \\(REAL-GAP withdrawn\\)|REAL-GAP withdrawn|Review clear)(?<n> [0-2]/2)?: (?<r>(?<t>[0-9a-f]{12})/[a-z0-9][a-z0-9._-]{0,43})(?<v> (?<m>opus-2|opus|fable))? \\(PR ")) // {k: ""}) as $m
                 | $s.state as $st
                 | if ($m.v // "") == "" then
                     if   $m.k == "Review found a REAL-GAP" and ($m.n // "") == "" and $st == "failure" then .gaps[$m.r] = true
@@ -226,14 +229,14 @@ jobs:
                   end)' "$seen") || fail "a project-review status of the app's on the head could not be read: fails closed"
           standing=$(jq -r '.gaps | keys | join(" ")' <<< "$hist")
           tag_models=$(jq -r --arg t "$REVIEWER" '.tags[$t] // {} | keys | join(" ")' <<< "$hist")
-          echo "Standing REAL-GAPs on ${SHA:0:8}: ${standing:-none}; models cleared: $(jq -r '[.clears[]] | unique | join(" ")' <<< "$hist")"
+          echo "Standing REAL-GAPs on ${SHA:0:8}: ${standing:-none}; models cleared: $(jq -r '[.clears[] | select(. == "opus" or . == "opus-2")] | unique | join(" ")' <<< "$hist")"
           [ -z "$tag_models" ] || [ "$tag_models" = "$MODEL" ] || fail "reviewer tag $REVIEWER already gave a verdict on this head as $tag_models: one tag, one model"
           where="(PR $PR to $base)"
           key="$REVIEWER/$REPORT"
           models="$MODEL"
-          REQUIRED=2                     # Opus and Fable must each clear the head (Q232)
-          cleared() {                    # cleared [MODEL]: distinct models with a clear standing, counting MODEL for this key
-            jq -r --arg k "$key" --arg m "${1:-}" '[(.clears | del(.[$k]) | .[]), ($m | select(. != ""))] | unique | length' <<< "$hist"
+          REQUIRED=2                     # opus and opus-2 must each clear the head (Q232; Fable dropped 2026-12-03)
+          cleared() {                    # cleared [MODEL]: distinct seats with a clear standing, counting MODEL for this key
+            jq -r --arg k "$key" --arg m "${1:-}" '[(.clears | del(.[$k]) | .[] | select(. == "opus" or . == "opus-2")), ($m | select(. != ""))] | unique | length' <<< "$hist"
           }
           case "$VERDICT" in
             clear)
