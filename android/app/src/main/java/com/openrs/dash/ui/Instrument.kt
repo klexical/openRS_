@@ -476,6 +476,8 @@ internal data class Readout(
     val color: Color = Color.Unspecified,
     val sub: String? = null,
     val spark: List<Float>? = null,
+    /** A unit on its own small line under the value (#787: "0.52 US gal" wrapped onto two centred lines). */
+    val unit: String? = null,
 )
 
 /**
@@ -560,6 +562,7 @@ internal data class Readout(
                                     (if (c < row.lastIndex) Modifier.padding(end = 4.dp) else Modifier)
                                         .then(if (oneWord) Modifier.shrinkToFit() else Modifier),
                                     textAlign = if (oneWord) TextAlign.Start else TextAlign.Center)
+                                r.unit?.let { InstrumentMeta(it) }
                                 r.sub?.let { MonoLabel(it, 9.sp, WarnInk, letterSpacing = 0.2.sp) }
                                 if (r.spark != null && !placeholder) {
                                     Spacer(Modifier.height(3.dp))

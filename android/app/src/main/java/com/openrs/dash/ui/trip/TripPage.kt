@@ -1095,8 +1095,10 @@ private fun LiveHud(
                 color = if (fuelLow && live) Warn else Color.Unspecified,
                 sub = if (hasFuel && !live) "STALE" else null)
             // Unavailable → "—" with its unit (same rule as DRIVE ECONOMY), not a computed 0.
-            val used = Readout("FUEL USED", if (driveState.fuelUsedL > 0) prefs.fuelVolume(driveState.fuelUsedL).text else "— ${prefs.fuelUnitText}")
-            val econ = Readout("ECONOMY", prefs.economy(driveState.avgFuelL100km)?.text ?: "— ${prefs.economyUnitText}")
+            // The unit on its own line under the value, as DRIVE's ECONOMY (#787)
+            val used = Readout("FUEL USED", if (driveState.fuelUsedL > 0) prefs.fuelVolume(driveState.fuelUsedL).value else "—",
+                unit = prefs.fuelUnitText)
+            val econ = Readout("ECONOMY", prefs.economy(driveState.avgFuelL100km)?.value ?: "—", unit = prefs.economyUnitText)
             val panelLevel = worstLevel(listOf(cltL, oilL, rduL, ptuL) + if (fuelLow && live) listOf(Level.WARN) else emptyList())
 
             // Wheel speeds / slip Δ — same tap-to-toggle as before, now with a visible switch; one panel with
