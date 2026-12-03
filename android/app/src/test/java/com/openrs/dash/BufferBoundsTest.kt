@@ -21,6 +21,7 @@ import com.openrs.dash.data.PerfRunEntity
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.diagnostics.CrashTelemetryBuffer
 import com.openrs.dash.diagnostics.DiagnosticLogger
+import com.openrs.dash.diagnostics.RawLogStore
 import com.openrs.dash.diagnostics.DiagnosticReportBuilder
 import com.openrs.dash.diagnostics.DidProbeEnd
 import com.openrs.dash.diagnostics.DriveExportBuilder
@@ -80,8 +81,8 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Legal line lengths, from source: longest SLCAN data frame 30 chars (`T` + 8 ID + DLC + 16 data + 4 timestamp); longest
  * documented adapter line = the `AT+FRS?` state reply, ~84 chars (firmware/README.md); `OPENRS:<version>\r\n`
- * (firmware/patches/apply_patches.py). The first line of every connection is consumed by the SLCAN handshake, so frame
- * tests send a throwaway frame first.
+ * (firmware/patches/apply_patches.py). The first well-formed frame of a connection ends the SLCAN handshake and is passed
+ * on like any other (#767), so a frame test's first frame is delivered too.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class BufferBoundsTest {
@@ -102,7 +103,7 @@ class BufferBoundsTest {
 
     /** CAN 0x123 — not a module response ID, so it reaches the collector; [i] sits in the data for order checks. */
     private fun frame(i: Int) = "t1238%016X".format(i)
-    private fun index(f: Pair<Int, ByteArray>) = ByteBuffer.wrap(f.second).long.toInt()
+    private fun index(f: com.openrs.dash.can.ReceivedFrame) = ByteBuffer.wrap(f.data).long.toInt()
     private fun oil(c: Int) = "t0F88005A0000000000%02X".format(c + 60)
 
     private fun detail() = JSONObject(DiagnosticReportBuilder.buildDetailJson("t"))
@@ -167,7 +168,7 @@ class BufferBoundsTest {
         rpm: Double = 0.0,
         firmware: (SlcanConnection.FirmwareStatus) -> Unit = {},
         onObd: (VehicleState) -> Unit = {},
-        onFrame: suspend (Pair<Int, ByteArray>) -> Unit = {},
+        onFrame: suspend (com.openrs.dash.can.ReceivedFrame) -> Unit = {},
     ): SlcanConnection {
         val conn = SlcanConnection(
             transportFactory = { t }, maxRetries = 1, rpmProvider = { rpm },
@@ -215,11 +216,11 @@ class BufferBoundsTest {
         val seen = mutableListOf<SlcanConnection.FirmwareStatus>()
         val got = mutableListOf<Int>()
         connect(b, firmware = { seen += it }) { got += index(it) }
-        b.notifyText(frame(0) + "\r"); runCurrent()                       // the handshake takes this one
+        b.notifyText(frame(0) + "\r"); runCurrent()                       // ends the handshake, and is passed on
         b.notifyText("OPENRS:" + "A".repeat(300) + "\r" + frame(1) + "\r"); runCurrent()
         assertFalse("a truncated OPENRS: line unlocked firmware controls: ${seen.lastOrNull()?.label?.take(30)}",
             seen.any { it.openRs })
-        assertEquals(listOf(1), got)
+        assertEquals(listOf(0, 1), got)
     }
 
     @Test fun `ble - an overlong +FRS line is not a command reply`() = runTest {
@@ -282,7 +283,7 @@ class BufferBoundsTest {
         val got = mutableListOf<Int>()
         connect(b) { gate.await(); got += index(it) }
         val total = 2_000
-        b.notifyText(frame(0) + "\r"); runCurrent()                       // the handshake takes this one
+        b.notifyText(frame(0) + "\r"); runCurrent()                       // ends the handshake, and is passed on
         for (i in 1 until total step 100) {
             for (j in i until minOf(i + 100, total)) b.notifyText(frame(j) + "\r")
             advanceTimeBy(10L); runCurrent()
@@ -292,7 +293,7 @@ class BufferBoundsTest {
         advanceTimeBy(1_000L)
         val dropped = linkCount("linesDropped")
         assertTrue("a flood past the queues must drop (dropped=$dropped)", dropped > 0)
-        assertEquals("delivered ${got.size} + dropped $dropped + 1 handshake line", total, got.size + dropped + 1)
+        assertEquals("delivered ${got.size} + dropped $dropped", total, got.size + dropped)
         assertEquals("delivered in order", got.sorted(), got)
         b.notifyText(frame(5_000) + "\r"); advanceTimeBy(10L)
         assertEquals("still working", 5_000, got.last())
@@ -402,7 +403,7 @@ class BufferBoundsTest {
             tcpConnection(server.port, frames)
             waitFor({ "frame 3 after the reconnect; frames=$frames" }) { 3 in frames }
             assertEquals(2, server.accepted.get())
-            assertEquals("frame 0 and 2 go to each connection's handshake", listOf(1, 3), frames.toList())
+            assertEquals("each connection's first frame included", listOf(0, 1, 2, 3), frames.toList())
         }
         assertEquals(1, linkCount("overlongLines"))
     }
@@ -422,7 +423,7 @@ class BufferBoundsTest {
         val b = Ble()
         val got = mutableListOf<Int>()
         connect(b) { got += index(it) }
-        b.notifyText("OPENRS:TEST v0\r\n"); runCurrent()                  // the handshake takes the reply
+        b.notifyText("OPENRS:TEST v0\r\n"); runCurrent()                  // the reply ends the handshake
         b.notifyText(frame(1) + "\r" + frame(2) + "\r"); runCurrent()
         assertEquals(listOf(1, 2), got)
     }
@@ -534,7 +535,7 @@ class BufferBoundsTest {
         s.feed(frame(0)); runCurrent()
         s.feed(*Array(40) { "+FRS:ERROR,$it" })
         s.feed(frame(1)); runCurrent()
-        assertEquals("frames still flow past a full reply channel", listOf(1), got)
+        assertEquals("frames still flow past a full reply channel", listOf(0, 1), got)
         val kept = generateSequence { conn.commandResponseChannel.tryReceive().getOrNull() }.toList()
         assertEquals((0 until 16).map { "+FRS:ERROR,$it" }, kept)
         assertEquals(24, linkCount("commandRepliesDropped"))
@@ -563,7 +564,7 @@ class BufferBoundsTest {
         assertTrue(got.isEmpty())
         gate.complete(Unit)
         advanceTimeBy(1_000L)
-        assertEquals("all but the handshake's line, in order, none lost", (1 until 1_000).toList(), got)
+        assertEquals("every line, the handshake's included, in order, none lost", (0 until 1_000).toList(), got)
         assertEquals(0, linkCount("linesDropped"))
     }
 
@@ -745,33 +746,47 @@ class BufferBoundsTest {
         assertEquals("the raw log still has every frame", 2_048L + 5_000 + 1, DiagnosticLogger.slcanLineCount)
     }
 
-    @Test fun `logger - the SLCAN log stops at its cap, says so once, and the export says it stopped`() {
-        val dir = tmp.newFolder()
-        DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = dir)
-        staticField("slcanLinesWritten").setLong(null, 2_000_000L - 2)    // the cap, without writing 2 M lines
-        repeat(5) { DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(it.toByte())) }
+    /** A raw log whose segments close after every line and whose session holds about three of them. */
+    private fun tinyRawLog() {
+        DiagnosticLogger.rawLogLimits = RawLogStore.Limits(sessionBytes = 150, segmentBytes = 1, flushMs = 0)
+    }
+    @After fun rawLogSeams() { DiagnosticLogger.resetRawLogSeams(); DiagnosticLogger.sessionClock = System::currentTimeMillis }
+
+    @Test fun `logger - the SLCAN log keeps its newest lines at the size cap, says where it starts, and the export says so`() {
+        tinyRawLog()
+        var now = 1_000_000L
+        DiagnosticLogger.sessionClock = { now }
+        DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = tmp.newFolder())
+        repeat(40) { now += 100; DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(it.toByte())) }
         DiagnosticLogger.logTxLine("t7E08031902FF00000000\r", DiagnosticLogger.txStamp(), DiagnosticLogger.WRITE_SENT)
-        DiagnosticLogger.logUnknownFrame(0x123, byteArrayOf(9))
-        DiagnosticLogger.flushSlcan()
-        val text = File(dir, "session_slcan.log").readLines()
-        assertEquals("exactly up to the cap", 2, text.count { it.startsWith("(") })
-        assertEquals(1, text.count { it.startsWith("# LOG CAP REACHED") })
-        assertEquals(2_000_000L, DiagnosticLogger.slcanLineCount)
-        assertEquals(1, DiagnosticLogger.sessionEvents.count { it.type == "SLCAN" })
-        assertEquals("the inventory keeps counting past the cap", 1L, DiagnosticLogger.frameInventorySnapshot.getValue(0x123).totalReceived)
-        assertEquals(true, detail().optJSONObject("logLimits")?.optBoolean("slcanCapReached", false))
-        // #209: the lines not written at the cap are counted, frames and request lines alike (3 replies + 1 request + 1 frame)
-        assertEquals(5L, detail().optJSONObject("logLimits")?.optLong("slcanLinesDropped", -1))
+        now += 100; DiagnosticLogger.logUnknownFrame(0x123, byteArrayOf(9))
+        val text = DiagnosticLogger.rawLogLines()
+        val frames = text.filter { it.startsWith("(") }
+        assertTrue("the newest lines are kept: $frames", frames.last().contains(" 123#09") && frames.size in 1..10)
+        assertTrue("the header is kept", text.first().startsWith("# openRS_ SLCAN log"))
+        val starts = text.single { it.startsWith("# RAW LOG STARTS AT ") }
+        assertTrue(starts, starts.endsWith("earlier lines were dropped at the size cap"))
+        assertEquals("every line written is counted, dropped or not", 42L, DiagnosticLogger.slcanLineCount)
+        val kept = text.count { it.startsWith("(") || it.startsWith("# TX ") }
+        // #209: the lines no longer in the log are counted, frames and request lines alike
+        assertEquals(42L - kept, detail().optJSONObject("logLimits")?.optLong("slcanOldestLinesDropped", -1))
+        // #767: the old line cap's keys meant "later lines are missing"; that cap is gone, so they read false and 0
+        assertEquals(false, detail().optJSONObject("logLimits")?.optBoolean("slcanCapReached", true))
+        assertEquals(0L, detail().optJSONObject("logLimits")?.optLong("slcanLinesDropped", -1))
+        assertEquals(Math.round(Regex("AT ([0-9.]+) s").find(starts)!!.groupValues[1].toDouble() * 1000), detail().getJSONObject("logLimits").getLong("slcanStartsAtMs"))
+        assertTrue(DiagnosticLogger.sessionEvents.count { it.type == "SLCAN" } >= 1)
+        assertEquals("the inventory keeps counting", 1L, DiagnosticLogger.frameInventorySnapshot.getValue(0x123).totalReceived)
         val limitsBlock = summary().lines().dropWhile { !it.startsWith("─── LOG LIMITS") }.drop(1).takeWhile { !it.startsWith("───") }
-        assertTrue(limitsBlock.toString(), limitsBlock.any { it.contains("SLCAN log cap reached: 5 later line(s) are not in the raw log") })
+        assertTrue(limitsBlock.toString(), limitsBlock.any { it.contains("SLCAN log size cap reached: the oldest ${42 - kept} line(s) are not in the raw log, which starts at ") })
     }
 
-    @Test fun `logger - the SLCAN cap's own event can't push the event list past its limit`() {
-        val dir = tmp.newFolder()
-        DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = dir)
+    @Test fun `logger - the SLCAN cap's own events can't push the event list past its limit`() {
+        tinyRawLog()
+        var now = 1_000_000L
+        DiagnosticLogger.sessionClock = { now }
+        DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = tmp.newFolder())
         repeat(1_000) { DiagnosticLogger.event("T", "e$it") }
-        staticField("slcanLinesWritten").setLong(null, 2_000_000L)
-        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(1))
+        repeat(40) { now += 100; DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(1)) }
         assertEquals(1_000, DiagnosticLogger.sessionEvents.size)
         assertEquals("SLCAN", DiagnosticLogger.sessionEvents.last().type)
     }

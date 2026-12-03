@@ -65,6 +65,7 @@ can/
                             value); DTC operations hold the gate while it is on
   AdapterState.kt         — Disconnected / Connecting / Connected / Reconnecting / Idle / Error (sealed, `label` = fixed
                             names for logs — R8 renames the classes) + LinkPhase (OFF/CONNECTING/CONNECTED/RECONNECTING/FAILED)
+  ReceivedFrame.kt        — one frame the connection passes on: ID, data and the session time its line was read (#767)
   SlcanParser.kt          — SLCAN frame tokenizer ('t'=standard, 'T'=extended); exact DLC × 2 data (+4 only when timestamped)
   SlcanFraming.kt         — per-connection framing mode (plain / timestamped, locked from the first 8 frames) + counters
   Mode22Frames.kt         — `Mode22`: request DID / positive DID / NRC helpers + `RawReply` (Frame / AmbiguousNrc) for probe matching
@@ -110,11 +111,13 @@ data/
                             (#207): the one boost rule for every consumer + what a recorded value is; see the boostKpa gotcha
   ChargeTarget.kt         — PCM 0x0304, the charging target (#365): the reply's stamps (+ RUNNING_TAG when decoded with the
                             engine running) and `showable` — the one rule for DRIVE's CHG cell and the Custom Dashboard
-  DriveDatabase.kt        — Room DB v16: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
+  DriveDatabase.kt        — Room DB v17: DriveEntity (+ avgStftPct/avgLtftPct/trimSamples v11, pullCount/knockPullCount v12,
                             peakBoostSource/boostPolicy v13), DrivePointEntity (+ boostSource/baroKpa v13), KnockEventEntity
-                            (+ cylinder v11, boostSource v13), DtcCodeEntity (+ failureType v13), DriveDao, migrations
-                            v1→…→v13 (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =
-                            recorded before the rule; checked on the emulator from a real v12 DB)
+                            (+ cylinder v11, boostSource v13), DtcCodeEntity (+ failureType v13, warningLamp v17),
+                            DriveDao, migrations
+                            v1→…→v17 (v12 rescales stored TIP ×903.81/128; v13 columns nullable, never backfilled — null =
+                            recorded before the rule; checked on the emulator from a real v12 DB; v17's warningLamp
+                            nullable, never backfilled — null = saved before v17, not "no lamp")
   DriveState.kt           — Live drive state flow: `phase` (IDLE / STARTING / RECORDING / PAUSED) + `pauseReason` (HAND / LINK),
                             peaks, recentPoints, fuel; `isRecording` = open (recording or paused), `isPaused` (#316)
   DriveLabel.kt           — the one label for a drive (STARTING / REC / PAUSED / PAUSED · NO LINK / PAUSED · ENGINE OFF) and the
@@ -161,6 +164,7 @@ diagnostics/
   DiagnosticLogger.kt     — Thread-safe singleton: frame inventory (opt B), decode trace, SLCAN log (opt C)
                             SLCAN log also holds the app's requests: `# TX` lines with a time taken before the write and
                             the write's result (`logTxLine`, `txStamp`, #209); lines dropped at the cap are counted
+                            The log's lines go to RawLogStore; `rawLogSession` / `rawLogText` read them back
                             Pre-allocated hex lookup table; hex conversion outside lock for reduced contention
                             VIN masking at one write-time choke point (#260): 0x40A C1 pages, 0x405 pages 10/11/12,
                             0xF190 replies incl. consecutive frames (page rule), plus any frame holding 4+ consecutive bytes of
@@ -171,10 +175,17 @@ diagnostics/
                             (#527) masked at the same choke point, each counted in LOG LIMITS
                             sessionTransport field: transport label for diagnostic reports and share intents
   EventLog.kt             — The event log (#252): one JSON line per event in `diagnostics/events/session_<n>.jsonl`, written by
-                            one thread behind a fixed queue (`emit` never blocks); 20 MB per session, 20 sessions / 30 days /
+                            one thread behind a fixed queue (`emit` never blocks); 20 MB per session, 20 sessions /
                             50 MB kept, pruned at session start; `copy` / `indexJson` for the export; nothing in demo mode
   CommandLog.kt           — `CarControl` (drive mode, ESC, start-stop: how the car's report reads) + the event log's `ui`,
                             `cmd.sent`, `cmd.reply`, `change` and `cmd.result` lines; `req` by the 20 s request window
+  RawLogStore.kt          — The raw log on disk (#767): gzip segments per session under diagnostics/rawlog/, size cap
+                            keeping the newest part, free-space floor; `copy` writes it back as text; `onGrew` tells
+                            SavedLogs when it has taken more room
+  LogStorage.kt           — The saved logs as one budget (#767): what "Keep logs for" and "Storage limit" delete, the
+                            exported mark, usage, clear. Pure file rules, the clock passed in
+  SavedLogs.kt            — LogStorage's app side: one background thread applies the two settings (app start, raw log
+                            grew, export written, SAVE); `clear` = the files + connection and fault-scan history
   DiagnosticExporter.kt   — ZIP orchestrator + share intents + crash history; delegates format generation
                             to DiagnosticReportBuilder and DriveExportBuilder; rc.6 adds drive_knock_session_*.csv (KnockSessionLog)
                             putBuildIdentity: the build + the Android release and API level, nothing else about the

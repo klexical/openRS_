@@ -217,15 +217,6 @@ fun DriveComparisonSheet(
                 delta = fuel.delta
             )
 
-            ComparisonRow(
-                label = "SCORE",
-                valueA = "${driveA.aggressionScore}",
-                valueB = "${driveB.aggressionScore}",
-                direction = DeltaDirection.HIGHER_BETTER,
-                rawDelta = (driveB.aggressionScore - driveA.aggressionScore).toDouble(),
-                delta = formatIntDelta(driveB.aggressionScore - driveA.aggressionScore)
-            )
-
             Spacer(Modifier.height(12.dp))
 
             // ── Dismiss button ──

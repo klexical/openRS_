@@ -61,7 +61,7 @@ class DtcScanExplainTest {
         return r to progress
     }
     private fun spec(n: String) = DtcScanner.MODULES.first { it.name == n }
-    private fun log(): String { DiagnosticLogger.flushSlcan(); return DiagnosticLogger.slcanLogFile!!.readText() }
+    private fun log(): String = DiagnosticLogger.rawLogText()
 
     @Test fun `a request write failure is ERROR in progress and in the result`() = runTest {
         val (r, progress) = scan(listOf(spec("PCM"), spec("BCM")), mapOf(0x726 to listOf("t72E8035902FF00000000" to 20L)),

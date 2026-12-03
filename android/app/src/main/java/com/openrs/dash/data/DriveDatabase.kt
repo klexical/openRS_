@@ -34,7 +34,8 @@ data class DriveEntity(
     val startCoolantTempC: Double = -99.0,
     val endCoolantTempC: Double = -99.0,
     val tags: String = "",                        // comma-separated: "TRACK,SPIRITED"
-    val aggressionScore: Int = 0,                 // 0-100 drive intensity rating
+    // The removed aggression score (#790): no longer written or read. The column stays, since dropping it needs a migration
+    val aggressionScore: Int = 0,
     // ── Fuel economy (v8) ───────────────────────────────────
     val avgFuelL100km: Double = 0.0,
     val avgFuelMpg: Double = 0.0,
@@ -232,7 +233,8 @@ data class DtcCodeEntity(
     val description: String,
     val status: String,            // "ACTIVE", "PENDING", "PERMANENT", "UNKNOWN"
     val freezeFrameJson: String? = null,  // reserved for freeze frame data
-    val failureType: Int? = null   // v13: ISO 14229 DTC low byte (FORScan "-1C"); null = pre-v13 row (unknown)
+    val failureType: Int? = null,  // v13: ISO 14229 DTC low byte (FORScan "-1C"); null = pre-v13 row (unknown)
+    val warningLamp: Boolean? = null   // v17: status bit 7, the module asks for a warning lamp; null = pre-v17 row (not known)
 )
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -433,6 +435,13 @@ interface DriveDao {
     @Query("DELETE FROM sessions WHERE startTime < :cutoff")
     fun deleteOldSessions(cutoff: Long)
 
+    // ── "Clear saved logs" (#767): the connection history, but the newest connection's row while it is still open ──
+    @Query("DELETE FROM snapshots WHERE sessionId NOT IN (SELECT id FROM sessions WHERE endTime = 0 ORDER BY id DESC LIMIT 1)")
+    fun deleteEndedSessionSnapshots()
+
+    @Query("DELETE FROM sessions WHERE id NOT IN (SELECT id FROM sessions WHERE endTime = 0 ORDER BY id DESC LIMIT 1)")
+    fun deleteEndedSessions()
+
     // ── DTC history ────────────────────────────────────────────
     @Insert
     fun insertDtcScan(scan: DtcScanEntity): Long
@@ -457,6 +466,10 @@ interface DriveDao {
 
     @Query("DELETE FROM dtc_scans WHERE id IN (SELECT id FROM dtc_scans ORDER BY timestamp ASC LIMIT :count)")
     fun deleteOldestDtcScans(count: Int)
+
+    /** "Clear saved logs" (#767): the fault-code scan history; each scan's codes go with it (ON DELETE CASCADE). */
+    @Query("DELETE FROM dtc_scans")
+    fun deleteAllDtcScans()
 
     /** Get codes from the most recent scan (for diff comparison). */
     @Query("SELECT dc.* FROM dtc_codes dc INNER JOIN dtc_scans ds ON dc.scanId = ds.id ORDER BY ds.timestamp DESC LIMIT 500")
@@ -597,7 +610,7 @@ interface DriveDao {
         DriveBookmarkEntity::class,
         KnockEventEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 abstract class DriveDatabase : RoomDatabase() {
@@ -901,6 +914,16 @@ abstract class DriveDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v17 (#745): whether the module asked for a warning lamp for a saved fault code (status bit 7), nullable — a
+         * code saved before reads null (not known), never false.
+         */
+        internal val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE dtc_codes ADD COLUMN warningLamp INTEGER")
+            }
+        }
+
         /** Old TIP scale (raw / 903.81) → correct (raw / 128). */
         internal const val TIP_RESCALE = 903.81 / 128.0
 
@@ -911,7 +934,7 @@ abstract class DriveDatabase : RoomDatabase() {
                     DriveDatabase::class.java,
                     "openrs_sessions.db"      // same DB file — migration adds new tables
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                     .build()
                     .also { INSTANCE = it }
             }

@@ -368,7 +368,7 @@ class SlcanConnection(
     fun connectHybrid(
         onObdUpdate: (VehicleState) -> Unit,
         getCurrentState: () -> VehicleState
-    ): Flow<Pair<Int, ByteArray>> = channelFlow<Pair<Int, ByteArray>> {
+    ): Flow<ReceivedFrame> = channelFlow<ReceivedFrame> {
 
         var failedAttempts = 0
         var consecutiveDrops = 0
@@ -425,6 +425,7 @@ class SlcanConnection(
                 val handshakeDeadline = System.currentTimeMillis() + HANDSHAKE_TIMEOUT_MS
                 var handshakeOk = false
                 var firstLine: String? = null
+                var firstLineAtRelMs = 0L
                 while (System.currentTimeMillis() < handshakeDeadline) {
                     val remaining = handshakeDeadline - System.currentTimeMillis()
                     if (remaining <= 0) break
@@ -437,6 +438,7 @@ class SlcanConnection(
                     if (line.startsWith("OPENRS:") || SlcanParser.shape(line) != null) {
                         handshakeOk = true
                         firstLine = line
+                        firstLineAtRelMs = DiagnosticLogger.sessionRelMs()
                         break
                     }
                     // A refused frame line counts here as in the frame loop; the handshake never logs a line (#253)
@@ -528,7 +530,7 @@ class SlcanConnection(
                     }
                 }
                 /** Keeps a non-PCM module's ledger in step with its replies; true = the frame is the prober's NRC (taken). */
-                fun moduleReply(ledger: PcmRequestLedger, id: Int, d: ByteArray): Boolean {
+                fun moduleReply(ledger: PcmRequestLedger, id: Int, d: ByteArray, atRelMs: Long): Boolean {
                     Mode22.positiveDid(d)?.let { ledger.positive(it); return false }
                     val code = Mode22.negativeCode(d) ?: return false
                     if (code == NrcTracker.NRC_RESPONSE_PENDING) { ledger.pending(clock()); return false }
@@ -536,7 +538,7 @@ class SlcanConnection(
                     val probing = _probe?.takeIf { it.responseId == id }
                     if (owner != null && owner != probing?.did) DiagnosticLogger.countDidNrc(id, owner)          // inventory (#253)
                     probing ?: return false
-                    if (owner == probing.did) { DiagnosticLogger.logObdFrame(id, d); probing.reply.complete(d); return true }
+                    if (owner == probing.did) { DiagnosticLogger.logObdFrame(id, d, atRelMs); probing.reply.complete(d); return true }
                     if (owner == null) probing.ambiguousNrc = code
                     return false
                 }
@@ -755,12 +757,20 @@ class SlcanConnection(
                 var lastLineAt = monotonicClock()           // #374: the silence before a read ends is measured from here
                 var readFailure: Exception? = null
                 var readEnded = false
+                // The frame that ended the handshake is the connection's first frame: it is applied and logged like any
+                // other, with the time it was read (#767). Before: it was dropped, so no export held a connection's first frame
+                var handedOver: String? = firstLine?.takeIf { !it.startsWith("OPENRS:") }
                 try {
                     while (currentCoroutineContext().isActive) {
-                        val raw = try { transport.readLine() } catch (e: Exception) {
+                        val first = handedOver
+                        handedOver = null
+                        val raw = first ?: try { transport.readLine() } catch (e: Exception) {
                             android.util.Log.d("SLCAN", "readLine failed", e); readFailure = e; null
                         }
                         if (raw == null) { readEnded = true; break }
+                        // When this line was read, on the session clock: the frame's time in the raw log (#767). What
+                        // follows (the buffer to the collector, the readings' update) makes "now" at the log call later
+                        val atRelMs = if (first != null) firstLineAtRelMs else DiagnosticLogger.sessionRelMs()
                         lastLineAt = monotonicClock()
                         val line = raw.removePrefix("\n")     // the firmware ends OPENRS: with CR LF: the LF leads the next line
 
@@ -791,6 +801,7 @@ class SlcanConnection(
                         // matched its DLC digit (#551). Refused and counted with the refused frame lines
                         if (CanDecoder.shorterThanDecoderNeeds(frame.first, frame.second.size)) {
                             DiagnosticLogger.countRefusedShortFrame()
+                            DiagnosticLogger.logRefusedShortFrame(frame.first, frame.second, atRelMs)   // its bytes, as a comment line (#767)
                             continue
                         }
                         gaps.onFrame(monotonicClock()).let { if (it.isNotEmpty()) logGaps(it) }
@@ -800,13 +811,13 @@ class SlcanConnection(
                         if (probing != null && frame.first == probing.responseId &&
                             Mode22.positiveDid(frame.second) == probing.did) {
                             probing.ledger.positive(probing.did)
-                            DiagnosticLogger.logObdFrame(frame.first, frame.second)
+                            DiagnosticLogger.logObdFrame(frame.first, frame.second, atRelMs)
                             probing.reply.complete(frame.second)
                             continue
                         }
 
                         if (_dtcScanActive && frame.first in _dtcWatchIds && divertToDtc(frame.first, frame.second)) {
-                            DiagnosticLogger.logObdFrame(frame.first, frame.second)   // the reply itself, once (#215)
+                            DiagnosticLogger.logObdFrame(frame.first, frame.second, atRelMs)   // the reply itself, once (#215)
                             // Full: a lost frame leaves the reply incomplete, so the module ends unread — counted, never OK
                             if (_dtcChannel.trySend(frame).isFailure) DiagnosticLogger.countDtcFrameDropped()
                             continue
@@ -814,11 +825,11 @@ class SlcanConnection(
 
                         if (frame.first != ObdConstants.PCM_RESPONSE_ID) {
                             val ledger = moduleLedgers[frame.first]
-                            if (ledger != null && moduleReply(ledger, frame.first, frame.second)) continue
+                            if (ledger != null && moduleReply(ledger, frame.first, frame.second, atRelMs)) continue
                         }
 
                         if (frame.first in ObdConstants.OBD_RESPONSE_IDS) {
-                            DiagnosticLogger.logObdFrame(frame.first, frame.second)
+                            DiagnosticLogger.logObdFrame(frame.first, frame.second, atRelMs)
                             // Inventory (#253): a positive answer (single or first frame) to a poll — the prober's own answers aren't counted
                             Mode22.positiveDid(frame.second)?.let { did ->
                                 val probing = _probe
@@ -938,7 +949,7 @@ class SlcanConnection(
                             addDebugLine("new ID: 0x%03X".format(frame.first))
                         }
 
-                        send(frame)
+                        send(ReceivedFrame(frame.first, frame.second, atRelMs))
                         trackFps()
                         debugCount++
 

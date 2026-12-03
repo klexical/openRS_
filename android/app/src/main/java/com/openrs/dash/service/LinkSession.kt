@@ -54,12 +54,15 @@ internal class LinkSession(
      */
     private var rpmSeen = false
 
-    /** A raw CAN frame from this job's connection. */
-    fun onCanFrame(canId: Int, data: ByteArray, fps: Double) {
+    /**
+     * A raw CAN frame from this job's connection. [atRelMs] is the session time its line was read from the link, which
+     * is its time in the raw log (#767); a caller that reads and applies in one step leaves it at now.
+     */
+    fun onCanFrame(canId: Int, data: ByteArray, fps: Double, atRelMs: Long = DiagnosticLogger.sessionRelMs()) {
         if (!link.owns(gen)) return                                   // cheap pre-check; the real one is in deliver
         afterOwnershipCheck()
         var finishedRun: PerfRunEntity? = null
-        link.deliver(gen) { finishedRun = processCanFrame(canId, data, fps) }
+        link.deliver(gen) { finishedRun = processCanFrame(canId, data, fps, atRelMs) }
         finishedRun?.let(perfRunSink)                                 // blocking write, outside the lock
     }
 
@@ -111,7 +114,7 @@ internal class LinkSession(
      * diagnostic frame log stay here, in the connection's frame path; [telemetry] receives the decoded change
      * (android/docs/adr/0001-live-telemetry-single-writer.md). The frame is logged once, after the update (#764).
      */
-    private fun processCanFrame(canId: Int, data: ByteArray, fps: Double): PerfRunEntity? {
+    private fun processCanFrame(canId: Int, data: ByteArray, fps: Double, atRelMs: Long): PerfRunEntity? {
         if (DemoMode.isActive) return null   // late frame after demo took over
         onFrameCounted()
         // Set inside the update lambda, which can run again when another writer got in first: the event and the frame's
@@ -148,10 +151,10 @@ internal class LinkSession(
         // The frame's bytes as the raw log holds them (masked where the log masks), for the event log's change lines (#252)
         var loggedData = ""
         when {
-            logged == null -> DiagnosticLogger.logUnknownFrame(canId, data)
-            unchanged -> CanDecoder.describeUnchanged(canId, data).let { (desc, issue) -> DiagnosticLogger.logFrame(canId, data, logged, desc, issue) }
+            logged == null -> DiagnosticLogger.logUnknownFrame(canId, data, atRelMs)
+            unchanged -> CanDecoder.describeUnchanged(canId, data).let { (desc, issue) -> DiagnosticLogger.logFrame(canId, data, logged, desc, issue, atRelMs) }
             else -> loggedData = DiagnosticLogger.logFrame(canId, data, logged, CanDecoder.describeDecoded(canId, logged, data),
-                CanDecoder.validateDecoded(canId, logged))
+                CanDecoder.validateDecoded(canId, logged), atRelMs)
         }
 
         // #628: log a mode change the app did not ask for (older firmware changed it at start-up unseen)

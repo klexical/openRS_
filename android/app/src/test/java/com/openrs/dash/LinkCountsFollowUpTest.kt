@@ -27,6 +27,7 @@ import org.robolectric.shadows.ShadowLog
 @RunWith(RobolectricTestRunner::class)
 class LinkCountsFollowUpTest {
     @get:Rule val tmp = TemporaryFolder()
+    @org.junit.After fun rawLogSeams() { DiagnosticLogger.resetRawLogSeams(); DiagnosticLogger.sessionClock = System::currentTimeMillis }
     @Before fun session() { ShadowLog.clear(); DiagnosticLogger.sessionStart("test", 0, prefs = null) }
 
     private fun b(vararg v: Int) = ByteArray(v.size) { v[it].toByte() }
@@ -73,15 +74,23 @@ class LinkCountsFollowUpTest {
     }
 
     // (4) A failed last flush loses lines too
-    private fun writerFailingOnFlush() = object : java.io.BufferedWriter(java.io.StringWriter()) {
-        override fun flush() { throw java.io.IOException("disk full") }
+    private fun fileFailingOnFlush(): (java.io.File) -> java.io.OutputStream = { f ->
+        object : java.io.FileOutputStream(f) {
+            var armed = false
+            // The gzip header and the first line pass; the flush that follows a line fails
+            override fun write(b: ByteArray, off: Int, len: Int) { if (armed) throw java.io.IOException("disk full"); super.write(b, off, len) }
+        }.also { out -> armFlushFailure = { out.armed = true } }
     }
+    private var armFlushFailure: () -> Unit = {}
 
     @Test fun `a failed flush is reported, from flushSlcan and from the session's end`() {
         for (end in listOf<() -> Unit>({ DiagnosticLogger.flushSlcan() }, { DiagnosticLogger.sessionEnd() })) {
+            DiagnosticLogger.rawLogOpenFile = fileFailingOnFlush()
             DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = tmp.newFolder())
-            field("slcanWriter").set(null, writerFailingOnFlush())
+            DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(1))        // the session's log exists; its line is still in the compressor
+            armFlushFailure()
             end()
+            DiagnosticLogger.resetRawLogSeams()
             val limits = JSONObject(DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("logLimits")
             assertTrue(limits.toString(), limits.getBoolean("slcanWriteFailed"))
             assertEquals(1, DiagnosticLogger.sessionEvents.count { it.type == "SLCAN" && it.message.contains("write failed") })

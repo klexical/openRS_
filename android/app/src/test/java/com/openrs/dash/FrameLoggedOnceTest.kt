@@ -53,8 +53,7 @@ class FrameLoggedOnceTest {
     @After fun clean() { DiagnosticLogger.sessionEnd(); dir.deleteRecursively() }
 
     private fun frameLines(id: String): List<String> {
-        DiagnosticLogger.flushSlcan()
-        return DiagnosticLogger.slcanLogFile!!.readLines().filter { it.startsWith("(") && it.contains(" $id#") }
+        return DiagnosticLogger.rawLogLines().filter { it.startsWith("(") && it.contains(" $id#") }
     }
 
     /** One frame, applied while another writer changes the readings twice: what the logs hold of it. */

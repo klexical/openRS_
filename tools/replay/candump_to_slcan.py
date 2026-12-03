@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert a candump-style log (the openRS_ app's session_slcan.log) into classic SLCAN records for replay.py.
+"""Convert a candump-style log (the raw log in an openRS_ app export, slcan_log_<stamp>.log) into classic SLCAN records for replay.py.
 
 Input lines: `(seconds) iface ID#DATA` (data frame) or `(seconds) iface ID#R[dlc]` (remote request); a 3-digit ID is
 standard, an 8-digit ID extended. Output: one `t`/`T`/`r`/`R` record per frame, optionally with four hex millisecond

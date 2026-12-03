@@ -5,7 +5,6 @@ import com.openrs.dash.can.DeviceStatus
 import com.openrs.dash.can.NrcTracker
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.UserPrefs
-import java.io.BufferedWriter
 import java.io.File
 
 /**
@@ -14,8 +13,8 @@ import java.io.File
  * Collects:
  *  - Frame inventory (Option B): every unique CAN ID seen, with total count,
  *    first + last raw hex, hasChanged flag, and periodic samples every 30 s.
- *  - SLCAN raw log (Option C): every CAN frame written to a candump-format
- *    .log file on disk in real-time, capped at MAX_SLCAN_LINES.
+ *  - SLCAN raw log (Option C): every CAN frame as a candump-format line, compressed on disk as it is
+ *    recorded ([RawLogStore]: the newest part of a session up to its size cap, the newest sessions kept).
  *  - Decode trace: rolling last MAX_TRACE decode events (id, raw, decoded, issue).
  *  - Session events: connection events, errors, firmware probe result.
  *  - FPS timeline: sampled frame-rate across the session, with heap use beside each sample (#510).
@@ -46,13 +45,6 @@ object DiagnosticLogger {
 
     /** How many periodic samples to keep per CAN ID. */
     private const val MAX_SAMPLES_PER_ID = 10
-
-    /**
-     * Maximum SLCAN log lines written per session (Option C).
-     * At 400 fps average, 2 M lines ≈ 83 min of continuous logging.
-     * When the limit is reached, writing stops and a warning event is emitted.
-     */
-    private const val MAX_SLCAN_LINES    = 2_000_000L
 
     const val EVENT_LINK_STOP = "LINK_STOP"
     /** A stop with no job running: the second teardown after `stopSelf` → `onDestroy`, which must not mask the real reason. */
@@ -180,12 +172,12 @@ object DiagnosticLogger {
     private val lastSampleTimeMs = HashMap<Int, Long>()
 
     // ── SLCAN log file (Option C) ────────────────────────────────────────────
-    private var slcanWriter: BufferedWriter? = null
-    private var _slcanFile: File? = null
-    private var slcanLinesWritten = 0L
-    private var slcanWriteFailed = false  // a write failed: lines are missing from the raw log, first one logs an event
-    private var slcanCapHit = false       // the line cap itself, for the export; first one marks the log and logs an event
-    private var slcanLinesDropped = 0L    // lines not written at the cap, received frames and request lines alike (#209)
+    /** This session's raw log on disk; null when no folder was given at session start. Kept after [sessionEnd] for its counts. */
+    private var rawLog: RawLogStore? = null
+    /** Test seams: the raw log's limits, the phone's free space and the file a segment is written to. */
+    @Volatile internal var rawLogLimits = RawLogStore.Limits()
+    @Volatile internal var rawLogFreeBytes: (File) -> Long = { it.usableSpace }
+    @Volatile internal var rawLogOpenFile: (File) -> java.io.OutputStream = { java.io.FileOutputStream(it) }
 
     @Volatile var sessionStartMs: Long = 0L; private set
     @Volatile var lastVehicleState: VehicleState? = null
@@ -354,15 +346,27 @@ object DiagnosticLogger {
 
     /**
      * What this session's logs no longer hold (#253), so a rolling or capped list is never read as the whole session.
-     * Oldest entries roll off the trace, events, FPS timeline and probe sessions; the SLCAN log stops at its cap.
+     * Oldest entries roll off the trace, events, FPS timeline and probe sessions; the SLCAN log drops its oldest lines
+     * at its size cap ([slcanOldestLinesDropped], [slcanStartsAtMs]), writes none while the phone's storage is low
+     * ([slcanLowSpaceLines]) and holds only the newest request lines until the first frame ([slcanHeldLinesDropped]).
+     * Builds that capped the raw log at a line count had `slcanCapReached` / `slcanLinesDropped` here (later lines
+     * missing); that cap is gone and the export writes those two keys as false and 0, so a reader of them is not misled.
      */
     data class LogLimits(
         val decodeTraceDropped: Long = 0, val eventsDropped: Long = 0, val fpsPointsDropped: Long = 0,
-        val probeSessionsDropped: Long = 0, val inventoryFramesNotListed: Long = 0, val slcanCapReached: Boolean = false, val slcanWriteFailed: Boolean = false,
-        val vinFramesMaskedPage: Long = 0, val vinFramesMaskedContent: Long = 0, val slcanLinesDropped: Long = 0,
+        val probeSessionsDropped: Long = 0, val inventoryFramesNotListed: Long = 0, val slcanWriteFailed: Boolean = false,
+        val vinFramesMaskedPage: Long = 0, val vinFramesMaskedContent: Long = 0,
         val tpmsFramesMaskedPage: Long = 0, val tpmsFramesMaskedContent: Long = 0, val frames398Masked: Long = 0,
         /** The event log's own counts (#252): lines its queue refused, lines past the session's size limit, a failed write. */
         val eventLog: EventLog.Counts = EventLog.Counts(),
+        /** Lines dropped from the beginning of the raw log at the session's size cap: the oldest ones (#767). */
+        val slcanOldestLinesDropped: Long = 0,
+        /** The session-clock time the kept raw log starts at once the size cap dropped its beginning; -1 = it is whole. */
+        val slcanStartsAtMs: Long = -1,
+        /** Lines not written while the phone was under the free-space floor. */
+        val slcanLowSpaceLines: Long = 0,
+        /** Request lines from before the first received frame that were not kept (only the newest are held). */
+        val slcanHeldLinesDropped: Long = 0,
     )
     /** Second ID holding the VIN (#260). No decoder. */
     private const val ID_VIN_MUX_2 = 0x405
@@ -402,9 +406,11 @@ object DiagnosticLogger {
     private var inventoryNotListed = 0L
     /** A consistent copy of this session's counts. */
     val logLimits: LogLimits get() = synchronized(lock) {
-        LogLimits(traceDropped, eventsDropped, fpsDropped, probeSessionsDropped, inventoryNotListed, slcanCapHit, slcanWriteFailed,
-            vinFramesMaskedPage, vinFramesMaskedContent, slcanLinesDropped,
-            tpmsFramesMaskedPage, tpmsFramesMaskedContent, frames398Masked, EventLog.counts)
+        val raw = rawLog?.counts ?: RawLogStore.Counts()
+        LogLimits(traceDropped, eventsDropped, fpsDropped, probeSessionsDropped, inventoryNotListed, raw.writeFailed,
+            vinFramesMaskedPage, vinFramesMaskedContent,
+            tpmsFramesMaskedPage, tpmsFramesMaskedContent, frames398Masked, EventLog.counts,
+            raw.capDroppedLines, raw.startsAtMs, raw.lowSpaceLines, raw.heldDropped)
     }
 
     /** Identity of the current session — [sessionStart] returns it; adapter-status writes carry it (#233). */
@@ -459,11 +465,58 @@ object DiagnosticLogger {
             }
         }
 
-    /** The SLCAN log file (Option C). Null if no logDir was supplied at session start. */
-    val slcanLogFile: File?    get() = synchronized(lock) { _slcanFile }
+    /**
+     * This session's raw log on the phone, flushed; null when no folder was given at session start or no frame has
+     * arrived yet (a session's log begins with its first received frame).
+     */
+    internal val rawLogSession: RawLogStore.Session? get() = synchronized(lock) { rawLog?.let { it.flush(relativeMs()); it.session } }
 
-    /** Number of SLCAN lines written so far this session. */
-    val slcanLineCount: Long   get() = synchronized(lock) { slcanLinesWritten }
+    /**
+     * This session's raw log as text, as an export writes it; before the first received frame, the header and the
+     * request lines held so far. For tests and small logs: it is held in memory whole.
+     */
+    internal fun rawLogText(): String {
+        val session = rawLogSession ?: return synchronized(lock) { rawLog?.pendingText.orEmpty() }
+        return java.io.ByteArrayOutputStream().also { RawLogStore.copy(session, it) }.toString(Charsets.UTF_8.name())
+    }
+
+    /**
+     * Before any frame has been received: the header and the app's request lines held so far, for an export of a
+     * session in which the car stayed silent (its requests and their write results are what there is to read).
+     * null once the session has a log on the phone, or when it holds no line.
+     */
+    internal val rawLogHeldText: String? get() = synchronized(lock) {
+        rawLog?.takeIf { it.session == null && it.counts.linesHeld > 0 }?.pendingText
+    }
+
+    /** [rawLogText] by line. */
+    internal fun rawLogLines(): List<String> = rawLogText().split('\n').dropLastWhile { it.isEmpty() }
+
+    /** The running session's raw log folder, for [LogStorage]; null before its first received frame and after [sessionEnd]. */
+    internal val rawLogRunningDir: File? get() = synchronized(lock) { rawLog?.takeIf { !it.isClosed }?.dir }
+
+    /** The raw log is writing nothing now because the phone's storage is low (the free-space floor). */
+    val rawLogPaused: Boolean get() = synchronized(lock) { rawLog?.isPaused == true }
+
+    /**
+     * Called when the raw log has taken more room on the phone (a session's folder made, a segment closed), under this
+     * logger's lock in the frame path: the receiver only notes that the storage limit wants checking ([SavedLogs]).
+     */
+    @Volatile internal var onRawLogGrew: () -> Unit = {}
+
+    /** Puts the raw log's test seams back. */
+    internal fun resetRawLogSeams() {
+        rawLogLimits = RawLogStore.Limits(); rawLogFreeBytes = { it.usableSpace }; rawLogOpenFile = { java.io.FileOutputStream(it) }
+    }
+
+    /** Bytes of raw-log text written so far this session, before compression. */
+    val slcanTextBytes: Long   get() = synchronized(lock) { rawLog?.counts?.textBytes ?: 0L }
+
+    /**
+     * Number of SLCAN lines recorded so far this session: lines since dropped at the size cap included, and the request
+     * lines held in memory until the first frame.
+     */
+    val slcanLineCount: Long   get() = synchronized(lock) { rawLog?.counts?.let { it.linesWritten + it.linesHeld } ?: 0L }
 
     val sessionDurationMs: Long
         get() = if (sessionStartMs > 0) System.currentTimeMillis() - sessionStartMs else 0L
@@ -473,9 +526,9 @@ object DiagnosticLogger {
     /**
      * Reset and begin a new diagnostic session.
      *
-     * @param logDir  If provided, a SLCAN raw log file is opened here at
-     *                "session_slcan.log". Pass [android.content.Context.filesDir]
-     *                resolved to a "diagnostics" sub-folder from the calling service.
+     * @param logDir  If provided, the session's raw log is kept under it ([RawLogStore], in "rawlog/").
+     *                Pass [android.content.Context.filesDir] resolved to a "diagnostics" sub-folder
+     *                from the calling service.
      */
     /**
      * Starts a diagnostic session and returns its token. [adapterStatusReason] is the session's initial adapter-status
@@ -501,12 +554,9 @@ object DiagnosticLogger {
                 }
             }
 
-            // Close any previous SLCAN writer
-            try { slcanWriter?.flush(); slcanWriter?.close() } catch (_: Exception) {}
-            slcanWriter = null
-            _slcanFile = null
-            slcanLinesWritten = 0L
-            slcanWriteFailed = false
+            // Close any previous raw log
+            rawLog?.close(relativeMs())
+            rawLog = null
             knownVin = null
             f190CfBytesLeft.clear()
             vinFramesMaskedPage = 0L
@@ -547,29 +597,31 @@ object DiagnosticLogger {
             didInventoryLive.clear(); didInventoryOverflow = 0
             replyCount.reset()
             traceDropped = 0L; eventsDropped = 0L; fpsDropped = 0L; probeSessionsDropped = 0L; inventoryNotListed = 0L
-            slcanCapHit = false; slcanLinesDropped = 0L
 
-            // Option C: open SLCAN log file
+            // Option C: the raw log. Its folder is made by the first received frame (RawLogStore)
             if (logDir != null) {
-                try {
-                    logDir.mkdirs()
-                    val f = File(logDir, "session_slcan.log")
-                    f.delete()
-                    val w = f.bufferedWriter(Charsets.UTF_8)
-                    val transportLabel = if (safeTransport.isNotEmpty()) " ($safeTransport)" else ""
-                    w.write("# openRS_ SLCAN log — $safeHost:$port$transportLabel\n")
-                    w.write("# Session started: ${System.currentTimeMillis()} ms epoch\n")
-                    // The request form sits inside the Format line: a header line starting "# TX " would read as a request (#209)
-                    w.write("# Format: (relative_seconds) can0 ID#DATA; the app's requests: # TX (relative_seconds) can0 ID#DATA <result>\n")
-                    w.write("# Read by can-utils' canplayer and log2asc, which skip the # lines\n")
-                    w.write("# VIN-bearing frames keep ID, length, time and mux; their data bytes read 00\n")
-                    w.write("# TPMS sensor IDs (BCM DIDs 0x280B, 0x280F-0x2812, and a known ID in any frame) and 0x398's last six bytes read 00 too\n")
-                    w.flush()
-                    slcanWriter = w
-                    _slcanFile = f
-                } catch (_: Exception) {
-                    // SLCAN logging silently disabled if file cannot be opened
-                }
+                File(logDir, "session_slcan.log").delete()   // the one-file log of earlier builds
+                val transportLabel = if (safeTransport.isNotEmpty()) " ($safeTransport)" else ""
+                rawLog = RawLogStore(
+                    root = File(logDir, RawLogStore.DIR),
+                    headerLines = listOf(
+                        "# openRS_ SLCAN log — $safeHost:$port$transportLabel",
+                        "# Session started: ${System.currentTimeMillis()} ms epoch",
+                        // The request form sits inside the Format line: a header line starting "# TX " would read as a request (#209)
+                        "# Format: (relative_seconds) can0 ID#DATA; the app's requests: # TX (relative_seconds) can0 ID#DATA <result>",
+                        "# A frame's time is when its line was read from the link; a request's is taken before its write",
+                        "# Lines are in the order they were logged, not in time order: order by the time",
+                        "# A frame refused as shorter than its ID's decoder reads: # RX (relative_seconds) can0 ID#DATA $RX_REFUSED_SHORT",
+                        "# Read by can-utils' canplayer and log2asc, which skip the # lines",
+                        "# VIN-bearing frames keep ID, length, time and mux; their data bytes read 00",
+                        "# TPMS sensor IDs (BCM DIDs 0x280B, 0x280F-0x2812, and a known ID in any frame) and 0x398's last six bytes read 00 too",
+                    ),
+                    limits = rawLogLimits,
+                    freeBytes = rawLogFreeBytes,
+                    openFile = rawLogOpenFile,
+                    onEvent = { relMs, text -> addEventLocked(SessionEvent(relMs, "SLCAN", text)) },   // called under the lock
+                    onGrew = { onRawLogGrew() },                                                         // under the lock too: it only asks
+                )
             }
         }
         // Outside the lock: starting the event log's file can wait a moment for its writer. Its lines' `t` is this session's clock
@@ -584,23 +636,17 @@ object DiagnosticLogger {
         event("SESSION", "Ended after ${formatDuration(sessionDurationMs)}")
         EventLog.sessionEnd()
         synchronized(lock) {
-            try {
-                slcanWriter?.flush()
-                slcanWriter?.close()
-            } catch (e: Exception) { noteSlcanWriteFailedLocked(relativeMs(), e) }
-            slcanWriter = null
+            rawLog?.close(relativeMs())
             uiTimingCounting = false   // #421: no frames counted between sessions; the counts stay for the export
         }
     }
 
     /**
-     * Flush SLCAN log to disk without closing.
+     * Flush the raw log to disk without closing it.
      * Safe to call mid-session (e.g. when user exports diagnostics mid-drive).
      */
     fun flushSlcan() {
-        synchronized(lock) {
-            try { slcanWriter?.flush() } catch (e: Exception) { noteSlcanWriteFailedLocked(relativeMs(), e) }
-        }
+        synchronized(lock) { rawLog?.flush(relativeMs()) }
     }
 
     // ── Logging methods ──────────────────────────────────────────────────────
@@ -815,13 +861,20 @@ object DiagnosticLogger {
     /** The raw log keeps candump's fields, so a masked byte reads 00. */
     private fun ByteArray.maskedCompactHex(bits: Int) = copyOf().also { c -> for (i in c.indices) if (bits and (1 shl i) != 0) c[i] = 0 }.toCompactHex()
 
-    /** Returns the frame's data as the raw log holds it: compact hex, a masked byte reading 00. */
+    /**
+     * Returns the frame's data as the raw log holds it: compact hex, a masked byte reading 00.
+     * [atRelMs] is the frame's time in the raw log, the trace and the inventory's samples: the session time its line was
+     * read from the link ([sessionRelMs] there, #767). The frame reaches this call later, through the connection's
+     * buffer and the readings' update, and "now" would be the time it was logged. Defaults to now for a caller that
+     * logs as it reads.
+     */
     fun logFrame(
         canId: Int,
         rawData: ByteArray,
         newState: VehicleState,
         decoded: String,
-        issue: String?
+        issue: String?,
+        atRelMs: Long = relativeMs(),
     ): String {
         // Pre-compute hex + SLCAN line outside lock — no allocations under contention
         if (newState.vin.isNotEmpty()) knownVin = newState.vin.toByteArray(Charsets.US_ASCII)
@@ -830,7 +883,7 @@ object DiagnosticLogger {
         val rawHex     = if (vin != 0) rawData.maskedSpacedHex(vin) else rawData.toSpacedHex()
         val compactHex = if (vin != 0) rawData.maskedCompactHex(vin) else rawData.toCompactHex()
         val idHex      = "0x%03X".format(canId)
-        val relMs      = relativeMs()
+        val relMs      = atRelMs.coerceAtLeast(0L)
         val slcanLine  = buildSlcanLine(relMs, canId, compactHex)
 
         synchronized(lock) {
@@ -863,7 +916,7 @@ object DiagnosticLogger {
             lastVehicleState = newState
 
             // ── Option C: SLCAN raw log ──────────────────────────────────────
-            writePreformattedSlcanLine(relMs, slcanLine)
+            writePreformattedSlcanLine(relMs, slcanLine, received = true)
         }
         return compactHex
     }
@@ -872,12 +925,12 @@ object DiagnosticLogger {
      * Called for CAN IDs with no decoder (unknown/unimplemented).
      * Updates inventory count and writes SLCAN line; no decode trace entry.
      */
-    fun logUnknownFrame(canId: Int, rawData: ByteArray) {
+    fun logUnknownFrame(canId: Int, rawData: ByteArray, atRelMs: Long = relativeMs()) {   // [atRelMs]: see [logFrame]
         // Pre-compute hex + SLCAN line outside lock
         val vin        = vinBytes(canId, rawData)
         val rawHex     = if (vin != 0) rawData.maskedSpacedHex(vin) else rawData.toSpacedHex()
         val compactHex = if (vin != 0) rawData.maskedCompactHex(vin) else rawData.toCompactHex()
-        val relMs      = relativeMs()
+        val relMs      = atRelMs.coerceAtLeast(0L)
         val slcanLine  = buildSlcanLine(relMs, canId, compactHex)
 
         synchronized(lock) {
@@ -897,7 +950,7 @@ object DiagnosticLogger {
                 }
             }
 
-            writePreformattedSlcanLine(relMs, slcanLine)
+            writePreformattedSlcanLine(relMs, slcanLine, received = true)
         }
     }
 
@@ -906,15 +959,31 @@ object DiagnosticLogger {
      * OBD responses (0x7E8, 0x72E, 0x70B, etc.) are consumed before reaching
      * processCanFrame, so this ensures they still appear in the SLCAN export.
      */
-    fun logObdFrame(canId: Int, rawData: ByteArray) {
+    fun logObdFrame(canId: Int, rawData: ByteArray, atRelMs: Long = relativeMs()) {       // [atRelMs]: see [logFrame]
         val vin        = vinBytes(canId, rawData)
         val compactHex = if (vin != 0) rawData.maskedCompactHex(vin) else rawData.toCompactHex()
-        val relMs      = relativeMs()
+        val relMs      = atRelMs.coerceAtLeast(0L)
         val slcanLine  = buildSlcanLine(relMs, canId, compactHex)
         synchronized(lock) {
             replyCount.reply(canId, rawData, relMs)   // #514: every module reply passes here once
-            writePreformattedSlcanLine(relMs, slcanLine)
+            writePreformattedSlcanLine(relMs, slcanLine, received = true)
         }
+    }
+
+    /** What a refused short frame's line ends with ([logRefusedShortFrame]). */
+    const val RX_REFUSED_SHORT = "refusedShort"
+
+    /**
+     * A well-formed frame the frame loop refused as shorter than its ID's decoder reads (#551): one `# RX` comment line in
+     * the raw log with its bytes, so a reader can tell a spliced line from a frame the car sent short (#767). It was
+     * counted with the refused frame lines and is in no inventory, trace or decode. A comment, so candump's readers
+     * skip it; the bytes go through the same masks as a frame's. [atRelMs]: when its line was read.
+     */
+    fun logRefusedShortFrame(canId: Int, rawData: ByteArray, atRelMs: Long) {
+        val vin = vinBytes(canId, rawData)
+        val relMs = atRelMs.coerceAtLeast(0L)
+        val body = buildSlcanLine(relMs, canId, if (vin != 0) rawData.maskedCompactHex(vin) else rawData.toCompactHex()).trimEnd('\n')
+        synchronized(lock) { writePreformattedSlcanLine(relMs, "# RX $body $RX_REFUSED_SHORT\n", received = false) }
     }
 
     /** The session clock now, for a request's line: taken BEFORE its write (#209, QA's T1), as the ledger stamps it. */
@@ -933,7 +1002,7 @@ object DiagnosticLogger {
         val body = requestBody(slcanFrame, stampMs) ?: return
         synchronized(lock) {
             replyCount.request(slcanFrame, stampMs, result, relativeMs())   // #514: Mode 22 reads only, before the cap or a write failure
-            writePreformattedSlcanLine(stampMs, "# TX $body $result\n")
+            writePreformattedSlcanLine(stampMs, "# TX $body $result\n", received = false)
         }
     }
 
@@ -947,7 +1016,7 @@ object DiagnosticLogger {
         val what = if (pending) "response pending, no final answer" else "no answer"   // a 7F 22 78 came (N3)
         synchronized(lock) {
             captureTimeouts++
-            writePreformattedSlcanLine(stampMs, "# CAPTURE-TIMEOUT $body $what within $waitedMs ms\n")
+            writePreformattedSlcanLine(stampMs, "# CAPTURE-TIMEOUT $body $what within $waitedMs ms\n", received = false)
         }
     }
 
@@ -1002,45 +1071,21 @@ object DiagnosticLogger {
 
     /**
      * Build a candump-format line outside the lock to keep hot-path holds short. Always `.` decimals (candump). The time
-     * has no width (#403): a reader that splits on spaces (SavvyCAN's loader) needs `(12.345)` as one token.
+     * has no width (#403): a reader that splits on spaces (SavvyCAN's loader) needs `(12.345)` as one token. An ID above
+     * 0x7FF is an extended one and is written with candump's eight digits; three digits would read as a standard ID's
+     * form with too many digits.
      */
     internal fun buildSlcanLine(relMs: Long, canId: Int, compactHex: String): String {
         val seconds = relMs / 1000.0
-        return "(%.3f) can0 %03X#%s\n".format(java.util.Locale.ROOT, seconds, canId, compactHex)
+        return (if (canId > 0x7FF) "(%.3f) can0 %08X#%s\n" else "(%.3f) can0 %03X#%s\n").format(java.util.Locale.ROOT, seconds, canId, compactHex)
     }
 
     /**
-     * Write a pre-formatted candump line to the SLCAN log.
-     * Must be called within [synchronized](lock).
-     * Stops silently once MAX_SLCAN_LINES is reached.
+     * Write a pre-formatted candump line to the raw log. Must be called within [synchronized](lock).
+     * [received]: a frame from the car, which is what starts a session's log on disk; the app's own lines do not.
      */
-    private fun writePreformattedSlcanLine(relMs: Long, line: String) {
-        val w = slcanWriter ?: return
-        if (slcanLinesWritten >= MAX_SLCAN_LINES) {
-            slcanLinesDropped++
-            if (!slcanCapHit) {
-                slcanCapHit = true
-                try { w.write("# LOG CAP REACHED — further lines (frames and requests) not written\n"); w.flush() } catch (_: Exception) {}
-                // Already within the lock
-                addEventLocked(SessionEvent(relMs, "SLCAN", "SLCAN log cap reached ($MAX_SLCAN_LINES lines)"))
-            }
-            return
-        }
-        try {
-            w.write(line)
-            slcanLinesWritten++
-            // Flush to disk every 200 lines to limit data loss on crash
-            if (slcanLinesWritten % 200L == 0L) w.flush()
-        } catch (e: Exception) {
-            noteSlcanWriteFailedLocked(relMs, e)
-        }
-    }
-
-    /** The first write or flush failure: lines are missing from the raw log, so the export says so (#253). */
-    private fun noteSlcanWriteFailedLocked(relMs: Long, e: Exception) {
-        if (slcanWriteFailed) return
-        slcanWriteFailed = true
-        addEventLocked(SessionEvent(relMs, "SLCAN", "SLCAN write failed: ${LogText.sanitizeReason(e)}"))
+    private fun writePreformattedSlcanLine(relMs: Long, line: String, received: Boolean) {
+        rawLog?.write(relMs, line, received)
     }
 
     // ── DID Probe results ────────────────────────────────────────────────────

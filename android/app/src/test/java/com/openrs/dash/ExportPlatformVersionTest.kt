@@ -136,10 +136,10 @@ class ExportPlatformVersionTest {
         assertNoDeviceFields(batch)
     }
 
-    @Test fun `the fields are additive - the schema stays 1 and the existing build identity is unchanged`() {
+    @Test fun `the fields are additive - the schema number is 2 since #790 and the existing build identity is unchanged`() {
         DiagnosticExporter.export(ctx)
         val manifest = JSONObject(written("openrs_diag_").getValue("manifest.json"))
-        assertEquals(1, EXPORT_SCHEMA_VERSION)
+        assertEquals("2 since the drive profile lost aggressionScore (#790)", 2, EXPORT_SCHEMA_VERSION)
         assertEquals(EXPORT_SCHEMA_VERSION, manifest.get("exportSchemaVersion"))
         assertEquals(BuildConfig.RELEASE_NAME, manifest.get("releaseVersion"))
         assertEquals(BuildConfig.VERSION_CODE, manifest.get("versionCode"))
