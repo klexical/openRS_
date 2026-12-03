@@ -118,4 +118,45 @@ class DriveAlertCountTest {
         val s = said { hot(car(lf = 25.0)).copy(coolantTempC = 90.0) }
         assertEquals("$s", listOf(1, 1), counts(s))
     }
+
+    /**
+     * Fable's review of #770: once temperature alerts joined the status line's list, a hot oil kept that list non-empty,
+     * so a tyre alert that cleared went at once instead of after the 3 s hold that stops a reading at its limit
+     * flickering. The hold covers the alerts the line leads with, whatever temperature alerts are listed beside them.
+     */
+    @Test fun `a tyre alert that clears beside a hot oil is still held for 3 s`() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val vs = androidx.compose.runtime.mutableStateOf(hot(car(lf = 25.0)).copy(coolantTempC = 90.0))
+        activity.setContent { Box(Modifier.fillMaxSize()) { DrivePage(vs = vs.value, p = UserPrefs(), link = LinkUi.LIVE) } }
+        idleFrames(8)
+        fun shown(): List<String> {
+            val compose = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+            val out = mutableListOf<String>()
+            fun walk(n: SemanticsNode) {
+                n.config.getOrNull(SemanticsProperties.Text)?.forEach { out += it.text }
+                n.children.forEach { walk(it) }
+            }
+            walk((compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode)
+            return out
+        }
+        try {
+            val before = shown()
+            assertTrue("control - the low tyre leads the status line: $before", before.any { it.endsWith("TYRE LOW") })
+            vs.value = hot(car(lf = 38.0)).copy(coolantTempC = 90.0)
+            idleFrames(60)                                           // inside the hold
+            val held = shown()
+            assertTrue("the cleared tyre alert is still held: $held", held.any { it.endsWith("TYRE LOW") })
+            // The hold's delay runs on kotlinx's default delay (real time: the UI dispatcher has no Delay of its own)
+            Thread.sleep(3_300)
+            idleFrames(20)
+            val after = shown()
+            assertTrue("control - and gone after the hold: $after", after.none { it.endsWith("TYRE LOW") })
+        } finally {
+            controller.pause().stop().destroy()
+            idleFrames(8)
+        }
+    }
 }

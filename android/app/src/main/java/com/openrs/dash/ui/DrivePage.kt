@@ -575,15 +575,17 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
     alerts: List<VehicleAlert>, rtr: ThermalVerdict, p: UserPrefs, link: LinkUi,
     onOpen: () -> Unit, onConnect: () -> Unit, onCancel: () -> Unit, cancelable: Boolean, setupProblem: String? = null,
 ) {
-    var held by remember { mutableStateOf(alerts) }
-    LaunchedEffect(alerts) {
-        if (alerts.isEmpty()) kotlinx.coroutines.delay(3_000)
-        held = alerts
+    // Temperature alerts are named by the readiness verdict, not led as alerts here; they still count in "+N". The 3 s
+    // hold covers the alerts the line leads with, whatever temperatures are listed beside them (#770)
+    val led = alerts.filterNot { it.temp }
+    var held by remember { mutableStateOf(led) }
+    LaunchedEffect(led) {
+        if (led.isEmpty()) kotlinx.coroutines.delay(3_000)
+        held = led
     }
     // The 3 s alert hold is for flicker between live frames — a dropped link replaces it at once.
-    val listed = if (link == LinkUi.LIVE) held else emptyList()
-    // Temperature alerts are named by the readiness verdict, not led as alerts here; they still count in "+N"
-    val others = listed.filterNot { it.temp }
+    val others = if (link == LinkUi.LIVE) held else emptyList()
+    val listed = if (link == LinkUi.LIVE) alerts.filter { it.temp } + held else emptyList()
     // Bluetooth with no device saved (#234): nothing to connect to — the action opens Settings to choose one
     if (setupProblem != null && (link == LinkUi.OFFLINE || link == LinkUi.FAILED)) {
         LinkActionRow("SELECT A BLUETOOTH DEVICE", "Open Settings to choose a Bluetooth device", accentAction = true, onConnect); return

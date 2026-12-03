@@ -84,10 +84,10 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
     ))
 }
 
-/** Section label: small text with extending neon horizontal rule. Optionally collapsible. */
 /** The tap target of a collapsible [SectionLabel] (#770). */
 val SECTION_TOGGLE_MIN_HEIGHT = 48.dp
 
+/** Section label: small text with extending neon horizontal rule. Optionally collapsible. */
 @Composable fun SectionLabel(
     text: String,
     modifier: Modifier = Modifier,
