@@ -143,8 +143,8 @@ class CanDataService : Service() {
             reconnectDelayMs = reconnectDelayMs,
             rpmProvider      = { OpenRSDashApp.instance.vehicleState.value.rpm },
             keepRetrying     = { isRecording() },
-            // #271: MAP 0xF40B is polled (fast group) only while a drive is recording, not paused
-            mapPoll          = { com.openrs.dash.data.MapF40b.pollActive(recorder().driveState.value) },
+            // MAP 0xF40B (fast group) is the vacuum side of boost: always polled (MapF40b.pollActive)
+            mapPoll          = { com.openrs.dash.data.MapF40b.pollActive() },
             onLinkLost       = onLinkLost,
             heldDropAtMs     = heldDropAtMs,
         )

@@ -59,7 +59,7 @@ internal object KnockScatterMath {
     /** The y-axis title: which pressure it plots. */
     fun axisTitle(axisSource: BoostSource?, unit: String): String = when (axisSource) {
         BoostSource.TIP_033E -> "TIP $unit"
-        BoostSource.CAN_0F8 -> "BOOST $unit"
+        BoostSource.CAN_0F8, BoostSource.MANIFOLD -> "BOOST $unit"
         else -> "$unit · SRC N/R"
     }
 

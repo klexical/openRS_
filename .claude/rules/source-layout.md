@@ -107,8 +107,9 @@ demo/                     — DEBUG BUILDS ONLY (DemoMode.AVAILABLE = BuildConfi
 data/
   VehicleState.kt         — Immutable data class; sentinel rules: CLAUDE.md, VehicleState Rules.
   DashLayout.kt           — Custom dashboard layout: DashCell grid, AVAILABLE_FIELDS catalog; JSON via AppSettings
-  BoostRule.kt            — BoostSource / BoostReading / BoostRule (policy rc7-boost-v3) / BoostSession / StoredBoost
-                            (#207): the one boost rule for every consumer + what a recorded value is; see the boostKpa gotcha
+  BoostRule.kt            — BoostSource / BoostReading / BoostRule (policy boost-v4-manifold, #846) / BoostSession /
+                            StoredBoost (#207): the one boost rule for every consumer (manifold boost: CAN 0x0F8 byte 5,
+                            vacuum from MAP 0xF40B − baro) + what a recorded value is; see boost.md
   CarPosition.kt          — "Where is the car now" (#320): the one rule for a position placed (notes, S/F line, knock) or shown
                             (TRIP's dot / readout), a fix's age (2 s limit; the lap timer's guard uses it) and the idle fetch
   ChargeTarget.kt         — PCM 0x0304, the charging target (#365): the reply's stamps (+ RUNNING_TAG when decoded with the

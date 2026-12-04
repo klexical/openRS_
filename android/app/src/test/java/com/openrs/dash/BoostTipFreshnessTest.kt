@@ -8,6 +8,8 @@ import com.openrs.dash.data.BoostSource
 import com.openrs.dash.data.PolledFreshness
 import com.openrs.dash.data.VehicleState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +21,10 @@ import org.junit.Test
  * request also holds its slot for the poller's reply window (300 ms) instead of the gap. The limit tolerates one missed
  * reply on either path, and a real loss of TIP still switches the source, before the recorder's own 4 s limit (#279) is
  * reached. Pure, fixed times; BleWriteOutcomeTest measures the interval on the real poller.
+ *
+ * #846: boost no longer reads TIP (the pressure before the throttle); the limit now holds TIP's own diagnostic reading
+ * ([BoostRule.tipGaugeKpa], the TIP peak) and MAP 0xF40B's ([BoostRule.MAP_FRESH_MS], the vacuum side), while boost
+ * itself stays on the manifold rule through a TIP gap.
  */
 class BoostTipFreshnessTest {
     private val t0 = 1_000_000L
@@ -37,29 +43,33 @@ class BoostTipFreshnessTest {
         assertEquals(batchMs, PcmPollSchedule.recordingBatchMs())
     }
 
-    @Test fun `one missed TIP reply at the recording batch period keeps the source on TIP`() {
+    @Test fun `one missed TIP reply at the recording batch period keeps TIP's reading fresh`() {
         val next = t0 + 2 * batchMs + ObdConstants.PCM_FAST_GAP_MS / 2   // the reply after the missed one, a little late
-        assertEquals(BoostSource.TIP_033E, BoostRule.read(vs(tipAt = t0, now = next - 1), next - 1).source)
+        assertNotNull(BoostRule.tipGaugeKpa(vs(tipAt = t0, now = next - 1), next - 1))
     }
 
-    @Test fun `one missed TIP reply on a reply-waiting link (the slot held for the reply window) keeps the source on TIP`() {
+    @Test fun `one missed TIP reply on a reply-waiting link (the slot held for the reply window) keeps TIP's reading fresh`() {
         // 2 batches, the missed request's slot at the reply window instead of the gap, and a 10 ms write
         val next = t0 + 2 * batchMs + (PcmRequestLedger.REPLY_WINDOW_MS - ObdConstants.PCM_FAST_GAP_MS) + 10L
-        assertEquals(BoostSource.TIP_033E, BoostRule.read(vs(tipAt = t0, now = next), next).source)
+        assertNotNull(BoostRule.tipGaugeKpa(vs(tipAt = t0, now = next), next))
     }
 
     @Test fun `TIP exactly at the limit is still fresh`() {
         val at = t0 + BoostRule.TIP_FRESH_MS
-        assertEquals(BoostSource.TIP_033E, BoostRule.read(vs(tipAt = t0, now = at), at).source)
+        assertNotNull(BoostRule.tipGaugeKpa(vs(tipAt = t0, now = at), at))
     }
 
-    @Test fun `TIP absent for longer than the stated limit switches the source to CAN 0x0F8`() {
+    @Test fun `TIP absent for longer than the stated limit has no TIP reading, and boost stays on the manifold rule`() {
         val past = t0 + BoostRule.TIP_FRESH_MS + 1
-        assertEquals(BoostSource.CAN_0F8, BoostRule.read(vs(tipAt = t0, now = past), past).source)
+        assertNull(BoostRule.tipGaugeKpa(vs(tipAt = t0, now = past), past))
+        val r = BoostRule.read(vs(tipAt = t0, now = past), past)
+        assertEquals(BoostSource.MANIFOLD, r.source)
+        assertEquals(0.0, r.gaugeKpa!!, 1e-9)                              // byte 5 at 0, no MAP: 0, never TIP
     }
 
     @Test fun `the limit is 3,3 s - two recording batches plus the reply window - and stays below the recorder's own limit (#279)`() {
         assertEquals(3_300L, BoostRule.TIP_FRESH_MS)                       // 3 s before TIP's second request (#736)
         assertTrue(BoostRule.TIP_FRESH_MS < 2 * PolledFreshness.FAST_REFRESH_MS)
+        assertEquals("MAP 0xF40B rides the same batch as TIP's first request", BoostRule.TIP_FRESH_MS, BoostRule.MAP_FRESH_MS)
     }
 }

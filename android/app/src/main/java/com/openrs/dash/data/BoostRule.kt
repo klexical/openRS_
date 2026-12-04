@@ -7,19 +7,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * The two pressure measurements the app can show as boost (#207). They are different quantities at different places:
- * recorded and mixed-source views name each by [label] (TIP / BOOST) and never mix them; the live gauge shows only TIP,
- * captioned BOOST (ui.LiveBoostLabel) — on a recorded view BOOST still means CAN 0x0F8:
- *  - [CAN_0F8] — HS-CAN 0x0F8 byte 5, named "Boost" in RS_HS.dbc: gauge pressure, 0.01 bar (1 kPa) per bit, unsigned
- *    (reads 0 at or below ambient — no vacuum) — the DBC's definition, read that way here; what the byte physically
- *    measures, its reference and its scale are unverified (android/docs/pid-reference.md). Broadcast ~50 Hz.
- *  - [TIP_033E] — PCM DID 0x033E throttle inlet pressure, absolute, raw / 128 kPa (FORScan / DigiCluster catalogs;
- *    plausible on the owner's car, not independently validated). Upstream of
- *    the throttle plate: at part throttle it can sit well above manifold pressure; at wide-open throttle the two
- *    should be close (not verified on this car). Polled ~0.8 Hz while the engine runs. Shown as TIP − measured baro.
+ * The pressure measurements the app has shown as boost (#207). Today one is shown and recorded — [MANIFOLD]; the other two
+ * stay as names of what older drives recorded, and as raw readings for the diagnostic report:
+ *  - [MANIFOLD] — boost as an analog boost / vacuum gauge reads it: manifold pressure against outside air. Above zero it
+ *    is HS-CAN 0x0F8 byte 5 (the car's own boost broadcast, 1 kPa per bit, ~50 Hz, up to 255 kPa); that byte reads 0 at
+ *    or below outside air, so below zero it is PCM DID 0xF40B (manifold absolute pressure, 1 kPa per bit) − measured baro.
+ *    Labelled BOOST. Owner's decision ("Boost and vacuum"): the export evidence is in the issue this rule closes.
+ *  - [CAN_0F8] — byte 5 on its own, as drives recorded under policy rc7-boost-v3 stored it when TIP wasn't fresh. BOOST.
+ *  - [TIP_033E] — PCM DID 0x033E throttle inlet pressure − measured baro: the pressure before the throttle plate, far above
+ *    manifold pressure at part throttle. Recorded under rc7-boost-v3; still polled for the boost sweep (target vs
+ *    actual) and stored per point as `tipActualKpa`, never shown as boost. TIP.
  */
 enum class BoostSource(val label: String) {
-    CAN_0F8("BOOST"), TIP_033E("TIP"), NONE("BOOST");
+    CAN_0F8("BOOST"), TIP_033E("TIP"), MANIFOLD("BOOST"), NONE("BOOST");
 
     companion object {
         /** A stored source name back; null / unknown = recorded before the rule (no provenance). */
@@ -42,48 +42,65 @@ data class BoostReading(val source: BoostSource, val gaugeKpa: Double?) {
 }
 
 /**
- * The boost source rule ([POLICY]) — one function for every consumer (DRIVE, HUD, Custom Dashboard, TRIP, recorder,
- * peaks, knock events, perf runs, diagnostics). A fixed order with no inference about the car — the two channels are
- * never judged against each other and nothing is decided from throttle or pedal position:
- *  1. TIP − measured baro while TIP was decoded ≤ [TIP_FRESH_MS] ago, the engine runs (rpm > 400 on a CAN frame
- *     ≤ [LINK_FRESH_MS] old) and baro was measured (0x090, 60–115 kPa) — labelled TIP (pre-throttle pressure, not
- *     proven manifold boost);
- *  2. else CAN 0x0F8 while its last receipt (freshness stamp `boostKpa`) is ≤ [CAN_FRESH_MS] old — labelled BOOST
- *     (the DBC's name; what byte 5 measures on this car is unverified);
- *  3. else nothing ("—"; not recorded as a reading).
- * Every reading carries its source; peaks, recorded points and exports keep them apart. Freshness is judged against a
- * wall clock [nowMs] that keeps running when CAN stalls, never against `lastUpdate`. Never received = not available:
- * the 0x0F8 default (101.325) never reaches a gauge or a peak.
+ * The boost rule ([POLICY]) — one function for every consumer (DRIVE, HUD, Custom Dashboard, TRIP, recorder, peaks, knock
+ * events, perf runs, diagnostics). Boost is manifold pressure against outside air, as an analog boost / vacuum gauge reads
+ * it ([BoostSource.MANIFOLD]):
+ *  1. CAN 0x0F8 byte 5 while its last receipt (freshness stamp `boostKpa`) is ≤ [CAN_FRESH_MS] old — no fresh frame, no
+ *     reading ("—"; recorded as source NONE);
+ *  2. byte 5 above 0 → that value (boost);
+ *  3. byte 5 at 0 (the byte has no vacuum) → MAP 0xF40B − measured baro when MAP was decoded ≤ [MAP_FRESH_MS] ago, baro
+ *     was measured (0x090, 60–115 kPa) and the result is below 0 (vacuum); otherwise 0.
+ * The live gauge and the recording read the same rule ([gauge] = [read]); TIP is never shown as boost. Freshness is judged
+ * against a wall clock [nowMs] that keeps running when CAN stalls, never against `lastUpdate`. Never received = not
+ * available: the 0x0F8 default (101.325) never reaches a gauge or a peak.
  */
 object BoostRule {
-    /** Stored on each drive recorded under this rule; older drives have no policy (null) and no per-point source. */
-    const val POLICY = "rc7-boost-v3"
+    /** Stored on each drive recorded under this rule; older drives keep the policy they were recorded under. */
+    const val POLICY = "boost-v4-manifold"
+    /** The policy before this one: TIP − baro first, then CAN 0x0F8 (#207, #357, #736). */
+    const val POLICY_TIP_FIRST = "rc7-boost-v3"
     const val CAN_FRESH_MS = 3_000L
     /**
      * TIP counts as fresh for two recording batches plus the slot a missed request holds on a link whose writes report
-     * sent (the poller waits up to [PcmRequestLedger.REPLY_WINDOW_MS] for its reply instead of the 150 ms gap):
-     * 2 × 1.5 s + 0.3 s = 3.3 s. TIP is asked twice per batch (#736, [PcmPollSchedule.tipTwice]), so that is three missed
-     * TIP replies in a row on a link paced by the gap (Bluetooth GATT 13, where about 29 % went unanswered, in runs of two
-     * and three), two on a reply-waiting link (each miss there holds its slot for the whole window; an answer that resolves
-     * an older lost request of TIP also ends the newest one's wait, [PcmRequestLedger.Request.paced]). History: #357
-     * (2.5 s switched the source on every miss), #736 (TIP once per batch: two misses in a row still did). A real loss of
-     * TIP still switches it, before the recorder's own 4 s limit (#279, 2 × PolledFreshness.FAST_REFRESH_MS).
+     * sent: 2 × 1.5 s + 0.3 s = 3.3 s (#357, #736). TIP is no longer boost; the limit stays for [tipGaugeKpa], which the
+     * diagnostic report and the session's TIP peak read.
      */
     val TIP_FRESH_MS: Long = 2 * PcmPollSchedule.recordingBatchMs() + PcmRequestLedger.REPLY_WINDOW_MS
+    /**
+     * MAP 0xF40B is asked once per batch whenever the PCM is polled ([MapF40b.pollActive]); fresh for two batches plus a
+     * missed request's slot, as TIP (3.3 s): one lost MAP reply never blanks the vacuum side.
+     */
+    val MAP_FRESH_MS: Long = TIP_FRESH_MS
     const val LINK_FRESH_MS = 2_000L
     const val ENGINE_RUNNING_RPM = 400.0
 
     /** Measured baro (0x090 byte 2 × 0.5) when it has been received and is plausible; null otherwise. */
     fun baroKpa(vs: VehicleState): Double? = vs.barometricPressure.takeIf { it in 60.0..115.0 }
 
-    /** Fresh CAN 0x0F8 gauge kPa, or null (never received / stale). */
+    /** Fresh CAN 0x0F8 gauge kPa (byte 5), or null (never received / stale). */
     fun canGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
         val at = vs.fieldLastUpdateMs[CAN_TAG] ?: return null
         if (nowMs - at !in 0L..CAN_FRESH_MS) return null
         return vs.boostKpa - BoostReading.STD_ATM_KPA
     }
 
-    /** Fresh TIP − measured baro, or null (stale, engine off / unknown, no baro, implausible decode). */
+    /** Fresh MAP 0xF40B − measured baro (kPa, negative = vacuum), or null (no MAP decode ≤ [MAP_FRESH_MS] old, no baro). */
+    fun mapGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
+        val at = vs.fieldLastUpdateMs[MapF40b.TAG] ?: return null
+        if (nowMs - at !in 0L..MAP_FRESH_MS) return null
+        val map = MapF40b.kpa(vs) ?: return null
+        val baro = baroKpa(vs) ?: return null
+        return map - baro
+    }
+
+    /** Boost as a boost / vacuum gauge reads it (the rule above), kPa; null when CAN 0x0F8 isn't fresh. */
+    fun manifoldGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
+        val can = canGaugeKpa(vs, nowMs) ?: return null
+        if (can > 0.0) return can
+        return mapGaugeKpa(vs, nowMs)?.takeIf { it < 0.0 } ?: 0.0
+    }
+
+    /** Fresh TIP − measured baro (pressure before the throttle; diagnostics only), or null (stale, engine off, no baro). */
     fun tipGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
         val at = vs.fieldLastUpdateMs[TIP_TAG] ?: return null
         if (nowMs - at !in 0L..TIP_FRESH_MS) return null
@@ -93,21 +110,12 @@ object BoostRule {
         return vs.tipActualKpa - baro
     }
 
-    /**
-     * The live pressure gauge (DRIVE, HUD, TRIP live readout, Custom Dashboard): TIP − measured baro only, shown as
-     * BOOST (ui.LiveBoostLabel; source stays [BoostSource.TIP_033E]), "—" when TIP isn't fresh. It never falls back to CAN 0x0F8 — a brief TIP polling gap must not flip the gauge to a
-     * different measurement. Fresh means [TIP_FRESH_MS], the same limit as recording (one missed reply, #357) and nothing
-     * longer: past it the gauge reads "—", never a held value. CAN 0x0F8 stays in recordings ([read]) and in the
-     * diagnostic report.
-     */
-    fun gauge(vs: VehicleState, nowMs: Long): BoostReading = BoostReading(BoostSource.TIP_033E, tipGaugeKpa(vs, nowMs))
+    /** The live boost gauge (DRIVE, HUD, TRIP live readout, Custom Dashboard): the same reading as [read]. */
+    fun gauge(vs: VehicleState, nowMs: Long): BoostReading = read(vs, nowMs)
 
-    /** The recorded reading (DriveRecorder points, knock events, perf runs): TIP, else CAN 0x0F8, with its source. */
-    fun read(vs: VehicleState, nowMs: Long): BoostReading {
-        tipGaugeKpa(vs, nowMs)?.let { return BoostReading(BoostSource.TIP_033E, it) }
-        canGaugeKpa(vs, nowMs)?.let { return BoostReading(BoostSource.CAN_0F8, it) }
-        return BoostReading.NONE
-    }
+    /** The boost reading (live and recorded: DriveRecorder points, knock events, perf runs) with its source, or none. */
+    fun read(vs: VehicleState, nowMs: Long): BoostReading =
+        manifoldGaugeKpa(vs, nowMs)?.let { BoostReading(BoostSource.MANIFOLD, it) } ?: BoostReading.NONE
 
     /**
      * A recorded drive's boost peak after reading [r] (DriveRecorder): the new (psi, source), or null when [r] doesn't
@@ -128,8 +136,8 @@ object BoostRule {
 /**
  * Session state of the boost rule (#207), app-level like [KnockSessionLog]; reset on every new connection, session
  * reset and demo change: the peak of each measurement (gauge kPa, whenever it is fresh), so a caption shows the peak
- * of the source it names — never one another source produced. Source changes of the recorded reading ([read], the rule
- * the recorder uses; the live gauge is TIP only) are logged as "recorded source A → B" (BOOST_SOURCE, at most one line per
+ * of the source it names — never one another source produced. Source changes of the reading ([read]: MANIFOLD or none)
+ * are logged as "recorded source A → B" (BOOST_SOURCE, at most one line per
  * [LOG_INTERVAL_MS], with the count of changes in between). Never persisted.
  */
 object BoostSession {
@@ -148,7 +156,7 @@ object BoostSession {
 
     fun read(vs: VehicleState, nowMs: Long): BoostReading = BoostRule.read(vs, nowMs)
 
-    /** The live gauge: TIP only ([BoostRule.gauge]). */
+    /** The live gauge ([BoostRule.gauge], the same reading as [read]). */
     fun gauge(vs: VehicleState, nowMs: Long): BoostReading = BoostRule.gauge(vs, nowMs)
 
     /** Peak gauge kPa for [source] this session, or null. */
@@ -162,6 +170,7 @@ object BoostSession {
         peak(BoostSource.CAN_0F8, can)
         peak(BoostSource.TIP_033E, tip)
         val r = read(vs, nowMs)
+        peak(BoostSource.MANIFOLD, r.gaugeKpa)
         noteSource(r.source, can, tip, nowMs)
         return r
     }
@@ -173,7 +182,7 @@ object BoostSession {
         if (previous == null) return                                    // first reading of the session
         if (lastLogMs?.let { nowMs - it < LOG_INTERVAL_MS } == true) { unlogged++; return }
         fun kpa(v: Double?) = v?.let { "%.1f kPa".format(java.util.Locale.ROOT, it) } ?: "not fresh"
-        // The recorded source (read(): TIP → CAN 0x0F8 → none), not what the live gauge shows: the gauge is TIP only (#207)
+        // The reading's source (read(): MANIFOLD, or none when CAN 0x0F8 isn't fresh)
         log("recorded source ${previous.name} → ${source.name} (TIP ${kpa(tip)}, CAN 0x0F8 ${kpa(can)})" +
             (if (unlogged > 0) " · $unlogged earlier change(s) not logged" else ""))
         lastLogMs = nowMs; unlogged = 0

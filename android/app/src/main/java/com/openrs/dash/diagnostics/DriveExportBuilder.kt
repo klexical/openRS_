@@ -289,7 +289,11 @@ internal object DriveExportBuilder {
         // unknown; a drive with no reading says so (never "0.0")
         appendLine("  Peak Boost  : " + when (val peak = com.openrs.dash.data.StoredBoost.drivePeak(drive)) {
             is com.openrs.dash.data.StoredBoost.Reading -> "${"%.1f".format(java.util.Locale.ROOT, peak.psi)} PSI (" +
-                (if (peak.source == com.openrs.dash.data.BoostSource.TIP_033E) "TIP 0x033E − baro" else "CAN 0x0F8") + ")"
+                when (peak.source) {
+                    com.openrs.dash.data.BoostSource.TIP_033E -> "TIP 0x033E − baro"
+                    com.openrs.dash.data.BoostSource.MANIFOLD -> "manifold: CAN 0x0F8 boost, vacuum MAP 0xF40B − baro"
+                    else -> "CAN 0x0F8"
+                } + ")"
             else -> if (drive.boostPolicy == null) "${"%.1f".format(java.util.Locale.ROOT, drive.peakBoostPsi)} PSI (source not recorded)"
                     else "— (no boost reading recorded)"
         })
@@ -299,6 +303,8 @@ internal object DriveExportBuilder {
             null -> "not recorded — this drive predates per-reading boost provenance (values as recorded)"
             "rc7-boost-v2" -> "per reading (rc7-boost-v2, development builds only): CAN 0x0F8 while fresh unless judged " +
                 "not tracking at full throttle, else TIP − measured baro; none → no reading"
+            com.openrs.dash.data.BoostRule.POLICY -> "per reading (${drive.boostPolicy}): manifold boost as a boost / vacuum " +
+                "gauge reads it: CAN 0x0F8 byte 5 while fresh, below zero MAP 0xF40B − measured baro; no fresh 0x0F8 → no reading"
             else -> "per reading (${drive.boostPolicy}): TIP 0x033E − measured baro while fresh, else CAN 0x0F8 while " +
                 "fresh; none → no reading"
         })

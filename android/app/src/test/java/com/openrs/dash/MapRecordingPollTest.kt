@@ -35,9 +35,9 @@ import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * #271, owner's final decision F1 ("Only while recording"): the production PCM poller sends MAP 0xF40B in the fast group while
- * its `mapPoll` input is true — CanDataService feeds it [MapF40b.pollActive] of the recorder's state (recording, not paused) —
- * and not at all otherwise; the input is read for every batch, so starting or stopping a drive switches it within one cycle.
+ * The production PCM poller sends MAP 0xF40B in the fast group while its `mapPoll` input is true, and not at all otherwise;
+ * the input is read for every batch. CanDataService feeds it [MapF40b.pollActive], which is always true since MAP became the
+ * vacuum side of boost (owner's decision "Boost and vacuum", replacing #271's F1 "Only while recording").
  * The recorder stores MAP only from a decode made during that drive, so no MAP is carried across a stop and a new start.
  * See MapRecordingOnlyTest for "no recording → no MAP" on the unchanged poller.
  */
@@ -68,18 +68,17 @@ class MapRecordingPollTest {
         assertEquals("not recording: no MAP request", 0, mapOff)
     }
 
-    @Test fun `the poll rule - recording yes, paused no, not recording no`() {
-        assertTrue(MapF40b.pollActive(DriveState(phase = DrivePhase.of(true, false))))
-        assertFalse("a paused drive stores no points", MapF40b.pollActive(DriveState(phase = DrivePhase.of(true, true))))
-        assertFalse(MapF40b.pollActive(DriveState(phase = DrivePhase.of(false, false))))
+    @Test fun `the poll rule - MAP is always polled, it is the vacuum side of boost`() {
+        assertTrue(MapF40b.pollActive())
     }
 
-    @Test fun `a paused recording sends no MAP`() = runTest {
+    @Test fun `with no drive recording the production poll input still sends MAP every cycle`() = runTest {
         val run = ReplayRun(this, ReplayFixture.load("at-rest-baseline.txt"), rpm = 3_000.0,
-            mapPoll = { MapF40b.pollActive(DriveState(phase = DrivePhase.of(true, true))) })
+            mapPoll = { MapF40b.pollActive() })
         advanceTimeBy(80_000L)
         val (tip, map) = counts(run.transport.writes)
-        assertTrue(tip >= 15); assertEquals(0, map)
+        assertTrue(tip >= 15)
+        assertTrue("MAP every cycle ($map MAP vs $tip TIP)", map >= tip / 2 - 1)
     }
 
     // ── the recorder across a stop and a new start ─────────────────────────

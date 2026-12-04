@@ -449,7 +449,7 @@ private fun TimerResultRow(
         Row(Modifier.fillMaxWidth()) {
             MiniReadout("LAUNCH", "${"%.0f".format(result.launchRpm)} RPM", Modifier.weight(1f))
             MiniReadout("PEAK RPM", "%.0f".format(result.peakRpm), Modifier.weight(1f))
-            // #207: named by its source (TIP first, as on the gauge); no reading during the run → "—"
+            // #207: named by its source (boost, as on the gauge); no reading during the run → "—"
             val peak = result.shownBoostPeak
             MiniReadout(if (peak?.first == com.openrs.dash.data.BoostSource.TIP_033E) "PEAK TIP" else "PEAK BOOST",
                 perfPeakBoostText(p, peak?.second), Modifier.weight(1f))

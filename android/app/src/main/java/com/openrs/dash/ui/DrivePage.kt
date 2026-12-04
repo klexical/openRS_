@@ -235,7 +235,7 @@ import kotlin.math.roundToInt
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 InstrumentHero(
-                    // TIP (throttle inlet − measured baro), always the same measurement on this gauge, named BOOST
+                    // Manifold boost / vacuum (BoostRule.gauge), always the same measurement on this gauge, named BOOST
                     label = liveGaugeLabel(boost), unit = boostLbl, value = boostVal,
                     icon = RsIcon.BOOST, iconTone = if (stale) IconTone.UNAVAILABLE else IconTone.NORMAL,
                     valueColor = Frost,

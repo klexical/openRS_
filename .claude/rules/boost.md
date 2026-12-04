@@ -12,38 +12,35 @@ paths:
 ---
 # openRS_ Known Gotchas — Boost / TIP rule (#207)
 
-- **Live pressure = `BoostSession.gauge(vs, nowMs)` = TIP only; recorded = `read()` (#207, policy `rc7-boost-v3`)**
-  - **Live:** DRIVE, HUD, TRIP live readouts and Custom Dashboard show TIP − measured baro or "—"; they never switch to CAN
-    0x0F8 in a TIP gap. Fresh = `BoostRule.TIP_FRESH_MS`, the same limit as `read()` (#357, #736) and nothing
-    longer; past it "—", never a held value. Freshness uses a wall clock (`wallClockMs()` in composables,
-    a 1 s tick in the HUD) — never `lastUpdate`. Peaks are per measurement (BoostSession), captions in the selected unit.
-    TIP cells / sweep chart / TARGET read vs measured baro; by-gear stats use stored baro or say std atm.
-  - **`read()` (recording, knock events, perf runs)** is a fixed order with **no inference between the channels** (the owner
-    rejected a vote on throttle; throttle is pedal on cars without 0x076): TIP − measured baro (TIP ≤ `BoostRule.TIP_FRESH_MS`: 2 recording
-    batches + the poller's reply window = 3.3 s, three missed TIP replies in a row since TIP is asked twice per batch (#357, #736), rpm > 400 on a CAN frame ≤ 2 s old, baro 60–115 kPa) labelled **TIP**; else CAN 0x0F8 (fresh) labelled **BOOST**; else none ("—",
-    recorded as source NONE). `boostKpa` is CAN 0x0F8 byte 5 + 101.325 (gauge, std-atm form, independent of baro) and is a
-    reading only once stamped (`boostKpa`, ≤ 3 s old); the 101.325 default is never a reading. The source is kept per point,
-    so a drive can hold CAN stretches the gauge showed as "—" (by design, stated in What's New / #207). BOOST_SOURCE logs
-    source changes (≤ 1 line / 10 s).
-  - **Stored:** drives store per-point source + baro and the peak's source; never infer them for old rows. Every reader of
-    recorded boost goes through `StoredBoost` (reading + source / legacy "source not recorded" / none): trend and compare
-    only within one kind, chart lines per source, map / RaceChrono / TrackAddict use the drive peak's source only;
-    bookmark / lap / perf-run boost has no source column → not shown or exported. VehicleState has no boost getters;
-    `withPeaksUpdated` doesn't touch `peakBoostPsi`.
+- **Live pressure = `BoostSession.gauge(vs, nowMs)` = `read()` = manifold boost (#846, policy `boost-v4-manifold`)**
+  - **The rule (owner's decision "Boost and vacuum"):** boost reads like an analog boost / vacuum gauge — manifold pressure
+    against outside air, source `MANIFOLD`, labelled **BOOST**. CAN 0x0F8 byte 5 while fresh (`boostKpa` stamp ≤
+    `BoostRule.CAN_FRESH_MS`); above 0 that value; at 0 (the byte has no vacuum) MAP 0xF40B − measured baro when MAP is
+    ≤ `BoostRule.MAP_FRESH_MS` old, baro is 60–115 kPa and the result is below 0; otherwise 0. No fresh 0x0F8 → no reading
+    ("—", recorded as NONE). TIP is never shown as boost: it reads the pressure before the throttle, far above the
+    manifold at part throttle (#846 has the export evidence). Live and recorded read the same rule; freshness uses a wall
+    clock (`wallClockMs()` in composables, a 1 s tick in the HUD) — never `lastUpdate`. Peaks are per source (BoostSession).
+  - **MAP is always polled** (`MapF40b.pollActive()`, fast group + engine-off sweep): it is the vacuum side. Its byte stops
+    at 255 kPa absolute, which a hard pull reaches, so it never supplies the positive side.
+  - **TIP stays recorded** (`tipActualKpa`, target, WGDC) for the boost sweep / by-gear stats, which compare TIP actual
+    with TIP desired, and TIP cells / sweep chart / TARGET read vs measured baro.
+  - **Stored:** drives store per-point source + baro and the peak's source; never infer them for old rows. Drives under
+    `rc7-boost-v3` hold TIP or CAN_0F8 points and keep showing them as recorded (TIP / BOOST). Every reader of recorded
+    boost goes through `StoredBoost` (reading + source / legacy "source not recorded" / none): trend and compare only within
+    one kind, chart lines per source, map / RaceChrono / TrackAddict use the drive peak's source only; bookmark / lap /
+    perf-run boost has no source column → not shown or exported. VehicleState has no boost getters; `withPeaksUpdated`
+    doesn't touch `peakBoostPsi`.
   - **Views:** TRIP chart pressure channels break at every unavailable / other-source sample, also after downsampling
     (`TimeSeriesMath.bucketValidity`); knock scatter draws only events of the axis's source; RaceChrono / TrackAddict carry
     NO pressure column (their only one is "Boost"); Sapphire mirrors the rule and converts plotted values / axes /
-    tooltips / peaks to the unit (`web/src/lib/boost.ts`).
-  - Which pressure byte 5 measures and TIP ≈ MAP at WOT are unverified on the car.
+    tooltips / peaks to the unit (`web/src/lib/boost.ts`; it must learn the `MANIFOLD` source name).
+  - Unverified on the car: whether byte 5 is referenced to measured baro or to standard atmosphere (#207; every export so
+    far is at one altitude), and MAP with the engine off (no export has it).
   - MAP 0xF40B follows only the cycle's first TIP; TIP's second request (#736) has none beside it, so a recorded point's
     TIP can be up to 0.75 s newer than its MAP. A TIP / MAP comparison (#271) uses steady readings, not one point.
-- **Live gauge name vs recorded source labels (#207)** — the live gauge (DRIVE hero, HUD, TRIP live readouts,
+- **Live gauge name vs recorded source labels (#207, #846)** — the live gauge (DRIVE hero, HUD, TRIP live readouts,
   Custom Dashboard `boostKpa`, incl. saved layouts that say "TIP") is labelled plain **BOOST** — no qualifier, subtitle or
-  help text (owner's direction; a "THROTTLE INLET" line was rejected) — via `liveGaugeLabel()` /
-  `dashCellLabel()` in `ui/BoostLabels.kt`. It names the *live* rule only: TIP 0x033E − measured baro,
-  TIP ≤ `BoostRule.TIP_FRESH_MS` (3.3 s, #357, #736), otherwise "—" — never CAN. Recorded / mixed-source views name each point's source (`read()`: **TIP** for
-  0x033E, **BOOST** for CAN 0x0F8 when TIP isn't current), and exports keep the source IDs. So "BOOST" means TIP live but
-  CAN 0x0F8 in a recorded drive — don't "unify" them by relabelling history or exports. Recorded views have no display-only
-  "BOOST (CAN)" label. The label is display only: no decode, scale, baro, freshness,
-  recording, export or schema change
+  help text (owner's direction) — via `liveGaugeLabel()` / `dashCellLabel()` in `ui/BoostLabels.kt`. Recorded views name
+  each point's source: **BOOST** for `MANIFOLD` and for CAN_0F8, **TIP** for 0x033E (older drives), and exports keep the
+  source IDs. Don't relabel history or exports to today's rule
 - **TIP is `raw / 128` kPa absolute** — 0x033E/0x0466 (DigiCluster, on-car verified). `/903.81` is the Ford-DID **psi** formula; using it hid TIP and starved BOOST SWEEP ([#198](https://github.com/klexical/openRS_/issues/198)). Do not reintroduce 903.81

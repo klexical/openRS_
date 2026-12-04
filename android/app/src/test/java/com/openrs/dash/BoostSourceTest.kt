@@ -33,6 +33,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * does), the drive-peak rule the recorder uses, and the export builders. Payloads from the 2026-10-28 drives: 0x0F8
  * byte 5 = 0 while TIP 0x033E read 158.20 kPa (raw 4F1A) at baro 96.5 kPa (0x090 byte 2 = C1).
  *
+ * #846: boost reads the manifold (source MANIFOLD): CAN 0x0F8 byte 5 above 0, vacuum from MAP 0xF40B − baro, TIP never.
+ * TIP keeps its own diagnostic reading ([BoostRule.tipGaugeKpa]) and peak.
+ *
  * Time: stamps are written with the real clock by the production code; the rule is then evaluated at explicit
  * later instants (`now + n`) — what a stalled link looks like to the 1 s UI clock.
  */
@@ -84,50 +87,51 @@ class BoostSourceTest {
         rpmFrame(baro = "C1")
         assertEquals(21.0, read().gaugeKpa!!, 1e-9)
         rpmFrame(baro = "B4")                                            // baro 90 kPa later (altitude)
-        assertEquals(BoostSource.CAN_0F8, read().source)
+        assertEquals(BoostSource.MANIFOLD, read().source)
         assertEquals(21.0, read().gaugeKpa!!, 1e-9)
     }
 
     @Test fun `stale CAN — no reading once 0x0F8 stops, recovers on the next frame`() {
         rpmFrame(); boostFrame(5)
         val t0 = now()
-        assertEquals(BoostSource.CAN_0F8, read(t0).source)
+        assertEquals(BoostSource.MANIFOLD, read(t0).source)
         assertEquals(BoostReading.NONE, read(t0 + BoostRule.CAN_FRESH_MS + 1_000))
         waitForStamp(); boostFrame(6)
         assertEquals(6.0, read().gaugeKpa!!, 1e-9)
     }
 
-    @Test fun `stalled traffic while connected — TIP expires on the wall clock, not lastUpdate`() {
-        rpmFrame(); tip(0x4F1A)                                          // no 0x0F8 on this link: TIP is the source
+    @Test fun `TIP alone is no boost reading, and TIP's own reading expires on the wall clock, not lastUpdate`() {
+        rpmFrame(); tip(0x4F1A)                                          // no 0x0F8 on this link
         val t0 = now()
-        assertEquals(BoostSource.TIP_033E, read(t0).source)
-        assertEquals(158.203 - 96.5, read(t0).gaugeKpa!!, 0.01)
+        assertEquals("TIP is the pressure before the throttle, never boost (#846)", BoostReading.NONE, read(t0))
+        assertEquals(158.203 - 96.5, BoostRule.tipGaugeKpa(state.value, t0)!!, 0.01)
         assertTrue(state.value.isConnected)
         // Nothing arrives for 3 s (adapter stalled, socket still open): before, lastUpdate froze with the TIP stamp
         // and TIP stayed "fresh" indefinitely
-        assertEquals(BoostReading.NONE, read(t0 + 3_000))
+        assertNull(BoostRule.tipGaugeKpa(state.value, t0 + 3_000))
     }
 
-    @Test fun `TIP needs measured baro, a running engine and a fresh decode`() {
+    @Test fun `TIP's diagnostic reading needs measured baro, a running engine and a fresh decode`() {
+        fun tipNow() = BoostRule.tipGaugeKpa(state.value, now())
         link.onCanFrame(0x090, hex("000000FF617D0000"), 50.0)          // baro byte 0 → not measured
         tip(0x4F1A)
-        assertEquals("no invented reference", BoostReading.NONE, read())
+        assertNull("no invented reference", tipNow())
         rpmFrame(baro = "C1"); tip(0x4F1A)
-        assertEquals(BoostSource.TIP_033E, read().source)
-        rpmFrame(rpm = "0000")                                           // engine off, TIP still within 2.5 s
-        assertEquals(BoostReading.NONE, read())
+        assertEquals(158.203 - 96.5, tipNow()!!, 0.01)
+        rpmFrame(rpm = "0000")                                           // engine off, TIP still within its limit
+        assertNull(tipNow())
         rpmFrame(); tip(0x4F1A)                                          // engine back, fresh decode → recovered
-        assertEquals(BoostSource.TIP_033E, read().source)
+        assertEquals(158.203 - 96.5, tipNow()!!, 0.01)
     }
 
-    @Test fun `fixed order — fresh TIP with the engine running is shown as TIP, CAN when TIP isn't fresh`() {
+    @Test fun `TIP far above baro with byte 5 at 0 reads 0 boost — the manifold, not the pressure before the throttle`() {
         rpmFrame(); boostFrame(0); tip(0x4F1A)
-        assertEquals(BoostSource.TIP_033E, read().source)                // both fresh: TIP, labelled TIP
-        assertEquals("TIP", read().source.label)
-        rpmFrame(rpm = "0000")                                           // engine off: TIP is no reading
-        assertEquals(BoostSource.CAN_0F8, read().source)
+        assertEquals(BoostSource.MANIFOLD, read().source)
         assertEquals(0.0, read().gaugeKpa!!, 1e-9)                       // a genuine 0 from CAN stays a reading
         assertEquals("BOOST", read().source.label)
+        rpmFrame(rpm = "0000")                                           // engine off: the same rule
+        assertEquals(BoostSource.MANIFOLD, read().source)
+        assertEquals(0.0, read().gaugeKpa!!, 1e-9)
     }
 
     @Test fun `no inference — full pedal, CAN 0 and TIP far above baro change nothing about either channel`() {
@@ -135,67 +139,65 @@ class BoostSourceTest {
         // 0x0F8 ≤ 5 kPa, twice) and kept that for the session. The order alone decides now.
         rpmFrame(); boostFrame(0); throttle(95)
         repeat(4) { tip(0x4F1A + it); rpmFrame(); boostFrame(0) }
-        assertEquals(BoostSource.TIP_033E, read().source)
+        assertEquals(BoostSource.MANIFOLD, read().source)
+        assertEquals(0.0, read().gaugeKpa!!, 1e-9)
         val later = now() + BoostRule.TIP_FRESH_MS + 100                 // TIP stops (e.g. a poll gap), CAN still fresh
         rpmFrame(); boostFrame(0)
         // CAN 0x0F8 still arriving at that time (a frame's stamp is throttled to 1 s per ID, so it is set here, #357)
         val canAtLater = state.value.copy(fieldLastUpdateMs = state.value.fieldLastUpdateMs + (BoostRule.CAN_TAG to later))
-        assertEquals(BoostSource.CAN_0F8, BoostSession.read(canAtLater, later).source)   // CAN again — never "marked" against
+        assertEquals(BoostSource.MANIFOLD, BoostSession.read(canAtLater, later).source)   // never "marked" against
         assertEquals(0.0, BoostSession.read(canAtLater, later).gaugeKpa!!, 1e-9)
         assertTrue(events.none { it.contains("not tracking") })
     }
 
-    @Test fun `the live gauge stays TIP through a TIP gap — "—", never CAN 0x0F8 — while the recording keeps CAN`() {
+    @Test fun `the live gauge and the recording read the same — a TIP gap changes neither`() {
         rpmFrame(); boostFrame(0); tip(0x4F1A)
         val g = BoostSession.gauge(state.value, now())
-        assertEquals(BoostSource.TIP_033E, g.source); assertEquals(158.203 - 96.5, g.gaugeKpa!!, 0.01)
+        assertEquals(BoostSession.read(state.value, now()), g)
+        assertEquals(BoostSource.MANIFOLD, g.source); assertEquals(0.0, g.gaugeKpa!!, 1e-9)
         val gap = now() + BoostRule.TIP_FRESH_MS + 100                   // TIP poll gap; CAN still arriving
-        rpmFrame(); boostFrame(0)
-        val gGap = BoostSession.gauge(state.value, gap)
-        assertEquals("the gauge keeps naming TIP", "TIP", gGap.source.label)
-        assertNull("no TIP reading → unavailable, not a held value", gGap.gaugeKpa)
         // CAN 0x0F8 still arriving at the gap's time (a frame's stamp is throttled to 1 s per ID, so it is set here, #357)
         val canAtGap = state.value.copy(fieldLastUpdateMs = state.value.fieldLastUpdateMs + (BoostRule.CAN_TAG to gap))
-        val recorded = BoostSession.read(canAtGap, gap)                   // what DriveRecorder stores for this point
-        assertEquals(BoostSource.CAN_0F8, recorded.source); assertEquals(0.0, recorded.gaugeKpa!!, 1e-9)
+        val gGap = BoostSession.gauge(canAtGap, gap)
+        assertEquals(BoostSession.read(canAtGap, gap), gGap)              // what DriveRecorder stores for this point
+        assertEquals(BoostSource.MANIFOLD, gGap.source); assertEquals(0.0, gGap.gaugeKpa!!, 1e-9)
     }
 
     @Test fun `source changes of the shown reading are logged, at most one line per interval`() {
         val s0 = now()
         BoostSession.onState(state.value, s0)                             // nothing fresh yet: NONE, first reading
         rpmFrame(); boostFrame(0)
-        BoostSession.onState(state.value, now())                          // NONE → CAN: logged
+        BoostSession.onState(state.value, now())                          // NONE → MANIFOLD: logged
         assertEquals(1, events.size)
-        assertTrue(events.single(), events.single().contains("NONE → CAN_0F8"))
-        tip(0x4F1A); rpmFrame()                                           // CAN → TIP within the interval: counted only
-        BoostSession.onState(state.value, now())
+        assertTrue(events.single(), events.single().contains("NONE → MANIFOLD"))
+        BoostSession.onState(state.value, now() + BoostRule.CAN_FRESH_MS + 1)   // CAN stale within the interval: counted only
         assertEquals(1, events.size)
-        val t = now() + BoostSession.LOG_INTERVAL_MS + BoostRule.TIP_FRESH_MS   // TIP stale by then, CAN received at t
+        val t = now() + BoostSession.LOG_INTERVAL_MS + BoostRule.CAN_FRESH_MS   // CAN received again at t
         BoostSession.onState(state.value.copy(fieldLastUpdateMs = state.value.fieldLastUpdateMs + (BoostRule.CAN_TAG to t)), t)
         assertEquals(2, events.size)
-        assertTrue(events.last(), events.last().contains("TIP_033E → CAN_0F8") && events.last().contains("1 earlier change"))
+        assertTrue(events.last(), events.last().contains("NONE → MANIFOLD") && events.last().contains("1 earlier change"))
     }
 
     @Test fun `the BOOST_SOURCE line names the recorded source, not a shown one (#207)`() {
-        // BoostSession.onState follows read() — the recording rule (TIP → CAN 0x0F8 → none) — while the live gauge is TIP only
-        // (gauge()), so a CAN source here is never what the gauge shows. The line must say so.
+        // BoostSession.onState follows read(), the recording rule; the line names it as the recorded source
         BoostSession.onState(state.value, now())
         rpmFrame(); boostFrame(0)
-        BoostSession.onState(state.value, now())                          // NONE → CAN_0F8
+        BoostSession.onState(state.value, now())                          // NONE → MANIFOLD
         val line = events.single()
-        assertTrue(line, line.startsWith("recorded source NONE → CAN_0F8"))
+        assertTrue(line, line.startsWith("recorded source NONE → MANIFOLD"))
         assertTrue(line, "shown" !in line)
     }
 
     @Test fun `peaks are per source — a caption never shows another source's peak`() {
         rpmFrame(); boostFrame(12)                                       // CAN peak 12 kPa
         waitForStamp(); boostFrame(0)
-        tip(0x4F1A); rpmFrame(); tip(0x4F00); rpmFrame()                 // → TIP source
+        tip(0x4F1A); rpmFrame(); tip(0x4F00); rpmFrame()                 // TIP far higher, kept apart
         val peaks = BoostSession.peaks.value
         assertEquals(12.0, peaks[BoostSource.CAN_0F8]!!, 1e-9)
+        assertEquals(12.0, peaks[BoostSource.MANIFOLD]!!, 1e-9)
         assertEquals(158.203 - 96.5, peaks[BoostSource.TIP_033E]!!, 0.01)
         val prefs = com.openrs.dash.ui.UserPrefs(boostUnit = "BAR")
-        assertEquals("PEAK ${"%.2f".format((158.203 - 96.5) * 0.14503773 * 0.0689476)}", com.openrs.dash.ui.boostPeakCaption(read(), prefs))
+        assertEquals("PEAK ${"%.2f".format(12.0 * 0.14503773 * 0.0689476)}", com.openrs.dash.ui.boostPeakCaption(read(), prefs))
         assertNull(com.openrs.dash.ui.boostPeakCaption(BoostReading.NONE, prefs))
     }
 
@@ -271,6 +273,7 @@ class BoostSourceTest {
         rpmFrame(); boostFrame(12)                                       // CAN peak 12 kPa, logged via LinkSession
         val vs = JSONObject(com.openrs.dash.diagnostics.DiagnosticReportBuilder.buildDetailJson("t")).getJSONObject("vehicleState")
         assertEquals(12.0, vs.getDouble("boostPeakCanGaugeKpa"), 1e-9)
+        assertEquals(12.0, vs.getDouble("boostPeakGaugeKpa"), 1e-9)       // the manifold rule's peak (#846)
         assertFalse("VehicleState.peakBoostPsi isn't updated any more — exporting it would read 0", vs.has("peakBoostPsi"))
         assertFalse(vs.has("boostPeakTipGaugeKpa"))
     }
