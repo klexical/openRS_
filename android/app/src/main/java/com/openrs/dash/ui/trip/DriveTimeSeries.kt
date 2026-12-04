@@ -68,7 +68,7 @@ import com.openrs.dash.ui.textMutedAlpha
  * @param sparse polled channel: no area fill, chip hidden when the drive has no valid data
  * @param breakOnInvalid pressure channels (#207): never bridge an unavailable / other-source sample, through downsampling
  */
-private data class Channel(
+internal data class Channel(
     val label: String,
     val color: @Composable () -> Color,
     val axis: String? = null,
@@ -90,7 +90,8 @@ internal fun boostChannelOf(p: DrivePointEntity): String? = when (val s = com.op
     com.openrs.dash.data.StoredBoost.Unavailable -> null
 }
 
-private val CHANNELS = listOf(
+/** TRIP chart channels; internal for TripBoostChannelTest (#846). */
+internal val CHANNELS = listOf(
     Channel("SPD",    { Accent }, valid = { it.speedReadingKph() != null }) { it.speedKph },  // none = no current speed (#515)
     Channel("RPM",    { Warn }, valid = { it.rpmReading() != null }) { it.rpm.toDouble() },   // none = no current reading (#722)
     // #207, #846: one line per measurement (boostChannelOf). A point with no reading, or another source's, is a gap —

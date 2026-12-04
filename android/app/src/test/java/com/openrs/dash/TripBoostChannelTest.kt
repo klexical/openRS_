@@ -1,7 +1,10 @@
 package com.openrs.dash
 
 import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.ui.trip.CHANNELS
 import com.openrs.dash.ui.trip.boostChannelOf
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -24,5 +27,14 @@ class TripBoostChannelTest {
         assertEquals("BOOST", boostChannelOf(pt(null)))                  // recorded before sources were stored
         assertEquals("TIP", boostChannelOf(pt("TIP_033E")))
         assertNull(boostChannelOf(pt("NONE")))
+    }
+
+    @Test fun `the chart's BOOST channel takes a manifold point and its TIP channel does not`() {
+        val boost = CHANNELS.single { it.label == "BOOST" }
+        val tip = CHANNELS.single { it.label == "TIP" }
+        assertTrue(boost.valid(pt("MANIFOLD")))
+        assertFalse(tip.valid(pt("MANIFOLD")))
+        assertTrue(tip.valid(pt("TIP_033E")))
+        assertFalse(boost.valid(pt("NONE")))
     }
 }
