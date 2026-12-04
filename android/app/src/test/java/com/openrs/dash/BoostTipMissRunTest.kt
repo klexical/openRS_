@@ -20,6 +20,8 @@ import org.junit.Test
  * TIP → CAN 0x0F8 → TIP 32 times. TIP is now sent twice per engine-running batch, so the limit (still 2 batches + the reply
  * window, below the recorder's 4 s, #279) covers three missed TIP replies in a row on a link that paces by the gap
  * (Bluetooth GATT 13, the case seen). Built from the real schedule; replies arrive 60 ms after their request.
+ * #846: boost reads the manifold now, not TIP; the limit holds TIP's own diagnostic reading, and the recorded source
+ * stays MANIFOLD through any TIP miss.
  */
 class BoostTipMissRunTest {
     private val replyMs = 60L
@@ -43,21 +45,21 @@ class BoostTipMissRunTest {
         fieldLastUpdateMs = mapOf(BoostRule.TIP_TAG to tipAt, BoostRule.CAN_TAG to now),
     )
 
-    /** The recorded source at every 50 ms between the answered replies around a run of [misses] lost TIP replies. */
-    private fun sourcesAcrossMissRun(recording: Boolean, misses: Int): Set<BoostSource> {
+    /** Whether TIP's reading is fresh at every 50 ms between the answered replies around a run of [misses] lost TIP replies. */
+    private fun tipFreshAcrossMissRun(recording: Boolean, misses: Int): Set<Boolean> {
         val tips = tipRequestTimes(recording, batches = 8)
         val first = 4                                                // a steady state, away from the start
         val answered = tips[first] + replyMs
         val next = tips[first + misses + 1] + replyMs
-        return (answered..next step 50L).map { now -> BoostRule.read(vs(tipAt = answered, now = now), now).source }.toSet()
+        return (answered..next step 50L).map { now -> BoostRule.tipGaugeKpa(vs(tipAt = answered, now = now), now) != null }.toSet()
     }
 
-    @Test fun `while recording, one, two or three missed TIP replies in a row keep the recorded source on TIP`() {
-        for (k in 1..3) assertEquals("$k missed", setOf(BoostSource.TIP_033E), sourcesAcrossMissRun(recording = true, misses = k))
+    @Test fun `with MAP in the batch, one, two or three missed TIP replies in a row keep TIP's reading fresh`() {
+        for (k in 1..3) assertEquals("$k missed", setOf(true), tipFreshAcrossMissRun(recording = true, misses = k))
     }
 
-    @Test fun `not recording, one, two or three missed TIP replies in a row keep the source on TIP`() {
-        for (k in 1..3) assertEquals("$k missed", setOf(BoostSource.TIP_033E), sourcesAcrossMissRun(recording = false, misses = k))
+    @Test fun `without MAP in the batch, one, two or three missed TIP replies in a row keep TIP's reading fresh`() {
+        for (k in 1..3) assertEquals("$k missed", setOf(true), tipFreshAcrossMissRun(recording = false, misses = k))
     }
 
     @Test fun `the limit stays below the recorder's own 4 s limit for polled values (#279)`() {
@@ -85,7 +87,7 @@ class BoostTipMissRunTest {
             if (now % 1_000L == 0L) sources += s
             now += 20L
         }
-        assertEquals(setOf(BoostSource.TIP_033E), sources)
+        assertEquals(setOf(BoostSource.MANIFOLD), sources)
         assertTrue(events.toString(), events.isEmpty())
     }
 }

@@ -263,6 +263,7 @@ internal object DiagnosticReportBuilder {
             appendLine("  Boost      : " + (boost.gaugeKpa?.let { "%.1f kPa gauge (%.1f PSI), source %s".format(it, it * 0.14503773, boost.source.name) }
                 ?: "no fresh source") + " · policy ${com.openrs.dash.data.BoostRule.POLICY}")
             appendLine("  Boost src  : CAN 0x0F8 ${"%.0f".format(vs.boostKpa - 101.325)} kPa gauge (received ${age("boostKpa")}) · " +
+                "MAP ${com.openrs.dash.data.MapF40b.kpa(vs)?.let { "%.0f".format(it) } ?: "—"} kPa abs (decoded ${age(com.openrs.dash.data.MapF40b.TAG)}) · " +
                 "TIP ${"%.1f".format(vs.tipActualKpa)} kPa abs (decoded ${age("tipActualKpa")}) · baro ${"%.1f".format(vs.barometricPressure)} kPa")
             appendLine("  Coolant    : ${"%.0f".format(vs.coolantTempC)} °C")
             appendLine("  Oil Temp   : ${"%.0f".format(vs.oilTempC)} °C  (0x0F8 byte 7 − 60, #229)")
@@ -1084,6 +1085,7 @@ internal fun VehicleState.toJsonObject(nowMs: Long = System.currentTimeMillis())
         put("lcProbeSource", lc.PROBE_SOURCE)
     })
     // #207: session boost peaks per measurement (gauge kPa); VehicleState has no boost peak (#199 removed the unused field)
+    com.openrs.dash.data.BoostSession.peakKpa(com.openrs.dash.data.BoostSource.MANIFOLD)?.let { put("boostPeakGaugeKpa", it) }
     com.openrs.dash.data.BoostSession.peakKpa(com.openrs.dash.data.BoostSource.CAN_0F8)?.let { put("boostPeakCanGaugeKpa", it) }
     com.openrs.dash.data.BoostSession.peakKpa(com.openrs.dash.data.BoostSource.TIP_033E)?.let { put("boostPeakTipGaugeKpa", it) }
     put("peakRpm", session.peakRpm)

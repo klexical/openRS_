@@ -84,7 +84,7 @@ object DemoSimulator {
         "rduTempC", "awdClutchTempL", "awdClutchTempR", "transOilTempC",
         "awdReqTorqueL", "awdReqTorqueR", "awdDmdPressure", "awdPumpCurrent",
         "awdClutchCurL", "awdClutchCurR", "awdClutchPressureL", "awdClutchPressureR",
-        "rduEnabled", "pdcEnabled", "fengEnabled",
+        "rduEnabled", "pdcEnabled", "fengEnabled", com.openrs.dash.data.MapF40b.TAG,
     )
 
     fun link(scenario: DemoScenario, tSec: Double): DemoLink {
@@ -401,7 +401,10 @@ object DemoSimulator {
         val obd = !recovering
         return cur.copy(
             rpm = m.rpm, coolantTempC = m.coolantC, oilTempC = m.oilC, intakeTempC = m.intakeC,
-            boostKpa = m.boostKpa, throttlePct = tps, throttleHasSource = true,
+            // CAN 0x0F8 byte 5 has no vacuum (reads 0 at or below outside air); MAP 0xF40B carries it, 1 byte (≤ 255 kPa)
+            boostKpa = max(m.boostKpa, 101.325), throttlePct = tps, throttleHasSource = true,
+            genericValues = if (obd) cur.genericValues + (com.openrs.dash.data.MapF40b.TAG to
+                Math.round(m.boostKpa.coerceIn(0.0, com.openrs.dash.data.MapF40b.SATURATED_KPA)).toDouble()) else cur.genericValues,
             accelPedalPct = tps, torqueAtTrans = m.torqueNm,
             calcLoad = load, shortFuelTrim = 1.8 * sin(m.rpm / 300 + m.speedKph / 10),
             longFuelTrim = m.ltft, timingAdvance = timing, fuelRailPressure = 480 + 40 * load / 100,

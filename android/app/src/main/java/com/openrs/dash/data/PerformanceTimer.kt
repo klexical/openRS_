@@ -34,10 +34,9 @@ object PerformanceTimer {
         val boostPeaks: Map<BoostSource, Double> = emptyMap(),
         val launchRpm: Double = 0.0
     ) {
-        /** The peak shown for the run: TIP if it read, else CAN 0x0F8 (the gauge's order), with its source. */
+        /** The peak shown for the run: boost ([BoostSource.MANIFOLD], the gauge's reading) with its source, or none. */
         val shownBoostPeak: Pair<BoostSource, Double>? get() =
-            boostPeaks[BoostSource.TIP_033E]?.let { BoostSource.TIP_033E to it }
-                ?: boostPeaks[BoostSource.CAN_0F8]?.let { BoostSource.CAN_0F8 to it }
+            boostPeaks[BoostSource.MANIFOLD]?.let { BoostSource.MANIFOLD to it }
     }
 
     private val _state = MutableStateFlow(State.IDLE)

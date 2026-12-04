@@ -216,8 +216,9 @@ class PerformanceTimerTest {
     }
 
     @Test
-    fun `no boost reading during the run is no peak — never 0 — and TIP and CAN peaks stay apart`() {
-        // #207: before, a run whose launch sample had no reading started its peak at 0 and CAN / TIP shared one max
+    fun `no boost reading during the run is no peak — never 0 — and each source keeps its own peak, boost shown (#846)`() {
+        // #207: before, a run whose launch sample had no reading started its peak at 0 and CAN / TIP shared one max.
+        // #846: the run's shown peak is the manifold boost (the rule's one source); a TIP peak is kept apart, never shown
         val none = com.openrs.dash.data.BoostReading.NONE
         PerformanceTimer.arm()
         PerformanceTimer.onSpeedUpdate(3.1, 4000.0, none)
@@ -226,16 +227,19 @@ class PerformanceTimerTest {
         assertEquals(null, PerformanceTimer.result.value!!.shownBoostPeak)
         assertTrue(PerformanceTimer.result.value!!.boostPeaks.isEmpty())
 
-        val tip = { psi: Double -> com.openrs.dash.data.BoostReading(com.openrs.dash.data.BoostSource.TIP_033E, psi / com.openrs.dash.data.BoostReading.KPA_TO_PSI) }
+        val src = { s: com.openrs.dash.data.BoostSource -> { psi: Double -> com.openrs.dash.data.BoostReading(s, psi / com.openrs.dash.data.BoostReading.KPA_TO_PSI) } }
+        val tip = src(com.openrs.dash.data.BoostSource.TIP_033E)
+        val manifold = src(com.openrs.dash.data.BoostSource.MANIFOLD)
         PerformanceTimer.arm()
         PerformanceTimer.onSpeedUpdate(3.1, 4000.0, can(0.0))           // genuine 0 from CAN
         PerformanceTimer.onSpeedUpdate(50.0, 6000.0, tip(9.0))
-        PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(0.0))
+        PerformanceTimer.onSpeedUpdate(97.0, 6500.0, manifold(2.0))
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, tip(8.0))
         val r = PerformanceTimer.result.value!!
         assertEquals(0.0, r.boostPeaks[com.openrs.dash.data.BoostSource.CAN_0F8]!!, 1e-9)
         assertEquals(9.0, r.boostPeaks[com.openrs.dash.data.BoostSource.TIP_033E]!!, 1e-6)
-        assertEquals(com.openrs.dash.data.BoostSource.TIP_033E, r.shownBoostPeak!!.first)
+        assertEquals(com.openrs.dash.data.BoostSource.MANIFOLD, r.shownBoostPeak!!.first)
+        assertEquals(2.0, r.shownBoostPeak!!.second, 1e-6)
     }
 
     @Test

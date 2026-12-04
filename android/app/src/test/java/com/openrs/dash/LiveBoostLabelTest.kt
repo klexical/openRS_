@@ -28,10 +28,11 @@ import org.junit.Test
 import java.io.File
 
 /**
- * #207 — the live gauge's name (plain BOOST, nothing under it) on the consumer paths, with the reading itself unchanged: CAN
- * frames through [LinkSession.onCanFrame], TIP through the PCM parser and [ObdMerge], then what DRIVE / TRIP / HUD /
- * Custom Dashboard read ([BoostSession.gauge], [resolveValue], the HUD format). Payloads as in BoostSourceTest: TIP
- * 0x033E raw 4F1A = 158.20 kPa at baro 96.5 kPa (0x090 byte 2 = C1) → 61.7 kPa ≈ 8.9 psi.
+ * #207, #846 — the live gauge's name (plain BOOST, nothing under it) on the consumer paths, and its value: manifold boost
+ * (CAN 0x0F8 byte 5 above 0), never TIP. CAN frames through [LinkSession.onCanFrame], TIP through the PCM parser and
+ * [ObdMerge], then what DRIVE / TRIP / HUD / Custom Dashboard read ([BoostSession.gauge], [resolveValue], the HUD
+ * format). TIP 0x033E raw 4F1A = 158.20 kPa at baro 96.5 kPa (0x090 byte 2 = C1) would read 8.9 psi; byte 5 = 0x14 is
+ * 20 kPa ≈ 2.9 psi.
  */
 class LiveBoostLabelTest {
     private fun hex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
@@ -65,49 +66,47 @@ class LiveBoostLabelTest {
     private fun now() = System.currentTimeMillis()
     private fun gauge(at: Long = now()) = BoostSession.gauge(state.value, at)
     private fun shown(at: Long = now()) = gauge(at).gaugeKpa?.let { prefs.displayGauge(it).first }
+    private fun waitForStamp() = Thread.sleep(CanDecoder.CAN_STAMP_THROTTLE_MS + 20)
 
-    @Test fun `normal, stale and recovered — the caption stays BOOST, the value follows TIP alone`() {
+    @Test fun `normal, stale and recovered — the caption stays BOOST, the value follows byte 5, never TIP`() {
         rpmFrame(); boostFrame(0); tip(0x4F1A)
         assertEquals(live, liveGaugeLabel(gauge()))
-        assertEquals(158.203 - 96.5, gauge().gaugeKpa!!, 0.01)
-        assertEquals("8.9", shown())
-        val gap = now() + BoostRule.TIP_FRESH_MS + 100                   // TIP poll gap, CAN 0x0F8 still arriving
-        rpmFrame(); boostFrame(0)
-        assertNull("stale → \"—\", never CAN 0x0F8 in its place", shown(gap))
+        assertEquals("TIP far above baro, byte 5 at 0: no boost", 0.0, gauge().gaugeKpa!!, 1e-9)
+        boostFrame(0x14)
+        assertEquals("2.9", shown())
+        val gap = now() + BoostRule.CAN_FRESH_MS + 100                   // 0x0F8 stops
+        assertNull("stale → \"—\", never TIP in its place", shown(gap))
         assertEquals("the caption doesn't flip with freshness", live, liveGaugeLabel(gauge(gap)))
-        rpmFrame(); tip(0x4F1A)                                          // recovered
-        assertEquals("8.9", shown())
+        waitForStamp(); boostFrame(0x14)                                 // recovered
+        assertEquals("2.9", shown())
         assertEquals(live, liveGaugeLabel(gauge()))
     }
 
-    @Test fun `the live name doesn't change provenance — TIP readings stay TIP, CAN 0x0F8 keeps its own label`() {
-        rpmFrame(); boostFrame(0); tip(0x4F1A)
-        val tipRead = BoostSession.read(state.value, now())
-        assertEquals(BoostSource.TIP_033E, tipRead.source)
-        assertEquals("recorded / exported name unchanged", "TIP", tipRead.source.label)
-        rpmFrame(rpm = "0000")                                           // engine off: the recorder reads CAN 0x0F8
-        val canRead = BoostSession.read(state.value, now())
-        assertEquals(BoostSource.CAN_0F8, canRead.source)
-        assertEquals(0.0, canRead.gaugeKpa!!, 1e-9)                      // a genuine CAN 0 is still a reading
-        assertEquals("BOOST", liveGaugeLabel(canRead))                    // CAN_0F8's own label, as recorded
-        assertNull("the live gauge shows no CAN value", gauge().gaugeKpa)
+    @Test fun `the live gauge is the recorded reading — MANIFOLD reads BOOST, older TIP points keep TIP`() {
+        rpmFrame(); boostFrame(0x14); tip(0x4F1A)
+        val r = BoostSession.read(state.value, now())
+        assertEquals(gauge(), r)
+        assertEquals(BoostSource.MANIFOLD, r.source)
+        assertEquals("BOOST", r.source.label)
+        assertEquals("BOOST", liveGaugeLabel(r))
+        assertEquals("recorded / exported name of older drives unchanged", "TIP", BoostSource.TIP_033E.label)
     }
 
-    @Test fun `Custom Dashboard — saved TIP, older BOOST and new cells all read BOOST, values unchanged`() {
-        rpmFrame(); tip(0x4F1A)
+    @Test fun `Custom Dashboard — saved TIP, older BOOST and new cells all read BOOST, values from byte 5`() {
+        rpmFrame(); boostFrame(0x14); tip(0x4F1A)
         val saved = listOf(DashCell("boostKpa", "hero", "TIP"), DashCell("boostKpa", "number", "BOOST"),
             defaultCellFor("boostKpa")!!)
         for (cell in saved) {
             assertEquals("BOOST", dashCellLabel(cell))
-            assertEquals("8.9", resolveValue(state.value, prefs, cell, now()).first)
+            assertEquals("2.9", resolveValue(state.value, prefs, cell, now()).first)
         }
-        assertEquals("— —", resolveValue(state.value, prefs, saved[0], now() + BoostRule.TIP_FRESH_MS + 100).first)
+        assertEquals("— —", resolveValue(state.value, prefs, saved[0], now() + BoostRule.CAN_FRESH_MS + 100).first)
         val tipActual = DashCell("tipActualKpa", "number", "TIP ACTUAL")    // technical cell keeps its name
         assertEquals("TIP ACTUAL", dashCellLabel(tipActual))
     }
 
     @Test fun `a genuine 0 stays 0, not unavailable`() {
-        rpmFrame(); tip(0x3040)                                          // 96.5 kPa abs = measured baro
+        rpmFrame(); boostFrame(0)                                        // byte 5 at 0, no MAP reply yet
         assertEquals(0.0, gauge().gaugeKpa!!, 1e-9)
         assertEquals(prefs.displayGauge(0.0).first, resolveValue(state.value, prefs, DashCell("boostKpa", "hero", "TIP"), now()).first)
         assertEquals(live, liveGaugeLabel(gauge()))
@@ -117,8 +116,8 @@ class LiveBoostLabelTest {
         val res = File("src/main/res/values/strings.xml").readText()
         val fmt = Regex("""<string name="hud_boost">([^<]*)</string>""").find(res)!!.groupValues[1]
         assertEquals("BOOST: %1\$s %2\$s", fmt)
-        rpmFrame(); tip(0x4F1A)
+        rpmFrame(); boostFrame(0x14)
         val (v, u) = prefs.displayGauge(gauge().gaugeKpa!!)
-        assertEquals("BOOST: 8.9 psi", String.format(fmt, v, u))   // one spelling (#464)
+        assertEquals("BOOST: 2.9 psi", String.format(fmt, v, u))   // one spelling (#464)
     }
 }

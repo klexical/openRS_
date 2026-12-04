@@ -26,9 +26,9 @@ Comment only on lines the diff adds or changes, once per finding, with the file 
 
 ## Boost (#207)
 
-- Live boost readouts use `BoostSession.gauge(vs, nowMs)` (TIP only, or "—"); recorded values use `read()`. No fallback to
-  CAN 0x0F8 in a TIP gap, no held value, freshness by wall clock. `.claude/rules/boost.md`, "Live pressure =",
-  "Live gauge name vs recorded source labels".
+- Live boost readouts use `BoostSession.gauge(vs, nowMs)` and recorded values `read()`, the same manifold rule (CAN 0x0F8
+  byte 5, vacuum from MAP 0xF40B − measured baro, or "—"); TIP is never shown as boost. No held value, freshness by wall
+  clock. `.claude/rules/boost.md`, "Live pressure =", "Live gauge name vs recorded source labels".
 - TIP is `raw / 128` kPa absolute; `/903.81` is a psi formula and is not reintroduced. `.claude/rules/boost.md`,
   "TIP is `raw / 128` kPa absolute".
 
