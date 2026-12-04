@@ -117,6 +117,19 @@ export function DrivesPage() {
     onEndEdit: () => endEdit(d.id),
   })
 
+  // the welcome panel's sample (#843): made-up data through the normal import, then named so nobody takes it for a drive
+  const trySample = async () => {
+    setMessage(null)
+    try {
+      const { sampleDriveFile, SAMPLE_DRIVE_NAME } = await import('../../lib/sampleDrive')
+      await startImport([await sampleDriveFile()])
+      const id = useStore.getState().newIds[0]
+      if (id) await rename(id, SAMPLE_DRIVE_NAME)
+    } catch (err) {
+      console.warn('[Sapphire] Could not open the sample drive:', err)
+      setMessage("Couldn't open the sample drive. Try again.")
+    }
+  }
   const counts = drives.reduce((n, d) => ({ drives: n.drives + (d.hasDrive ? 1 : 0), sessions: n.sessions + (d.hasDrive ? 0 : 1) }), { drives: 0, sessions: 0 })
   return (
     <section className="a-page" aria-labelledby="drives-title" aria-busy={!loaded}>
@@ -148,10 +161,21 @@ export function DrivesPage() {
           <div className="old-view"><CompareScreen /></div>
         </div>
       ) : loaded && drives.length === 0 ? (
-        <div className="a-empty">
-          <p>No drives stored in this browser yet.</p>
-          <p>The ZIP comes from the openRS_ app on your phone: export a drive, or share a diagnostic snapshot, and import that file here.</p>
-          <button type="button" className="a-btn primary" onClick={chooseFiles} disabled={importing}>Import</button>
+        <div className="a-empty a-welcome">
+          <h2>Welcome to Sapphire</h2>
+          <p>Sapphire shows drives recorded by the openRS_ app: the route, charts of every reading, and the highs and
+            lows. Your drives are kept in this browser only.</p>
+          <ol className="a-howto">
+            <li><span><b>Record</b> a drive with the openRS_ app on your phone.</span></li>
+            <li><span><b>Export</b> it from the app as a ZIP file.</span></li>
+            <li><span><b>Import</b> the ZIP here, or drop it anywhere on this page.</span></li>
+          </ol>
+          <div className="a-welcome-actions">
+            <button type="button" className="a-btn primary" onClick={chooseFiles} disabled={importing}>Import</button>
+            <button type="button" className="a-btn" disabled={importing} onClick={() => void trySample()}>Try a sample drive</button>
+            <a className="a-btn" href="https://github.com/klexical/openRS_#choose-a-release">Get the app</a>
+          </div>
+          <p className="a-meta">The sample drive is made-up data, not from a car. Delete it like any other drive.</p>
         </div>
       ) : loaded ? (
         <>

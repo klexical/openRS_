@@ -165,7 +165,7 @@ describe('#384 ticket 04: quick filters', () => {
     fireEvent.click(within(root).getByRole('button', { name: /With warnings/ }))
     expect(rowNames(root)).toEqual([])
     expect(root.textContent).toMatch(/No drives match/)
-    expect(root.textContent).not.toMatch(/The ZIP comes from/)        // not the empty state
+    expect(root.textContent).not.toMatch(/Welcome to Sapphire/)        // not the empty state
     fireEvent.click(within(root).getByRole('button', { name: /Clear the search and filters/ }))
     expect(rowNames(root)).toHaveLength(DRIVES.length)
   })
