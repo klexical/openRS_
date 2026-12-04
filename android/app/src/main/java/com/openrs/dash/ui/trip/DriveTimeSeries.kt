@@ -79,14 +79,24 @@ private data class Channel(
     val extract: (DrivePointEntity) -> Double
 )
 
+/**
+ * The TRIP chart line a recorded boost point belongs to, read through [StoredBoost]: "BOOST" for manifold boost
+ * (MANIFOLD, #846), CAN 0x0F8 and values recorded before sources were stored (one drive holds only one of them: a drive
+ * records under one rule); "TIP" for 0x033E (older drives); null for no reading.
+ */
+internal fun boostChannelOf(p: DrivePointEntity): String? = when (val s = com.openrs.dash.data.StoredBoost.point(p)) {
+    is com.openrs.dash.data.StoredBoost.Legacy -> "BOOST"
+    is com.openrs.dash.data.StoredBoost.Reading -> if (s.source == com.openrs.dash.data.BoostSource.TIP_033E) "TIP" else "BOOST"
+    com.openrs.dash.data.StoredBoost.Unavailable -> null
+}
+
 private val CHANNELS = listOf(
     Channel("SPD",    { Accent }, valid = { it.speedReadingKph() != null }) { it.speedKph },  // none = no current speed (#515)
     Channel("RPM",    { Warn }, valid = { it.rpmReading() != null }) { it.rpm.toDouble() },   // none = no current reading (#722)
-    // #207: one line per measurement — CAN 0x0F8 (BOOST; also points recorded before sources were stored, as
-    // recorded) and TIP − baro (TIP). A point with no reading, or another source's, is a gap — never 0, never joined.
-    Channel("BOOST",  { Ok }, axis = "boost", breakOnInvalid = true,
-        valid = { it.boostSource == null || it.boostSource == "CAN_0F8" }) { it.boostPsi },
-    Channel("TIP",    { Accent }, axis = "boost", breakOnInvalid = true, valid = { it.boostSource == "TIP_033E" }) { it.boostPsi },
+    // #207, #846: one line per measurement (boostChannelOf). A point with no reading, or another source's, is a gap —
+    // never 0, never joined.
+    Channel("BOOST",  { Ok }, axis = "boost", breakOnInvalid = true, valid = { boostChannelOf(it) == "BOOST" }) { it.boostPsi },
+    Channel("TIP",    { Accent }, axis = "boost", breakOnInvalid = true, valid = { boostChannelOf(it) == "TIP" }) { it.boostPsi },
     Channel("OIL",    { Orange }, valid = { it.oilTempC > -90.0 }) { it.oilTempC },  // -99 = not yet received
     Channel("G-LAT",  { Frost }, valid = { it.lateralGReading() != null }) { it.lateralG },
     Channel("THRTL",  { Dim }, valid = { it.throttleReading() != null }) { it.throttlePct },
