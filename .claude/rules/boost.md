@@ -16,7 +16,8 @@ paths:
   - **The rule (owner's decision "Boost and vacuum"):** boost reads like an analog boost / vacuum gauge — manifold pressure
     against outside air, source `MANIFOLD`, labelled **BOOST**. CAN 0x0F8 byte 5 while fresh (`boostKpa` stamp ≤
     `BoostRule.CAN_FRESH_MS`); above 0 that value; at 0 (the byte has no vacuum) MAP 0xF40B − measured baro when MAP is
-    ≤ `BoostRule.MAP_FRESH_MS` old, baro is 60–115 kPa and the result is below 0; otherwise 0. No fresh 0x0F8 → no reading
+    ≤ `BoostRule.MAP_FRESH_MS` old, baro is 60–115 kPa and the result is more than one MAP step (1 kPa,
+    `VACUUM_DEADBAND_KPA`, the rounding of MAP's whole kPa against baro's half kPa) below 0; otherwise 0. No fresh 0x0F8 → no reading
     ("—", recorded as NONE). TIP is never shown as boost: it reads the pressure before the throttle, far above the
     manifold at part throttle (#846 has the export evidence). Live and recorded read the same rule; freshness uses a wall
     clock (`wallClockMs()` in composables, a 1 s tick in the HUD) — never `lastUpdate`. Peaks are per source (BoostSession).
@@ -34,6 +35,8 @@ paths:
     (`TimeSeriesMath.bucketValidity`); knock scatter draws only events of the axis's source; RaceChrono / TrackAddict carry
     NO pressure column (their only one is "Boost"); Sapphire mirrors the rule and converts plotted values / axes /
     tooltips / peaks to the unit (`web/src/lib/boost.ts`; it must learn the `MANIFOLD` source name).
+  - **Zero point:** byte 5 read about 4 kPa (0.6 psi) below MAP − baro under boost in the exports (#846), so the gauge
+    can hold 0 for the first few kPa above outside air before byte 5 rises. That is the byte's own zero, not a fault (#207).
   - Unverified on the car: whether byte 5 is referenced to measured baro or to standard atmosphere (#207; every export so
     far is at one altitude), and MAP with the engine off (no export has it).
   - MAP 0xF40B follows only the cycle's first TIP; TIP's second request (#736) has none beside it, so a recorded point's

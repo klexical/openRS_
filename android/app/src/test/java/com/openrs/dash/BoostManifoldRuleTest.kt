@@ -71,6 +71,16 @@ class BoostManifoldRuleTest {
         assertEquals(22.0 - 97.0, BoostSession.read(state.value, now()).gaugeKpa!!, 1e-9)
     }
 
+    @Test fun `engine off - MAP's 1 kPa steps against baro's 0,5 kPa steps read 0, not a made-up vacuum`() {
+        rpmFrame(rpm = "0000"); boostFrame(0)
+        map(96)                                                         // 96 vs 97.0: one MAP step below baro
+        assertEquals(0.0, gauge().gaugeKpa!!, 1e-9)
+        map(97)
+        assertEquals(0.0, gauge().gaugeKpa!!, 1e-9)
+        map(95)                                                         // more than one step below: real vacuum
+        assertEquals(95.0 - 97.0, gauge().gaugeKpa!!, 1e-9)
+    }
+
     @Test fun `under boost - CAN byte 5, never TIP`() {
         rpmFrame(); boostFrame(140); tip(97.0 + 165.0); map(238)
         assertEquals(140.0, gauge().gaugeKpa!!, 1e-9)

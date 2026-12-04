@@ -71,6 +71,11 @@ object BoostRule {
      * missed request's slot, as TIP (3.3 s): one lost MAP reply never blanks the vacuum side.
      */
     val MAP_FRESH_MS: Long = TIP_FRESH_MS
+    /**
+     * MAP 0xF40B is whole kPa and baro 0x090 half kPa, so MAP − baro is off by up to 0.75 kPa from rounding alone: a
+     * difference within one MAP step (1 kPa) is no vacuum, and reads 0 (engine off, MAP at outside air).
+     */
+    const val VACUUM_DEADBAND_KPA = 1.0
     const val LINK_FRESH_MS = 2_000L
     const val ENGINE_RUNNING_RPM = 400.0
 
@@ -97,7 +102,7 @@ object BoostRule {
     fun manifoldGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
         val can = canGaugeKpa(vs, nowMs) ?: return null
         if (can > 0.0) return can
-        return mapGaugeKpa(vs, nowMs)?.takeIf { it < 0.0 } ?: 0.0
+        return mapGaugeKpa(vs, nowMs)?.takeIf { it < -VACUUM_DEADBAND_KPA } ?: 0.0
     }
 
     /** Fresh TIP − measured baro (pressure before the throttle; diagnostics only), or null (stale, engine off, no baro). */
