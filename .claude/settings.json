@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh api -X POST repos/klexical/openRS_/actions/workflows/nightly.yml/dispatches -f ref=main)"
+    ]
+  }
+}
