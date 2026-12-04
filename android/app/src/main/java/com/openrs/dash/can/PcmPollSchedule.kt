@@ -1,5 +1,8 @@
 package com.openrs.dash.can
 
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.delay
+
 /**
  * PCM Mode 22 poll schedule (rc.5, #184).
  *
@@ -34,6 +37,28 @@ object PcmPollSchedule {
      * two batches hold four TIP intervals, so three missed TIP replies in a row.
      */
     fun recordingBatchMs(): Long = nextBatch(slowIndex = 0, engineRunning = true, mapPoll = true).let { it.queries.size * it.gapMs }
+
+    /**
+     * Waits before the first batch on a new connection (#358). A fixed [ObdConstants.PCM_INITIAL_DELAY_MS] (20 s) meant a
+     * drive resuming after a lost link, engine running, had no TIP, TIP desired, wastegate, knock or MAP replies for 20 s.
+     * Now: at least [ObdConstants.PCM_RUNNING_START_MS], then the first batch as soon as [engineRunning] is true and the
+     * firmware probe has settled ([probeSettled]: an `OPENRS:` reply recognized, or the 13 s give-up verdict), checked
+     * every [START_CHECK_MS]; at the latest [ObdConstants.PCM_INITIAL_DELAY_MS] (the engine-off sweep, as before). Waiting
+     * for the probe keeps the fast group's 150 ms traffic out of the probe windows, so it can't delay a reply past the
+     * give-up and leave openRS_ firmware read as stock (car controls view-only) — no PCM request was written during the
+     * probe before #358 either. Stock firmware never replies, so the fast group then starts at the give-up (13 s).
+     */
+    suspend fun awaitFirstBatch(probeSettled: Deferred<*>, engineRunning: () -> Boolean) {
+        delay(ObdConstants.PCM_RUNNING_START_MS)
+        var waited = ObdConstants.PCM_RUNNING_START_MS
+        while (waited < ObdConstants.PCM_INITIAL_DELAY_MS && !(engineRunning() && probeSettled.isCompleted)) {
+            val step = minOf(START_CHECK_MS, ObdConstants.PCM_INITIAL_DELAY_MS - waited)
+            delay(step)
+            waited += step
+        }
+    }
+
+    private const val START_CHECK_MS = 250L
 
     fun nextBatch(
         slowIndex: Int,
