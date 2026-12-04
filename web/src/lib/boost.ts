@@ -23,7 +23,8 @@ export const boostLabel = (source: BoostSource | null | undefined): string => (s
 export type BoostKey = 'boostManifold' | 'boostCan' | 'boostTip' | 'boostLegacy'
 export const boostKeyOf = (source: BoostSource | null | undefined): BoostKey =>
   source === 'MANIFOLD' ? 'boostManifold' : source === 'TIP_033E' ? 'boostTip' : source === 'CAN_0F8' ? 'boostCan' : 'boostLegacy'
-// The order fixes each reading's colour on Readings (lib/readingsChart.ts); MANIFOLD is last so older keys keep theirs
+// The order fixes each reading's colour on Readings (lib/readingsChart.ts); MANIFOLD is last so older keys keep theirs.
+// MANIFOLD takes CAN 0x0F8's yellow: both read BOOST, and one drive never holds both (a drive records under one rule)
 export const BOOST_SERIES: { key: BoostKey; label: string }[] = [
   { key: 'boostTip', label: 'TIP' },
   { key: 'boostCan', label: 'BOOST 0x0F8' },

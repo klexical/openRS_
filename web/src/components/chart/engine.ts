@@ -29,7 +29,7 @@ export const ROLE_COLOR: Record<SeriesRole, string> = {
   boostTip: '#FF4D00',
   boostCan: '#FFCC00',
   boostLegacy: '#E040FB',
-  boostManifold: '#00BCD4',
+  boostManifold: '#FFCC00',
   boostTarget: '#AA00FF',
   wgdc: '#00E5FF',
 }
