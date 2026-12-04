@@ -488,8 +488,9 @@ class SlcanHexAndParserEdgesTest {
 
     @Test fun `a lower-case NRC with only the probe waiting is the probe's NRC`() = runTest {
         val ecu = CasedEcu(backgroundScope, ::lower, probeReply = { _, _ -> nrc(0x7E8, 0x31) }) { positive(0x7E8, it) }
-        assertEquals(listOf(DiagnosticLogger.ProbeResult(0xABCD, "NRC", "NRC 0x31 — request out of range")),
-            probe(connect(ecu, rpm = 0.0)))
+        val conn = connect(ecu, rpm = 0.0)
+        advanceTimeBy(10_000L)                                  // the engine-off sweep has ended: the poller idles
+        assertEquals(listOf(DiagnosticLogger.ProbeResult(0xABCD, "NRC", "NRC 0x31 — request out of range")), probe(conn))
         assertTrue(suppressed().toString(), suppressed().isEmpty())
     }
 

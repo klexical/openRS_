@@ -173,7 +173,7 @@ class NrcTrackerTest {
     }
 
     @Test
-    fun `ledger — the A, B, C counterexample — a late NRC for A is never attributed to C`() {
+    fun `ledger — the A, B, C counterexample — while A's write has not returned, a late NRC for A is never attributed to C`() {
         val l = PcmRequestLedger()
         l.sent(0x0A0A, 0); l.sent(0x0B0B, 100)
         assertTrue(l.positive(0x0B0B))                                // B answered: only B is resolved
@@ -300,5 +300,100 @@ class NrcTrackerTest {
         l.clear()                                                     // a new connection starts a new ledger
         l.sent(0x0B0B, 200)
         assertEquals(0x0B0B, l.negative(250))
+    }
+
+    // ── Reply order (#366): the PCM answers its requests in the order they reach it ──────────────────────────────────
+
+    private fun PcmRequestLedger.sentAndWritten(did: Int, nowMs: Long) = sent(did, nowMs).also { written(it) }
+
+    @Test
+    fun `ledger — reply order — B answered after A's write returned, so A can't answer any more and C owns the NRC`() {
+        val l = PcmRequestLedger()
+        l.sentAndWritten(0x0A0A, 0); l.sentAndWritten(0x0B0B, 100)
+        assertTrue(l.positive(0x0B0B))
+        l.sentAndWritten(0x0C0C, 200)
+        assertEquals(listOf(0x0C0C), l.waiting(250))
+        assertEquals(0x0C0C, l.negative(300))
+    }
+
+    @Test
+    fun `ledger — reply order — a lapsed request is released by the next answer to a later request, never by time`() {
+        val l = PcmRequestLedger(maxAgeMs = 2_000L)
+        l.sentAndWritten(0x0462, 0)                                   // never answered
+        l.sentAndWritten(0x03ED, 60_000)
+        assertNull("lapsed, nothing later answered yet: ambiguous", l.negative(60_100))
+        assertTrue(l.unresolved(60_100))
+        l.sentAndWritten(0x033E, 61_000)
+        assertTrue(l.positive(0x033E))
+        assertFalse("a later request was answered", l.unresolved(61_100))
+        l.sentAndWritten(0x03ED, 62_000)
+        assertEquals(0x03ED, l.negative(62_100))
+    }
+
+    @Test
+    fun `ledger — reply order — an answer for a DID with a lapsed request releases only what was written before its oldest request`() {
+        // The answer may be the lapsed A's (late) rather than the newer A's: B, written between them, may still answer
+        val l = PcmRequestLedger(maxAgeMs = 2_000L)
+        l.sentAndWritten(0x0A0A, 0); l.sentAndWritten(0x0B0B, 100)
+        l.waiting(2_500)                                              // both lapse
+        l.sentAndWritten(0x0A0A, 3_000)
+        assertTrue(l.positive(0x0A0A))
+        l.sentAndWritten(0x0C0C, 3_100)
+        assertTrue("B may still answer", l.unresolved(3_150))
+        assertNull(l.negative(3_150))
+    }
+
+    @Test
+    fun `ledger — reply order — a request whose write was still under way when the answered one was registered is kept`() {
+        val l = PcmRequestLedger()
+        val probe = l.sent(0xABCD, 0)                                 // the prober registers, its write not yet returned
+        l.sentAndWritten(0x033E, 10)                                  // the poller's request may reach the bus first
+        l.written(probe)
+        assertTrue(l.positive(0x033E))
+        assertEquals(listOf(0xABCD), l.waiting(50))
+        l.sentAndWritten(0x03ED, 60)
+        assertNull("the probe may still own it", l.negative(100))
+    }
+
+    @Test
+    fun `ledger — reply order — a request that got response-pending is not released by a later answer`() {
+        val l = PcmRequestLedger()
+        l.sentAndWritten(0x0A0A, 0)
+        l.pending(50)
+        l.sentAndWritten(0x0B0B, 100)
+        assertTrue(l.positive(0x0B0B))
+        l.sentAndWritten(0x0C0C, 200)
+        assertNull("A's final reply may still come", l.negative(300))
+    }
+
+    @Test
+    fun `ledger — reply order — a request never written is not released`() {
+        val l = PcmRequestLedger()
+        l.sent(0x0A0A, 0)                                             // a caller that never reported the write
+        l.sentAndWritten(0x0B0B, 100)
+        assertTrue(l.positive(0x0B0B))
+        assertEquals(listOf(0x0A0A), l.waiting(150))
+    }
+
+    @Test
+    fun `ledger — reply order — queue eviction is released by an answer to a request registered after the evicted writes`() {
+        val l = PcmRequestLedger(maxAgeMs = 2_000L)
+        for (i in 0 until 40) l.sentAndWritten(0x1000 + i, i.toLong())   // 40 unanswered requests: 8 evicted
+        assertTrue(l.unresolved(50))
+        assertTrue(l.positive(0x1027))                                // the newest answered: everything before it is gone
+        assertFalse(l.unresolved(60))
+        l.sentAndWritten(0x0B0B, 100)
+        assertEquals(0x0B0B, l.negative(150))
+    }
+
+    @Test
+    fun `ledger — reply order — eviction of a request whose write never returned stays unresolved until clear`() {
+        val l = PcmRequestLedger()
+        l.sent(0x0A0A, 0)                                             // not written, then pushed out of the queue
+        repeat(32) { l.sentAndWritten(0x1000 + it, 1) }
+        assertTrue(l.positive(0x101F))
+        assertTrue(l.unresolved(10))
+        l.clear()
+        assertFalse(l.unresolved(10))
     }
 }

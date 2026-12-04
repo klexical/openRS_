@@ -339,9 +339,10 @@ class SlcanConnection(
             try { noteWrite(frame, at, transport.write(frame)) } catch (e: Exception) {
                 noteWriteFailure(frame, at, e)
                 // Withdrawn only when certainly not sent — an uncertain or cancelled write may have reached CAN (#248)
-                if (e !is CancellationException && !WriteFailure.isUncertain(e)) ledger.withdraw(req)
+                if (e !is CancellationException && !WriteFailure.isUncertain(e)) ledger.withdraw(req) else ledger.written(req)
                 throw e
             }
+            ledger.written(req)
             return withTimeoutOrNull(timeoutMs) { probe.reply.await() }?.let { RawReply.Frame(it) }
                 ?: probe.ambiguousNrc?.let { RawReply.AmbiguousNrc(it) }
         } finally {
@@ -494,9 +495,13 @@ class SlcanConnection(
                     try { noteWrite(q, at, transport.write(q)) } catch (e: Exception) {
                         noteWriteFailure(q, at, e)
                         if (req != null && !WriteFailure.isUncertain(e)) ledger!!.withdraw(req)
-                        else if (target != null) DiagnosticLogger.countDidSent(target.first + 8, target.second)   // may have gone out
+                        else if (target != null) {
+                            req?.let { ledger!!.written(it) }
+                            DiagnosticLogger.countDidSent(target.first + 8, target.second)   // may have gone out
+                        }
                         throw e
                     }
+                    req?.let { ledger!!.written(it) }
                     target?.let { DiagnosticLogger.countDidSent(it.first + 8, it.second) }                     // inventory (#253)
                     return req
                 }
@@ -505,7 +510,7 @@ class SlcanConnection(
                  * read the AWD module (0x703). A read waits, at most [PcmRequestLedger.REPLY_WINDOW_MS], for the other
                  * poller's previous read to that module to get its final reply, so normally one is outstanding and its
                  * NRC attributable. Two outstanding reads for different DIDs made every NRC ambiguous: neither was
-                 * resolved, both lapsed, and the module's ledger attributed nothing for the rest of the connection. A
+                 * resolved, both lapsed, and the module's ledger attributed nothing until a later read was answered (#366). A
                  * poller never waits on its own read: its query gap already paces it, and its cycle stays as it was.
                  */
                 class ModuleTurn { val lock = Mutex(); var last: PcmRequestLedger.Request? = null; var lastBy = "" }
@@ -601,6 +606,7 @@ class SlcanConnection(
                                     noteWriteFailure(q, at, e)
                                     if (!WriteFailure.isUncertain(e)) { req?.let { pcmRequests.withdraw(it) }; req = null }
                                 }
+                                req?.let { pcmRequests.written(it) }   // reply order (#366)
                                 if (did != null && req != null) DiagnosticLogger.countDidSent(ObdConstants.PCM_RESPONSE_ID, did)   // inventory (#253)
                                 if (wait != null) {
                                     // Request capture: the next request only after an answer or the set time, after a possibly

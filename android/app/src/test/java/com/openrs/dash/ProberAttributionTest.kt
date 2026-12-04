@@ -29,7 +29,7 @@ import org.junit.Test
  * Fixed contract: a probe reply is matched by module (response ID) + service (0x62) + DID; a `7F 22` goes to the probe
  * only when the ledger attributes it to the probe DID — while another request could own it, it is charged to nobody;
  * the probe request lives in the module's ledger (e1 decision "B"), so a probe DID that never answers lapses like any
- * unanswered request and NRC suppression stays off until the next connection — losing suppression, never misattributing.
+ * unanswered request, and NRC suppression pauses until a request sent after it is answered (#366, reply order).
  * Production SlcanConnection + pollers, scripted ECU over a plain SlcanTransport (writes always succeed — the Wi-Fi path;
  * BLE outcomes are BleWriteOutcomeTest). JVM, virtual time; no adapter.
  */
@@ -40,13 +40,15 @@ class ProberAttributionTest {
 
     /**
      * Mode 22 ECU behind 0x7E0 / 0x726: poll DIDs answer after 40 ms per [poll] (null = no reply); probe DIDs (0xABxx)
-     * answer after 300 ms per [probeReply] (null = no reply). [onProbe] runs when a probe request arrives.
+     * answer after 300 ms per [probeReply] (null = no reply), each module in request order. [onProbe] runs when a probe
+     * request arrives.
      */
     private class Ecu(
         private val scope: CoroutineScope,
         private val probeReply: (id: String, did: Int) -> String? = { id, _ -> "t${resp(id)}80462ABCDBA000000" },
         private val onProbe: (Ecu, Int) -> Unit = { _, _ -> },
         private val bcm: (Int) -> String? = { did -> "t72E80562%04X00000000".format(did).take(21) },
+        private val pollMs: Long = 40L,
         private val poll: (Int) -> String?,
     ) : SlcanTransport {
         private val lines = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }
@@ -62,8 +64,16 @@ class ProberAttributionTest {
             val did = frame.substring(9, 13).toInt(16)
             sent[did] = (sent[did] ?: 0) + 1
             val (line, afterMs) = if (did in 0xAB00..0xABFF) { onProbe(this, did); probeReply(id, did) to 300L }
-                else if (id == "7E0") poll(did) to 40L else bcm(did) to 40L
-            if (line != null) scope.launch { delay(afterMs); lines.trySend(line) }
+                else if (id == "7E0") poll(did) to pollMs else bcm(did) to 40L
+            if (line != null) servers.getOrPut(id) { server() }.trySend(line to afterMs)
+        }
+        /**
+         * One module answers its requests one at a time, in the order they arrive (#366): a reply takes its time from
+         * when the module gets to it, so a poll sent during a 300 ms probe is answered after the probe.
+         */
+        private val servers = mutableMapOf<String, Channel<Pair<String, Long>>>()
+        private fun server() = Channel<Pair<String, Long>>(Channel.UNLIMITED).also { ch ->
+            scope.launch { for ((line, ms) in ch) { delay(ms); lines.trySend(line) } }
         }
         fun inject(line: String, afterMs: Long) { scope.launch { delay(afterMs); lines.trySend(line) } }
         /** EOF: the connection drops and reconnects with the next transport. */
@@ -117,11 +127,16 @@ class ProberAttributionTest {
     }
 
     @Test fun `an ambiguous 7F 22 during a probe is charged to nobody - neither the probe nor a poll DID`() = runTest {
-        var probing = false
-        val conn = connect(Ecu(backgroundScope) { if (probing) nrc(0x22) else positive(it) })
-        probing = true
-        val shown = probe(conn)
-        probing = false
+        // A poll sent just before the probe is rejected while the probe waits (polls take 250 ms): the rejection could be
+        // the poll's or the probe's, so it is charged to neither
+        var rejectNext = false
+        val ecu = Ecu(backgroundScope, pollMs = 250L) { if (rejectNext) { rejectNext = false; nrc(0x22) } else positive(it) }
+        val conn = connect(ecu)
+        rejectNext = true
+        while (rejectNext) advanceTimeBy(1L)                    // that poll has just been written
+        var shown: List<DiagnosticLogger.ProbeResult> = emptyList()
+        backgroundScope.launch { shown = probe(conn) }
+        advanceTimeBy(2_000L)
         assertEquals(listOf(found), shown)
         assertTrue(suppressEvents().toString(), suppressEvents().isEmpty())
         assertTrue(unattributed().toString(), unattributed().any { it.contains("ambiguous") })
@@ -155,34 +170,48 @@ class ProberAttributionTest {
         assertTrue(DiagnosticLogger.nrcSuppressed.keys.toString(), 0x03ED in DiagnosticLogger.nrcSuppressed.keys)
     }
 
-    @Test fun `a probe DID that never answers - suppression stays off until reconnect, no NRC charged to any DID`() = runTest {
+    @Test fun `a probe DID that never answers - suppression resumes on the same connection, charged to the rejecting DID only`() = runTest {
+        // #366: before, the unanswered probe request stayed a possible owner of every later NRC until a reconnect, so
+        // 03ED was never suppressed on this connection. The PCM answers in order: once a poll sent after the probe is
+        // answered, the probe can no longer be, and 03ED's rejections are its own.
         var rejecting = false
         val poll: (Int) -> String? = { if (rejecting && it == 0x03ED) nrc(0x31) else positive(it) }
-        val first = Ecu(backgroundScope, probeReply = { _, _ -> null }, poll = poll)
-        val second = Ecu(backgroundScope, poll = poll)
-        val conn = connect(first, second)
+        val conn = connect(Ecu(backgroundScope, probeReply = { _, _ -> null }, poll = poll))
         assertEquals(listOf(DiagnosticLogger.ProbeResult(0xABCD, "TIMEOUT", "")), probe(conn))
         rejecting = true
         advanceTimeBy(30_000L)
-        // B: the unanswered probe request may still own any later NRC — nothing is charged, nothing suppressed
-        assertTrue(suppressEvents().toString(), suppressEvents().isEmpty())
-        assertFalse(DiagnosticLogger.nrcSuppressed.keys.toString(), 0x03ED in DiagnosticLogger.nrcSuppressed.keys)
-        // until it lapses the probe request is "waiting" (ambiguous), afterwards "still unanswered" — ABCD is a possible
-        // owner of every NRC either way
-        assertTrue(unattributed().toString(), unattributed().isNotEmpty() &&
-            unattributed().all { (it.contains("still unanswered") || it.contains("ambiguous")) && it.contains("ABCD") })
-        assertTrue(unattributed().toString(), unattributed().any { it.contains("still unanswered") })
-        // a new connection has a new ledger: attribution resumes
-        first.drop()
-        advanceTimeBy(60_000L)
-        assertTrue("reconnected", second.sent.isNotEmpty())
         assertTrue(suppressEvents().toString(), suppressEvents().any { it.contains("0x03ED") })
         assertTrue(suppressEvents().toString(), suppressEvents().all { it.contains("0x03ED") })
+        assertTrue(DiagnosticLogger.nrcSuppressed.keys.toString(), 0x03ED in DiagnosticLogger.nrcSuppressed.keys)
+        assertFalse("the probe DID is never charged", 0xABCD in DiagnosticLogger.nrcSuppressed.keys)
+    }
+
+    @Test fun `a lost poll reply - suppression resumes on the same connection (#366)`() = runTest {
+        // One WGDC (0x0462) reply is lost; afterwards 03ED rejects every request. Before, the lost request lapsed and
+        // stayed unresolved, so no rejection was charged for the rest of the connection.
+        var lost = false
+        var rejecting = false
+        val poll: (Int) -> String? = { did ->
+            when {
+                did == 0x0462 && !lost -> { lost = true; null }
+                rejecting && did == 0x03ED -> nrc(0x31)
+                else -> positive(did)
+            }
+        }
+        connect(Ecu(backgroundScope, poll = poll))
+        assertTrue("the reply was lost", lost)
+        advanceTimeBy(3_000L)                                   // the lost request has lapsed
+        rejecting = true
+        advanceTimeBy(30_000L)
+        assertTrue(DiagnosticLogger.nrcSuppressed.keys.toString(), 0x03ED in DiagnosticLogger.nrcSuppressed.keys)
+        assertTrue(suppressEvents().toString(), suppressEvents().all { it.contains("0x03ED") })
+        assertTrue(unattributed().toString(), unattributed().none { it.contains("still unanswered") })
     }
 
     @Test fun `a probe NRC is recorded when the probe is the only request waiting`() = runTest {
         // Engine off: after the sweep the PCM poller idles 30 s, so nothing else is waiting when the probe NRC arrives
         val conn = connect(Ecu(backgroundScope, probeReply = { _, _ -> nrc(0x31) }) { positive(it) }, rpm = 0.0)
+        advanceTimeBy(10_000L)                                  // the sweep has ended
         val shown = probe(conn)
         assertEquals(listOf(DiagnosticLogger.ProbeResult(0xABCD, "NRC", "NRC 0x31 — request out of range")), shown)
         assertTrue(suppressEvents().toString(), suppressEvents().isEmpty())     // a probe DID isn't a poll DID
@@ -233,10 +262,11 @@ class ProberAttributionTest {
     }
 
     @Test fun `BCM - a probe NRC while a BCM poll request is unanswered is NRC_AMBIGUOUS`() = runTest {
+        // The BCM answers no poll, so no later answer shows that an unanswered poll can't answer any more (#366)
         val bcmPollDid = com.openrs.dash.can.ObdConstants.extractDid(com.openrs.dash.can.ObdConstants.BCM_QUERIES.first())!!
         val ecu = Ecu(backgroundScope,
             probeReply = { _, _ -> "t72E8037F2231000000000".take(21) },
-            bcm = { did -> if (did == bcmPollDid) null else "t72E80562%04X00000000".format(did).take(21) },
+            bcm = { null },
         ) { positive(it) }
         val conn = connect(ecu)
         assertTrue("the BCM poller asked the unanswered DID", ecu.sent.containsKey(bcmPollDid))

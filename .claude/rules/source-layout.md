@@ -47,8 +47,9 @@ can/
                             SLCAN handshake: waits 3s for valid frame after init before declaring Connected
                             Constructor takes transportFactory: () -> SlcanTransport (+ rpmProvider for fast poll)
                             Single PCM sender — an NRC is attributed only when every outstanding request is one DID and no
-                            earlier request is still unanswered (no time releases one — only its own positive reply); queue
-                            eviction marks the connection unresolved; 300 ms = poll pacing only, after a write reported sent
+                            earlier request is still unanswered (no time releases one — only its own positive reply, or an
+                            answer to a request registered after its write returned: reply order, #366); queue eviction
+                            marks the ledger unresolved until that order releases it; 300 ms = poll pacing only, after a write reported sent
                             (none after a possibly delivered one, #333; Request capture: one PCM request at a time, up to
                             2,000 ms, after a possibly delivered write too, gated with a PCM probe, #209); certainly-not-sent
                             writes withdrawn;

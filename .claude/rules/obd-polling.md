@@ -50,8 +50,12 @@ paths:
 - **Adding a polled DID** — put the query in `ObdConstants` AND a `markFresh` decoder in `ObdResponseParser`; the coverage-guard tests in `ObdResponseParserTest` fail otherwise. Removing a decoder fails them too (that's the point — #198). Multi-frame ISO-TP DIDs (BCM 0x280B) are excluded explicitly
 - **Polled values go stale (#217), NRC ownership (#216)** — POWER and the Custom Dashboard read `PolledFreshness`, never a
   held value. An NRC is charged to a DID only when unambiguous: a timeout or the queue limit is a resource limit, never
-  proof of ownership, so after one lost reply NRCs stay unattributed for that connection (`NrcTracker`, the PCM request
-  ledger). While Request capture is on, suppression skips no DID and no rejection counts toward it (#209).
+  proof of ownership. An unanswered request stays a possible owner until a request registered after its write returned
+  is answered: the module answers in request order (#366, five sessions' raw logs: replies never out of order, none
+  later than 1.15 s, no `7F 22 78`; not checked under a `78` or on another car). So the pause after a lost reply lasts
+  until the next answer, not the rest of the connection (`NrcTracker`, `PcmRequestLedger`). Any new Mode 22 write site
+  calls the ledger's `written` once its write returns, or its request is never released by that order. While Request
+  capture is on, suppression skips no DID and no rejection counts toward it (#209).
 - **POWER cells are gated per field** — engine cells show only when `rpm > FAST_POLL_MIN_RPM` AND `fieldLastUpdateMs[tag] != null`; never gate on another field's value (the old `calcLoad > 0` gate hid everything once load lost its decoder)
 - **An OBD merge can resurrect a stamp key the CAN side removed (#252)** — `ObdMerge.merge()` merges stamps from the
   reply's SNAPSHOT of VehicleState, so a key CAN-side code deleted after the snapshot comes back. A key that must be
