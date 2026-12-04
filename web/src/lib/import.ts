@@ -380,7 +380,7 @@ async function parseTripDataFromCsv(zip: JSZip, csvFile: string): Promise<TripDa
 
 /**
  * Boost cell + provenance (#207). Android writes an empty boost_psi for a point without a reading (boost_source NONE)
- * — that is no reading, never 0; a genuine 0.000 stays 0. boost_source CAN_0F8 / TIP_033E names the measurement; an
+ * — that is no reading, never 0; a genuine 0.000 stays 0. boost_source MANIFOLD / CAN_0F8 / TIP_033E names the measurement; an
  * empty boost_source (or no such column — older exports) means the source wasn't recorded: the value is kept as
  * recorded and never given a source.
  */

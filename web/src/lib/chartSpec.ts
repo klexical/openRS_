@@ -9,7 +9,7 @@ import { BOOST_SERIES, boostKeyOf, pressureIn } from './boost'
 import { convertSpeed, speedUnit, type BoostUnit, type UnitSystem } from './units'
 
 /** What a series is, so the adapter picks its colour from the fixed data colours (never the paint, #384 ticket 08). */
-export type SeriesRole = 'speed' | 'rpm' | 'boostTip' | 'boostCan' | 'boostLegacy' | 'boostTarget' | 'wgdc'
+export type SeriesRole = 'speed' | 'rpm' | 'boostTip' | 'boostCan' | 'boostLegacy' | 'boostManifold' | 'boostTarget' | 'wgdc'
 
 export interface ChartSeries {
   key: string

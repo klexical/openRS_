@@ -1,30 +1,34 @@
 import type { TripPoint, PeakEvent } from '../types/session'
 import { convertBoost, type BoostUnit } from './units'
 
-// Boost provenance (#207), as the Android export records it. Two different measurements:
-//   CAN_0F8  — HS-CAN 0x0F8 byte 5, the car's "Boost" signal (shown as BOOST)
-//   TIP_033E — PCM throttle-inlet pressure minus measured baro (shown as TIP; pre-throttle, not proven manifold boost)
+// Boost provenance (#207), as the Android export records it. Three different measurements:
+//   MANIFOLD — manifold boost, as a boost / vacuum gauge reads it (#846, policy boost-v4-manifold): HS-CAN 0x0F8 byte 5
+//              above 0, vacuum from MAP 0xF40B − measured baro (negative values are vacuum). Shown as BOOST
+//   CAN_0F8  — HS-CAN 0x0F8 byte 5, the car's "Boost" signal (older drives; shown as BOOST)
+//   TIP_033E — PCM throttle-inlet pressure minus measured baro (older drives; shown as TIP; pre-throttle, not manifold)
 // A point without a reading has boostPsi null (never 0). A value recorded before the app stored sources (older
 // exports, or rows with an empty boost_source) keeps its value with source null — "source not recorded", never
 // given today's source. A genuine 0 from a source is a reading.
 
-export type BoostSource = 'CAN_0F8' | 'TIP_033E'
+export type BoostSource = 'MANIFOLD' | 'CAN_0F8' | 'TIP_033E'
 
 export function parseBoostSource(v: unknown): BoostSource | null {
-  return v === 'CAN_0F8' || v === 'TIP_033E' ? v : null
+  return v === 'MANIFOLD' || v === 'CAN_0F8' || v === 'TIP_033E' ? v : null
 }
 
-/** TIP / BOOST (CAN 0x0F8, or a value whose source wasn't recorded). */
+/** TIP / BOOST (manifold, CAN 0x0F8, or a value whose source wasn't recorded). */
 export const boostLabel = (source: BoostSource | null | undefined): string => (source === 'TIP_033E' ? 'TIP' : 'BOOST')
 
 /** Chart series key for a point's boost: one line per measurement, never joined. */
-export type BoostKey = 'boostCan' | 'boostTip' | 'boostLegacy'
+export type BoostKey = 'boostManifold' | 'boostCan' | 'boostTip' | 'boostLegacy'
 export const boostKeyOf = (source: BoostSource | null | undefined): BoostKey =>
-  source === 'TIP_033E' ? 'boostTip' : source === 'CAN_0F8' ? 'boostCan' : 'boostLegacy'
+  source === 'MANIFOLD' ? 'boostManifold' : source === 'TIP_033E' ? 'boostTip' : source === 'CAN_0F8' ? 'boostCan' : 'boostLegacy'
+// The order fixes each reading's colour on Readings (lib/readingsChart.ts); MANIFOLD is last so older keys keep theirs
 export const BOOST_SERIES: { key: BoostKey; label: string }[] = [
   { key: 'boostTip', label: 'TIP' },
   { key: 'boostCan', label: 'BOOST 0x0F8' },
   { key: 'boostLegacy', label: 'BOOST (source not recorded)' },
+  { key: 'boostManifold', label: 'BOOST' },
 ]
 
 /**
@@ -56,13 +60,14 @@ export function pressureIn(psi: number | null | undefined, unit: BoostUnit): num
   return psi == null || !Number.isFinite(psi) ? null : convertBoost(psi, unit)
 }
 
-/** TRIP chart rows with the three pressure series converted (other keys untouched). */
+/** TRIP chart rows with the four pressure series converted (other keys untouched). */
 export function pressureChartRows<T extends Record<string, number | null>>(rows: T[], unit: BoostUnit): T[] {
   return rows.map((r) => ({
     ...r,
     boostTip: pressureIn(r.boostTip, unit),
     boostCan: pressureIn(r.boostCan, unit),
     boostLegacy: pressureIn(r.boostLegacy, unit),
+    boostManifold: pressureIn(r.boostManifold, unit),
   }))
 }
 
@@ -79,11 +84,12 @@ export function pressureSeries(points: TripPoint[], source: BoostSource | null, 
 /** Title naming the measurement(s) a pressure chart shows. */
 export function pressureTitle(keys: BoostKey[]): string {
   if (keys.length !== 1) return 'Pressure'
-  return keys[0] === 'boostTip' ? 'TIP' : keys[0] === 'boostCan' ? 'Boost 0x0F8' : 'Boost — source not recorded'
+  return keys[0] === 'boostManifold' ? 'Boost' : keys[0] === 'boostTip' ? 'TIP' : keys[0] === 'boostCan' ? 'Boost 0x0F8' : 'Boost — source not recorded'
 }
 
-/** Name of a single-source view (map legend, distribution): TIP / BOOST 0x0F8 / BOOST — SOURCE NOT RECORDED. */
+/** Name of a single-source view (map legend, distribution): BOOST / TIP / BOOST 0x0F8 / BOOST — SOURCE NOT RECORDED. */
 export function sourceName(source: BoostSource | null): string {
+  if (source === 'MANIFOLD') return 'BOOST'
   return source === 'TIP_033E' ? 'TIP' : source === 'CAN_0F8' ? 'BOOST 0x0F8' : 'BOOST — SOURCE NOT RECORDED'
 }
 

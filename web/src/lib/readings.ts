@@ -30,6 +30,7 @@ export function tripChartData(points: TripPoint[]): TripChartRow[] {
     boostTip: p.boostPsi != null && boostKeyOf(p.boostSource) === 'boostTip' ? numReading(p.boostPsi) : null,
     boostCan: p.boostPsi != null && boostKeyOf(p.boostSource) === 'boostCan' ? numReading(p.boostPsi) : null,
     boostLegacy: p.boostPsi != null && boostKeyOf(p.boostSource) === 'boostLegacy' ? numReading(p.boostPsi) : null,
+    boostManifold: p.boostPsi != null && boostKeyOf(p.boostSource) === 'boostManifold' ? numReading(p.boostPsi) : null,
     speedKph: numReading(p.speedKph),
     coolantC: tempReading(p.coolantC),
     oilTempC: tempReading(p.oilTempC),

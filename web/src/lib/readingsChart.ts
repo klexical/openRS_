@@ -51,7 +51,7 @@ export const READINGS: ReadingDef[] = [
   { key: 'throttle', label: 'Throttle', group: 'Engine', kind: 'pct', read: (p) => pctReading(p.throttlePct), color: '#00FF88' },
   // #207: one reading per boost measurement, never joined, under the names Overview's boost chart gives them
   ...BOOST_SERIES.map((b, i): ReadingDef => ({
-    key: b.key, label: b.label, group: 'Engine', kind: 'boost', color: ['#FF4D00', '#FFCC00', '#E040FB'][i],
+    key: b.key, label: b.label, group: 'Engine', kind: 'boost', color: ['#FF4D00', '#FFCC00', '#E040FB', '#00BCD4'][i],
     read: (p) => (p.boostPsi != null && boostKeyOf(p.boostSource) === b.key ? numReading(p.boostPsi) : null),
   })),
   { key: 'wgdc', label: 'Wastegate duty', group: 'Engine', kind: 'pct', read: (p) => numReading(p.wgdcPct ?? null), spanGapsMs: POLLED_SPAN_MS, color: '#00E5FF' },
