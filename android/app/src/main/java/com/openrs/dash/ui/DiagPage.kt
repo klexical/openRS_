@@ -260,6 +260,15 @@ import kotlin.math.roundToInt
             .collectAsState(initial = null)
         val latestDriveLabel = latestDrive?.takeIf { !com.openrs.dash.demo.DemoMode.isActive }
             ?.let { "${it.name ?: "Drive"} · ${unitPrefs.distance(it.distanceKm).text}" }
+        var exportOffer by remember { mutableStateOf<com.openrs.dash.diagnostics.RawLogOffer?>(null) }
+        // Builds and shares the ZIP; `exporting` is already set. Off the main thread
+        suspend fun exportAndShare(choice: com.openrs.dash.diagnostics.RawLogChoice) {
+            val shared = DiagnosticExporter.share(ctx, choice)
+            withContext(Dispatchers.Main) {
+                exporting = false
+                if (!shared) snackbarHostState?.showSnackbar(DiagnosticExporter.lastFailureText)
+            }
+        }
         val contents = ExportLogContents.of(
             connected = vs.isConnected, sessionMs = sessionMs, logLines = DiagnosticLogger.slcanLineCount,
             scan = scanRecord, scanning = dtcScanning, driveRecording = driveState.isRecording,
@@ -271,17 +280,27 @@ import kotlin.math.roundToInt
             actionsEnabled = !dtcBusy && vs.isConnected && onScanDtcs != null,
             onAction = { toggleScan() },
             onExport = {
+                // #767: when there is a choice of raw logs (a shorter part of this session's, earlier sessions), ask first
                 exporting = true
                 scope.launch(Dispatchers.IO) {
-                    val shared = DiagnosticExporter.share(ctx)
-                    withContext(Dispatchers.Main) {
-                        exporting = false
-                        if (!shared) snackbarHostState?.showSnackbar(DiagnosticExporter.SNAPSHOT_EXPORT_FAILED)
-                    }
+                    val offer = runCatching { DiagnosticExporter.rawLogOffer(ctx) }.getOrNull()
+                    if (offer != null && offer.needsChoice) withContext(Dispatchers.Main) { exporting = false; exportOffer = offer }
+                    else exportAndShare(com.openrs.dash.diagnostics.RawLogChoice())
                 }
             },
             modifier = pageEntrance(1, pageEntered),
         )
+        exportOffer?.let { offer ->
+            ExportChoiceDialog(
+                offer,
+                onExport = { choice ->
+                    exportOffer = null
+                    exporting = true
+                    scope.launch(Dispatchers.IO) { exportAndShare(choice) }
+                },
+                onDismiss = { exportOffer = null },
+            )
+        }
         Spacer(Modifier.height(Tokens.CardGap))
 
         // ── CAR: the fault-code result is the headline; the card opens the Car sheet ──

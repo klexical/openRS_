@@ -195,7 +195,8 @@ paths:
     it closes; `RawLogStore.copy` gives every whole line before the cut and never joins a cut line to the next
     (`RawLogStoreTest`, "a log cut at any byte"), and the exported log's last line says when lines were left out. A new
     reader of the segments must tolerate the missing trailer the same way.
-  - **Limits.** Earlier sessions' raw logs are kept but are in no export yet (#767).
+  - **Limits.** Earlier sessions' raw logs go into an export only when the user ticks them (see "An export holds
+    the raw logs the user chose").
     Not run on a phone: the compression ratio comes from a desktop run over one export's frame mix, and the flush each
     second has not been timed on a phone (#767).
 - **The saved logs are one budget (#767, owner decisions)** — Settings → "Data & logs" has "Keep logs for" (default 30
@@ -212,9 +213,10 @@ paths:
     neither rule, only kept to the newest 20.
   - **Exported** is a mark beside the session carrying the session's last write as read just before the copy, so it
     is compared with the session's own file times and never with the clock; a ZIP cut short marks nothing and is
-    deleted. A ZIP written whole marks its sessions whether or not it was then shared: the app cannot tell whether a
-    share finished (the owner's rule; the help text says "put into an export"). A new export path that copies a
-    session's log marks it the same way (`DiagnosticExporter.zipWritten`).
+    deleted, and a session whose raw log went in only in part (the last hour, the last 15 minutes) is not marked. A
+    ZIP written whole marks its sessions whether or not it was then shared: the app cannot tell whether a share
+    finished (the owner's rule; the help text says "put into an export"). A new export path that copies a session's
+    log marks it the same way (`DiagnosticExporter.zipWritten`).
   - **Clear saved logs** asks first, then deletes every saved log but the running session's, plus the connection
     history (but the open connection's row) and the fault-scan history.
   - **SAVE asks before it deletes (owner decision).** A shorter "Keep logs for" or a smaller "Storage limit" that
@@ -225,3 +227,26 @@ paths:
   - The section's words, its help texts, both questions and the usage row (its label, its form and the bar's amber and critical levels) are the owner's
     (`LogSettingsText`): change one only on the owner's word. Not run on a phone or an emulator (`LogStorageTest`,
     `SavedLogsExportTest`, `DataAndLogsSettingsTest`)
+- **An export holds the raw logs the user chose (#767, owner decision)** — GARAGE's EXPORT LOGS asks first whenever
+  there is a choice (`RawLogOffer.needsChoice`): which part of this session's raw log (whole, the last hour, the last
+  15 minutes; whole unless the user picks a shorter one) and which earlier sessions' logs (none unless ticked). Each
+  option says what it adds, and with nothing to choose the button exports at once.
+  - **Parts.** A part counts back from the log's last line and is whole segments, so it begins up to one segment
+    (five minutes) earlier than its name says, never later; the log then carries `# RAW LOG STARTS AT`. A part that
+    would be the whole log is not offered, and choosing it exports the whole log.
+  - **Earlier sessions** are `slcan_log_<ts>_s<n>.log`, manifest type `slcan_log_earlier`; `slcan_log_<ts>.log` stays
+    this session's alone, so a reader that takes that name or the type `slcan_log` never reads another session as this
+    one. A demo export is offered none and holds none.
+  - **Manifest.** `rawLog` says `window` (`whole` / `lastHour` / `last15min`, absent with no log this session), `fromMs`
+    for a part, `earlierSessions` (in the ZIP) and `earlierSessionsOnPhone` (kept, not chosen). Additive: no schema
+    bump; Sapphire reads no raw log.
+  - **Room.** The export is refused before its first write when free storage is under the chosen raw logs plus a
+    tenth, the event logs and 8 MB (`RawLogOffer.needBytes`), with its own message (`EXPORT_NO_SPACE`). TRIP's drive
+    export is refused the same way when its set holds the raw log, and names the reason in fixed words
+    (`ExportProgress.NoStorage`, "EXPORT FAILED · NOT ENOUGH STORAGE", the owner's ask; the size is in
+    `DRIVE_EXPORT_ERROR`). A refused export deletes nothing, so the room an old ZIP's pruning would free
+    is not counted. Any new export that holds a raw log checks room first.
+  - TRIP's drive export still holds this session's whole log and offers no choice; the batch export holds no raw log
+    (#767). The dialog's words and layout (`ExportChoiceText`) are the owner's: change one only on the owner's word.
+    The share text's raw log lines were written with the change and are the owner's to approve. Not run on a phone
+    or an emulator (`RawLogOfferTest`, `ExportRawLogChoiceTest`, `ExportChoiceFormTest`, `ExportChoiceGarageTest`)

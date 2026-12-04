@@ -414,9 +414,9 @@ private fun TripPageContent(
 
     // Export progress
     val exportProgress by DiagnosticExporter.exportProgress.collectAsState()
-    // A failed export stays on EXPORT FAILED until it has been on screen for a while (the exporter never clears it)
+    // A failed export stays on its failure text until it has been on screen for a while (the exporter never clears it)
     LaunchedEffect(exportProgress) {
-        if (exportProgress is ExportProgress.Error) {
+        if (exportProgress.failed) {
             delay(DiagnosticExporter.EXPORT_FAILED_SHOWN_MS)
             DiagnosticExporter.clearExportError()
         }
@@ -855,13 +855,6 @@ private fun TripPageContent(
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically()
     ) {
-        val label = when (exportProgress) {
-            is ExportProgress.Packaging -> "PACKAGING..."
-            is ExportProgress.Sharing -> "SHARING..."
-            is ExportProgress.Done -> "DONE"
-            is ExportProgress.Error -> "EXPORT FAILED"
-            else -> ""
-        }
         Box(
             Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(8.dp))
@@ -870,7 +863,7 @@ private fun TripPageContent(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
-            MonoText(label, 11.sp, if (exportProgress is ExportProgress.Error) Orange else accent, FontWeight.Bold)
+            MonoText(exportProgress.text, 11.sp, if (exportProgress.failed) Orange else accent, FontWeight.Bold, androidx.compose.ui.text.style.TextAlign.Center)
         }
     }
 }
