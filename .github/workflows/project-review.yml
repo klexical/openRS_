@@ -1,76 +1,32 @@
 name: project-review
 
-# A review thread's verdict on one pull request head, posted as the commit status `project-review` on that head. The
-# project's GitHub proxy refuses a thread's own write to the statuses endpoint, so the review thread starts this
-# workflow instead ("Run workflow" through REST, on main), as the one GitHub write it makes. The status shows that a
-# verdict exists at that head, not who gave it: every project thread acts as the owner's account, so GitHub cannot
-# tell a review thread from the thread that wrote the change. The status names the pull request and its base, and links
-# the run (and attempt) that posted it. Checking each status against the review record is the audit's planned next step.
-# A status stays with its commit: if the pull request is retargeted, or the commit heads another pull request, the
-# status still reads green or red there. The merge step is to compare the status's "(PR N to <base>)" with the pull
-# request's own number and base, and the audit's planned record check will too: a mismatch counts as no status.
+# Owner dispatch on main only. Two independent sessions review the same PR, base
+# commit and head. A and B identify seats. Keep actual providers, models, session
+# identities and full evidence hashes in the private review record. The owner
+# verifies independence before dispatch. GitHub cannot infer it from two tags.
+# No checkout or execution of PR code with App credentials. Keep the existing
+# environment restricted to main and the required App source on both branches.
 #
-# A dispatch's answer (204) says only that a run was queued: GitHub keeps one waiting run per concurrency group (one
-# head), so a newer dispatch for the same head replaces a waiting one, and a run also posts nothing when the head has
-# moved or the verdict is refused. So the review thread waits for its own run (the run's name gives the pull request and
-# the verdict) to complete, and only then reads the head's statuses back. The sign that its verdict posted is one of
-# the app's statuses on the head naming its reviewer tag and report (a run of the same name can be another reviewer's).
-# Cancelled or never started (replaced while it waited): dispatch again. Failed because a REAL-GAP stands or the head
-# moved: that is the answer, final for that head; do not dispatch again. A withdrawal while another REAL-GAP stands
-# posts a failure ("REAL-GAP withdrawn: ..."): that run succeeded. Any other failure (no REAL-GAP of that
-# reviewer and report stands, the app not installed, a transport error): name it in the report and do not loop.
-#
-# The status is posted by the owner's own GitHub App, so a ruleset can require `project-review` from that app alone: a
-# pull request's own workflow, or a job of that name in one, cannot stand in for it. The app's key is the
-# PROJECT_REVIEW_APP_KEY secret of the environment project-review, whose only deployment branch is main, so a run on any
-# other ref gets no key (and fails in its first step anyway). Its id is that environment's PROJECT_REVIEW_APP_ID variable.
-#
-# What a run does: a re-run of an old run never posts (dispatch again instead). In its last step it checks that the
-# pull request is open, comes from this repository, has staging or main as its base (or the owner's proof base, below),
-# and that its head is still the reviewed commit; then it posts pending or success for `clear` (two models, below) and failure for `real-gap`. Every
-# verdict carries a reviewer tag: 12 random hex characters that a review thread makes once, writes at the top of its
-# report file in the project's files, and reuses for every dispatch, so two reviewers never share a key even when their
-# report names match, and the tag links to nothing outside the review record. Nothing stops a thread from naming
-# another's tag (every thread is the owner's account), so this is a rule the reviewers keep, as the review record
-# shows. A mistaken REAL-GAP whose review thread has ended is withdrawn by a new review thread the coordinator starts:
-# it reads the tag from the old report file, withdraws under that tag, and says so in its own report. Which
-# REAL-GAPs stand comes from the app's whole history of `project-review` statuses on the head, oldest first, per
-# reviewer and report: a REAL-GAP adds its key, a withdrawal of that key removes it. While any stands, a `clear` is
-# refused (a second reviewer's clear cannot overwrite it; a fix goes forward to a new head). `withdrawn-gap` withdraws
-# the same reviewer's REAL-GAP of the same report, and is refused for any other: when no REAL-GAP is left it posts
-# pending or success by the same two-model count as a clear, and otherwise a failure that records the withdrawal, so one withdrawal never hides another gap. A status of the
-# app's that this run cannot read fails the run, so a later change to the status texts must keep reading the old ones,
-# or every head that carries one fails for good. The status's text is the verdict, the reviewer tag, the report's file
-# name (a short pattern) and the pull request's number and base, so no free text reaches the public status. If the
-# app's own post comes back from another login than `<app slug>[bot]`, the history above would read nothing, so the
-# run fails loudly (after the post) instead of letting later clears pass.
-#
-# Two reviewers (Q231, revised by Q232, the owner's words 2026-12-02; Fable dropped by the owner's words 2026-12-03):
-# every pull request is reviewed independently by two Opus reviewers, `opus` and `opus-2`, each in its own review session
-# that did not write the change and does not read the other's report. Sonnet and Fable no longer review. Each verdict
-# names the reviewer's seat (`model`: opus or opus-2), and its status text carries it. One reviewer tag keeps one seat;
-# the run refuses a tag that gave a verdict on the head as the other seat. The first clear posts pending ("Review clear
-# 1/2"), and only a clear from the other seat posts success ("Review clear 2/2"), so the required check stays unmet until
-# both seats have cleared the same head. A Fable status already on a head stays readable: its REAL-GAPs and withdrawals
-# still count, its clear counts for no seat. A REAL-GAP from either still
-# blocks every clear, as before. A withdrawal that leaves no REAL-GAP posts "REAL-GAP withdrawn n/2", success only at
-# 2/2. Statuses from before Q231 carry no model: their REAL-GAPs and withdrawals still count, their clears count for no
-# model. That the reviewing session is not the writing one, and the model it names, are rules the reviewers keep (every
-# thread is the owner's account), checked against the review reports.
-#
-# No checkout, no `uses:` and no GITHUB_TOKEN permission: this workflow needs no actions.lock entry, runs nothing of a
-# pull request and no third-party code with the key. Its tests: .github/scripts/test-project-review.rb.
+# The owner waits for its own run to complete, and only then reads the head's statuses back,
+# checking the App, run URL and entry naming its reviewer tag and report. A queued
+# run can be replaced. If blocked or stale, that is the answer, final for that head; do not dispatch again
+# without resolving it. For another error, name it in the report and do not loop.
+# A withdrawal with other objections posts failure even though that run succeeded.
+# Before merging recheck the latest App status, PR, base branch and BOTH full SHAs.
+# A green status sticks to the commit after retargeting. At merge a mismatch counts as no status.
+# See .github/project-review.md for the public format and migration procedure.
 
-# The run's name is public. GitHub does not enforce `type: number` on a REST dispatch, so the number reaches the name
-# only through this guard: a whole number from 1 to 999999 shows as its digits, anything else as "refused (not a
-# number)", and a few values (such as "0x10") stop the run before it starts. The input check in the second step then fails
-# the run, so it posts nothing. The verdict and the model are choices, which GitHub does enforce.
 run-name: >-
-  project-review: pull request ${{ inputs.pr >= 1 && inputs.pr <= 999999 && !contains(format('{0}', fromJSON(inputs.pr)), '.') && format('{0}', fromJSON(inputs.pr)) || 'refused (not a number)' }}, ${{ inputs.verdict }} by ${{ inputs.model }}
+  project-review: pull request ${{ inputs.pr >= 1 && inputs.pr <= 999999 && !contains(format('{0}', fromJSON(inputs.pr)), '.') && format('{0}', fromJSON(inputs.pr)) || 'refused (not a number)' }}, ${{ inputs.verdict }} by ${{ inputs.seat }}
 
 on:
   workflow_dispatch:
     inputs:
+      verified:
+        description: "I checked the private records, reviewer independence and current scope, or documented the exact withdrawal."
+        required: true
+        type: boolean
+        default: false
       pr:
         description: "The pull request's number"
         required: true
@@ -85,18 +41,27 @@ on:
         type: choice
         options: [ clear, real-gap, withdrawn-gap ]
       reviewer:
-        description: "The reviewer tag: 12 random hex characters, made once and written at the top of the review report"
+        description: "The reviewer tag: first 12 hex characters of the private session digest, or original tag for withdrawal"
         required: true
         type: string
       report:
-        description: "The review report's file name (a-z, 0-9, dot, dash, underscore; at most 44)"
+        description: "First 32 hex characters of the private evidence SHA-256, or exact original report for withdrawal"
         required: true
         type: string
-      model:
-        description: "The model the reviewing session ran on (its get_session check)"
+      seat:
+        description: "Independent reviewer seat. Use legacy only to withdraw a historical objection."
         required: true
         type: choice
-        options: [ opus, opus-2 ]
+        options: [ A, B, legacy ]
+      base:
+        description: "Reviewed target branch"
+        required: true
+        type: choice
+        options: [ main, staging, scratch/project-review-proof ]
+      base_sha:
+        description: "Full reviewed target commit"
+        required: true
+        type: string
 
 permissions: {}
 
@@ -120,12 +85,17 @@ jobs:
 
       - name: Check the inputs
         env:
+          VERIFIED: ${{ inputs.verified }}
+          ACTOR: ${{ github.actor_id }}
+          OWNER: ${{ github.repository_owner_id }}
           PR: ${{ inputs.pr }}
           SHA: ${{ inputs.sha }}
           VERDICT: ${{ inputs.verdict }}
           REVIEWER: ${{ inputs.reviewer }}
           REPORT: ${{ inputs.report }}
-          MODEL: ${{ inputs.model }}
+          SEAT: ${{ inputs.seat }}
+          BASE: ${{ inputs.base }}
+          BASE_SHA: ${{ inputs.base_sha }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] || fail "a re-run of an old run never posts: dispatch again"
@@ -134,7 +104,15 @@ jobs:
           [[ "$REVIEWER" =~ ^[0-9a-f]{12}$ ]] || fail "reviewer: the reviewer tag, 12 lower-case hex characters"
           [[ "$REPORT" =~ ^[a-z0-9][a-z0-9._-]{0,43}$ ]] || fail "report: a report file name (a-z, 0-9, . _ -), at most 44"
           case "$VERDICT" in clear|real-gap|withdrawn-gap) ;; *) fail "verdict: clear, real-gap or withdrawn-gap" ;; esac
-          case "$MODEL" in opus|opus-2) ;; *) fail "model: opus or opus-2 (Q232; Fable dropped 2026-12-03)" ;; esac
+          [ "$VERIFIED" = true ] || fail "Owner evidence check is required"
+          [[ "$ACTOR" =~ ^[1-9][0-9]*$ && "$ACTOR" = "$OWNER" ]] || fail "Only the personal repository owner can publish"
+          case "$BASE" in main|staging|scratch/project-review-proof) ;; *) fail "Unexpected base" ;; esac
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Invalid base SHA"
+          case "$SEAT" in
+            A|B) [[ "$REPORT" =~ ^[0-9a-f]{32}$ ]] || fail "Expected evidence digest prefix" ;;
+            legacy) [[ "$VERDICT" = withdrawn-gap ]] || fail "Historical withdrawals only" ;;
+            *) fail "Invalid seat" ;;
+          esac
 
       - name: Check the head and post the verdict
         env:
@@ -143,7 +121,9 @@ jobs:
           VERDICT: ${{ inputs.verdict }}
           REVIEWER: ${{ inputs.reviewer }}
           REPORT: ${{ inputs.report }}
-          MODEL: ${{ inputs.model }}
+          SEAT: ${{ inputs.seat }}
+          BASE: ${{ inputs.base }}
+          BASE_SHA: ${{ inputs.base_sha }}
           REPO: ${{ github.repository }}
           API: ${{ github.api_url }}
           APP_ID: ${{ vars.PROJECT_REVIEW_APP_ID }}
@@ -177,88 +157,120 @@ jobs:
           auth=$(api POST "app/installations/$inst/access_tokens" --data "$scope" | jq -er '.token') || fail "the app got no installation token"
           echo "::add-mask::$auth"
 
-          # The pull request, as it is now
-          pr=$(api GET "repos/$REPO/pulls/$PR") || fail "pull request $PR could not be read"
-          state=$(jq -r '.state' <<< "$pr"); base=$(jq -r '.base.ref' <<< "$pr"); head=$(jq -r '.head.sha' <<< "$pr")
-          from=$(jq -r '.head.repo.full_name' <<< "$pr")
-          [ "$state" = open ] || fail "pull request $PR is not open"
-          [ "$from" = "$REPO" ] || fail "pull request $PR comes from another repository"
-          # scratch/project-review-proof: the owner's proof that a ruleset takes this app's status (a status there
-          # gates nothing on staging or main)
-          case "$base" in main|staging|scratch/project-review-proof) ;; *) fail "pull request $PR targets neither staging nor main" ;; esac
-          [ "$head" = "$SHA" ] || fail "the head of pull request $PR has moved on from the reviewed commit: review the new head"
-
-          # Every project-review status the app put on the head (GitHub lists them newest first, 100 a page), then the
-          # REAL-GAPs that still stand, per reviewer and report, read oldest first. A page read while statuses are being added can
-          # repeat entries, never skip one, and a repeated stretch of adds and removals leaves the same set.
+          check_pr() {
+            api GET "repos/$REPO/pulls/$PR" |
+              jq -e --arg repo "$REPO" --arg head "$SHA" --arg base "$BASE" --arg sha "$BASE_SHA" '
+                .state == "open" and .head.repo.full_name == $repo and .head.sha == $head
+                and .base.ref == $base and .base.sha == $sha' >/dev/null ||
+              fail "PR unavailable, closed, foreign or changed. Check both commits and target."
+          }
+          check_pr
+          # Fetch complete history. Repeated pages or ambiguous order fail closed.
           : > "$seen"
           page=0
           while :; do
             page=$((page + 1))
             [ "$page" -le 10 ] || fail "the head carries more statuses than this run reads"
             list=$(api GET "repos/$REPO/commits/$SHA/statuses?per_page=100&page=$page") || fail "the head's statuses could not be read"
-            jq -c --arg bot "${slug}[bot]" '[.[] | select(.context == "project-review" and .creator.login == $bot) | {state, description}]' \
+            jq -ce --arg bot "${slug}[bot]" 'if type != "array" then error("invalid page") else
+              [.[] | select(.context == "project-review" and .creator.login == $bot) | {id, state, description}] end' \
               <<< "$list" >> "$seen" || fail "the head's statuses could not be read"
             [ "$(jq 'length' <<< "$list")" = 100 ] || break
           done
-          # Q231/Q232: every verdict names the reviewer's seat. A clear counts once per seat, and the status turns success
-          # only when both seats (opus, opus-2) have each cleared this head with no REAL-GAP standing; until then a clear
-          # posts pending. A fable status from before 2026-12-03 is read: its REAL-GAPs and withdrawals count, its clear
-          # counts for no seat. One-reviewer statuses from before Q231 (no model in the text) still count as REAL-GAPs and
-          # withdrawals, but a clear of theirs counts for no model.
-          hist=$(jq -cs '
-            (add // []) | reverse
-            | reduce .[] as $s ({gaps: {}, clears: {}, tags: {}};
-                ((($s.description // "") | capture("^(?<k>Review found a REAL-GAP|Review REAL-GAP withdrawn|Review clear \\(REAL-GAP withdrawn\\)|REAL-GAP withdrawn|Review clear)(?<n> [0-2]/2)?: (?<r>(?<t>[0-9a-f]{12})/[a-z0-9][a-z0-9._-]{0,43})(?<v> (?<m>opus-2|opus|fable))? \\(PR ")) // {k: ""}) as $m
-                | $s.state as $st
-                | if ($m.v // "") == "" then
-                    if   $m.k == "Review found a REAL-GAP" and ($m.n // "") == "" and $st == "failure" then .gaps[$m.r] = true
-                    elif (($m.k == "Review REAL-GAP withdrawn" and $st == "failure") or
-                          ($m.k == "Review clear (REAL-GAP withdrawn)" and $st == "success")) and ($m.n // "") == "" then .gaps |= del(.[$m.r])
-                    elif $m.k == "Review clear" and ($m.n // "") == "" and $st == "success" then .
-                    else error("unreadable") end
-                  else
-                    (($m.n // "") | ltrimstr(" ") | .[0:1]) as $n
-                    | (if $n == "2" then "success" else "pending" end) as $want
-                    | .tags[$m.t][$m.m] = true
-                    | if   $m.k == "Review found a REAL-GAP" and $n == "" and $st == "failure" then .gaps[$m.r] = true | .clears |= del(.[$m.r])
-                      elif $m.k == "REAL-GAP withdrawn" and $n == "" and $st == "failure" then .gaps |= del(.[$m.r])
-                      elif $m.k == "REAL-GAP withdrawn" and $n != "" and $st == $want then .gaps |= del(.[$m.r])
-                      elif $m.k == "Review clear" and $n != "" and $n != "0" and $st == $want then .clears[$m.r] = $m.m
-                      else error("unreadable") end
-                  end)' "$seen") || fail "a project-review status of the app's on the head could not be read: fails closed"
-          standing=$(jq -r '.gaps | keys | join(" ")' <<< "$hist")
-          tag_models=$(jq -r --arg t "$REVIEWER" '.tags[$t] // {} | keys | join(" ")' <<< "$hist")
-          echo "Standing REAL-GAPs on ${SHA:0:8}: ${standing:-none}; models cleared: $(jq -r '[.clears[] | select(. == "opus" or . == "opus-2")] | unique | join(" ")' <<< "$hist")"
-          [ -z "$tag_models" ] || [ "$tag_models" = "$MODEL" ] || fail "reviewer tag $REVIEWER already gave a verdict on this head as $tag_models: one tag, one model"
-          where="(PR $PR to $base)"
-          key="$REVIEWER/$REPORT"
-          models="$MODEL"
-          REQUIRED=2                     # opus and opus-2 must each clear the head (Q232; Fable dropped 2026-12-03)
-          cleared() {                    # cleared [MODEL]: distinct seats with a clear standing, counting MODEL for this key
-            jq -r --arg k "$key" --arg m "${1:-}" '[(.clears | del(.[$k]) | .[] | select(. == "opus" or . == "opus-2")), ($m | select(. != ""))] | unique | length' <<< "$hist"
-          }
-          case "$VERDICT" in
-            clear)
-              [ -z "$standing" ] || fail "this head has a standing REAL-GAP ($standing): the clear is refused, and that is final for this head; a fix goes to a new head, or its reviewer withdraws it with withdrawn-gap"
-              n=$(cleared "$MODEL")
-              if [ "$n" -ge "$REQUIRED" ]; then st=success; else st=pending; fi
-              text="Review clear $n/$REQUIRED: $key $models $where" ;;
-            real-gap)
-              st=failure; text="Review found a REAL-GAP: $key $models $where" ;;
-            withdrawn-gap)
-              [[ " $standing " == *" $key "* ]] || fail "no REAL-GAP of reviewer $REVIEWER and report $REPORT stands on this head (standing: ${standing:-none}): a reviewer withdraws only its own"
-              if [ "$standing" = "$key" ]; then
-                n=$(cleared)
-                if [ "$n" -ge "$REQUIRED" ]; then st=success; else st=pending; fi
-                text="REAL-GAP withdrawn $n/$REQUIRED: $key $models $where"
-              else
-                st=failure; text="REAL-GAP withdrawn: $key $models $where"     # another REAL-GAP still stands
-              fi ;;
-          esac
+          decision=$(python3 -I - "$seen" <<'PY'
+          import json, os, re, sys
+
+          def require(condition, reason="Unrecognized or inconsistent App history"):
+              if not condition:
+                  sys.exit(reason)
+
+          env = os.environ
+          where = f"(PR {env['PR']} to {env['BASE']})"
+          scope = where + " " + env["BASE_SHA"]
+          target = r"\(PR [1-9][0-9]{0,5} to (?:main|staging|scratch/project-review-proof)\)"
+          key = r"([0-9a-f]{12})/([a-z0-9][a-z0-9._-]{0,43})"
+          old = re.compile(r"(Review found a REAL-GAP|Review REAL-GAP withdrawn|Review clear \(REAL-GAP withdrawn\)|REAL-GAP withdrawn|Review clear)(?: ([012])/2)?: "
+                           + key + r"(?: (opus-2|opus|fable))? " + target)
+          new = re.compile(r"v2 (C1|C2|G|W) (A|B|legacy) " + key + " (" + target + r")(?: ([a-f0-9]{40}))?")
+          gaps, tags, reports, votes = {}, {}, {}, {}
+          invalidated = set()
+
+          def historical(m, state):
+              kind, n, tag, report, model = m.groups()
+              pair = (tag, report)
+              require(tags.setdefault(tag, "legacy") == "legacy")
+              if kind == "Review found a REAL-GAP":
+                  require(not n and state == "failure")
+                  gaps[pair] = "legacy"
+                  invalidated.update(reports)
+                  votes.clear()
+              elif kind == "Review clear":
+                  require((model and n in ("1", "2") and state == ("success" if n == "2" else "pending"))
+                          or (not model and not n and state == "success"))
+                  # No historical clear proves the reviewed base commit.
+              else:
+                  if model:
+                      require(kind == "REAL-GAP withdrawn" and state == {None:"failure","0":"pending","1":"pending","2":"success"}[n])
+                  else:
+                      require(not n and (kind, state) in [
+                          ("Review REAL-GAP withdrawn", "failure"),
+                          ("Review clear (REAL-GAP withdrawn)", "success")])
+                  require(gaps.pop(pair, None) == "legacy")
+
+          def record(action, seat, tag, report, location, base):
+              pair = (tag, report)
+              require(tags.setdefault(tag, seat) == seat, "Reviewer changed seats")
+              if action == "W":
+                  require(base is None and gaps.get(pair) == seat, "No matching standing objection")
+                  del gaps[pair]
+                  return "W", "failure" if gaps else "pending"
+              require(seat in ("A", "B") and base and re.fullmatch("[0-9a-f]{32}", report))
+              reviewed = location + " " + base
+              evidence = (tag, reviewed, "gap" if action == "G" else "clear")
+              require(reports.setdefault(report, evidence) == evidence, "Reused evidence")
+              if action == "G":
+                  gaps[pair] = seat
+                  invalidated.update(reports)
+                  votes.clear()
+                  return "G", "failure"
+              require(report not in invalidated, "Fresh evidence required after an objection")
+              require(not gaps, "Standing REAL-GAP blocks clearance")
+              votes.setdefault(reviewed, set()).add(seat)
+              count = len(votes[reviewed])
+              return "C" + str(count), "success" if count == 2 else "pending"
+
+          with open(sys.argv[1]) as stream:
+              rows = [row for page in stream for row in json.loads(page)]
+          last = 0
+          v2_seen = False
+          for row in reversed(rows):
+              require(type(row["id"]) is int and row["id"] > last, "Ambiguous status order")
+              last = row["id"]
+              m = old.fullmatch(row["description"])
+              if m:
+                  require(not v2_seen, "Historical publisher used after v2. Inspect before merging.")
+                  historical(m, row["state"])
+              else:
+                  v2_seen = True
+                  m = new.fullmatch(row["description"])
+                  require(m)
+                  require(record(*m.groups()) == (m[1], row["state"]))
+
+          action = {"clear":"C", "real-gap":"G", "withdrawn-gap":"W"}[env["VERDICT"]]
+          seat, tag, report = (env[k] for k in ("SEAT","REVIEWER","REPORT"))
+          code, state = record(action, seat, tag, report, where, None if action == "W" else env["BASE_SHA"])
+          text = f"v2 {code} {seat} {tag}/{report} " + (where if action == "W" else scope)
+          require(len(text) <= 140)
+          print(state, text)
+          PY
+          ) || fail "Review refused. Check scope, history and outstanding objections."
+          st=${decision%% *}
+          text=${decision#* }
           run_url="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
           body=$(jq -cn --arg s "$st" --arg d "$text" --arg u "$run_url" '{state: $s, context: "project-review", description: $d, target_url: $u}')
+          check_pr
           made=$(api POST "repos/$REPO/statuses/$SHA" --data "$body") || fail "the status could not be posted"
           by=$(jq -r '.creator.login // "(none)"' <<< "$made" 2> /dev/null) || by="(unreadable)"
           [ "$by" = "${slug}[bot]" ] || fail "the status was posted, but GitHub names its creator $by, not ${slug}[bot]: this run's history reads only ${slug}[bot]'s statuses, so it would miss every REAL-GAP; fix the creator filter before trusting any project-review status"
+          jq -e --argjson wanted "$body" '{state,context,description,target_url} == $wanted' <<< "$made" >/dev/null || fail "Unexpected status response after posting. Stop merges and inspect the App status."
           echo "project-review: $st on ${SHA:0:8} (pull request $PR)"
