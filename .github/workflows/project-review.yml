@@ -1,7 +1,8 @@
 name: project-review
 
 # Owner dispatch on main only. Two independent sessions review the same PR, base
-# commit and head. A and B identify seats. Keep actual providers, models, session
+# commit and head for clearance. An objection follows the unchanged head and
+# retains its original reviewed target. A and B identify seats. Keep actual providers, models, session
 # identities and full evidence hashes in the private review record. The owner
 # verifies independence before dispatch. GitHub cannot infer it from two tags.
 # No checkout or execution of PR code with App credentials. Keep the existing
@@ -54,12 +55,12 @@ on:
         type: choice
         options: [ A, B, legacy ]
       base:
-        description: "Reviewed target branch"
+        description: "Original reviewed target for an objection. Current target for clearance or withdrawal."
         required: true
         type: choice
         options: [ main, staging, scratch/project-review-proof ]
       base_sha:
-        description: "Full reviewed target commit"
+        description: "Original reviewed target SHA for an objection. Current target SHA for clearance or withdrawal."
         required: true
         type: string
 
@@ -159,10 +160,14 @@ jobs:
 
           check_pr() {
             api GET "repos/$REPO/pulls/$PR" |
-              jq -e --arg repo "$REPO" --arg head "$SHA" --arg base "$BASE" '
+              jq -e --arg repo "$REPO" --arg head "$SHA" --arg base "$BASE" --arg verdict "$VERDICT" '
                 .state == "open" and .head.repo.full_name == $repo and .head.sha == $head
-                and .base.ref == $base' >/dev/null ||
+                and (.base.ref | type == "string" and length > 0)
+                and ($verdict == "real-gap" or .base.ref == $base)' >/dev/null ||
               fail "PR unavailable, closed, foreign or changed. Check head and target."
+            # Only an objection can follow a retarget. It can only post failure.
+            # Preserve the reviewed coordinates even if the live branch changed.
+            if [ "$VERDICT" = real-gap ]; then return 0; fi
             # An older open PR can retain a stale base.sha after its branch advances.
             # Read the exact public ref without expanding installation permissions.
             curl -qfsS --proto '=https' -H 'Cache-Control: no-cache' "$API/repos/$REPO/git/ref/heads/$BASE" |

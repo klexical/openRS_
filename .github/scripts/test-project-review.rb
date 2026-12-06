@@ -337,6 +337,35 @@ trial.("wrong object fails closed", GOOD,[first],nil,{"tip"=>tip.merge("object"=
 stale = pr.("open","main",SHA)
 stale["pr"]["base"]["sha"] = "d"*40
 trial.("current reviewed branch can clear despite older PR metadata", GOOD,[first],"success",stale)
+# Objections follow the unchanged head, including after target movement.
+gap_input = GOOD.merge("VERDICT"=>"real-gap")
+expected_gap = ["failure","v2 G B #{KEY0} #{WHERE} #{BASE}"]
+{
+  "target already advanced"=>{"tip"=>tip},
+  "target advances during replay"=>{"late-tip"=>tip},
+  "public ref unavailable"=>{"tip"=>nil},
+  "PR retargeted"=>pr.("open","staging",SHA),
+  "PR retargeted during replay"=>{"late"=>pr.("open","feature/x",SHA)["pr"]}
+}.each do |label, answers|
+  ok, _, calls = run_step.(post,gap_input,answers)
+  check.(ok && posts.(calls).size == 1 && posted.(calls) == expected_gap,
+         "objection preserves reviewed scope when #{label}")
+end
+{
+  "closed"=>pr.("closed","main",SHA),
+  "foreign"=>pr.("open","main",SHA,"other/repo"),
+  "changed head"=>pr.("open","main",SHA.reverse),
+  "late head change"=>{"late"=>pr.("open","main",SHA.reverse)["pr"]},
+  "late closure"=>{"late"=>pr.("closed","main",SHA)["pr"]}
+}.each do |label, answers|
+  trial.("objection refused for #{label}",gap_input,[],nil,answers)
+end
+fresh = GOOD.merge("BASE_SHA"=>"d"*40,"REVIEWER"=>"444444444444","REPORT"=>"6"*32)
+new_first = first.merge("description"=>first["description"].sub(BASE,"d"*40))
+trial.("new target can clear without objection",fresh,[new_first],"success",{"tip"=>tip})
+trial.("recorded objection blocks a new target clearance",fresh,[s2.(*expected_gap),new_first],nil,{"tip"=>tip})
+trial.("withdrawal still requires current target",GOOD.merge("VERDICT"=>"withdrawn-gap"),
+       [s2.(*expected_gap)],nil,{"tip"=>tip})
 trial.("head changed while reading history", GOOD,[first],nil,{"late"=>pr.("open","main",SHA.reverse)["pr"]})
 trial.("base changed while reading history", GOOD,[first],nil,{"late"=>pr.("open","staging",SHA)["pr"]})
 trial.("objection blocks", GOOD,[objection],nil)
