@@ -40,6 +40,9 @@ jobs:
       - name: The project-review workflow's shape and steps
         run: ruby .github/scripts/test-project-review.rb
 
+      - name: Private review evidence checks with synthetic records
+        run: python3 -B .github/scripts/test_review_evidence.py
+
       - name: Every new commit in the pull request
         # only commits on neither staging nor main: history already there is not checked again, so a promotion passes
         env:
