@@ -8,7 +8,7 @@
 # emulator only through android/scripts/start-emulator.sh, and no workflow runs the SDK's emulator tools inline; only its
 # publish and cleanup jobs can write contents, each only when PUBLISH is true and the run is on main (PUBLISH is true,
 # owner Q127: a run on another ref is a dry run), and the scripts that write releases or tags run only there; actions.lock lists every remote action of every
-# workflow under its own key (Q117). Reads the YAML only; GitHub's own run of the workflows is the evidence for what they do. Ruby's standard library only (YAML 1.1: the key `on` reads as true).
+# workflow under its own key (Q117). Checks workflow definitions and the app lint setting statically; GitHub's own run of the workflows is the evidence for what they do. Ruby's standard library only (YAML 1.1: the key `on` reads as true).
 # Runs on Ruby 2.6 (macOS) and 3.x (CI's Ubuntu). Run from anywhere: ruby android/scripts/test-release-workflows.rb
 require 'yaml'
 
@@ -450,6 +450,35 @@ end
 def commands(job_list)
   job_list.flat_map { |j| steps(j || {}).map { |x| x['run'].to_s } }.flat_map(&:lines)
           .flat_map { |l| l.split('&&') }.map(&:strip).reject(&:empty?).uniq.sort
+end
+
+# A successful Gradle exit can hide a fatal report when abortOnError is false.
+# Check the explicit setting in our Kotlin DSL layout. The injected-error trial
+# separately exercises the actual Gradle exit status.
+check('the app explicitly fails lint on errors') do
+  build = File.read(File.join(ROOT, 'android/app/build.gradle.kts'), encoding: 'UTF-8')
+  blocks = build.scan(/^[ \t]*lint\s*\{([^{}]*)\}/m).flatten
+  next ['expected one app lint block, review the check if its layout changed'] unless blocks.size == 1
+  settings = blocks.first.lines.map { |line| line.sub(%r{//.*}, '').strip }
+  assignments = settings.grep(/\AabortOnError\s*=/)
+  ['expected abortOnError = true'] unless assignments.size == 1 && assignments.first.match?(/\AabortOnError\s*=\s*true\z/)
+end
+
+check('CI and Nightly propagate Android lint failures') do
+  why = []
+  { 'CI' => jobs(ci).fetch('lint'), 'Nightly' => jobs(nightly).fetch('checks') }.each do |label, job|
+    why << "#{label} job tolerates failures" if job['continue-on-error']
+    why << 'CI lint job is conditional' if label == 'CI' && job.key?('if')
+    runs = steps(job).select { |step| step['run'].to_s.match?(%r{\./gradlew +lint(?: +|$)}) }
+    why << "#{label} needs one lint step" unless runs.size == 1
+    runs.each do |step|
+      why << "#{label} lint step tolerates failures" if step['continue-on-error']
+      why << "#{label} lint step is conditional" if step.key?('if')
+      lines = step['run'].lines.flat_map { |line| line.split('&&') }.map(&:strip)
+      why << "#{label} must run lint directly" unless lines.include?('./gradlew lint --no-daemon')
+    end
+  end
+  why
 end
 
 check("the checks job runs exactly the commands of ci.yml's build and lint jobs") do

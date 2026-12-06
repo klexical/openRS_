@@ -1,0 +1,1 @@
+- **Android build checks** — A fatal lint finding could leave the build green. Explicit lint checks now fail on errors. Warnings remain advisory. ([#21](https://github.com/klexical/openRS_/issues/21))

@@ -177,9 +177,9 @@ android {
     }
 
     lint {
-        abortOnError = false
+        abortOnError = true
         warningsAsErrors = false
-        checkReleaseBuilds = false  // AGP 8.7 lint crashes with Compose BOM 2025.11.00
+        checkReleaseBuilds = false  // CI runs lint explicitly. Release assembly remains separate.
     }
 }
 
