@@ -58,7 +58,12 @@ encoded by the helper. Keep the originals. Never publish private report text or 
    visible. Stop on any mismatch or missing report. Never auto-merge on green alone.
 4. Read v2 entries as code, seat, reviewer/report, PR and branch. C1 means one seat
    pending. C2 means both clear. G blocks the entire head and invalidates earlier
-   clearances. Those three entries also name the full reviewed base SHA. The head
+   clearances. For G, submit the original reviewed branch and SHA even if the
+   target advanced or the PR was retargeted. G can only post failure. Both PR
+   checks still require the same open PR from this repository at the reviewed
+   head. If that head changed or publication fails, preserve the finding privately,
+   suspend merges and carry it into the next review. Never relabel its evidence.
+   C1, C2 and G name the full reviewed base SHA. The head
    is the commit carrying the status. Historical clears cannot fill a seat.
 5. Fix a real objection on a new head. For a documented mistaken objection, verify
    the original reviewer confirmed the withdrawal and keep their rationale privately. Use withdrawn-gap with
@@ -67,7 +72,8 @@ encoded by the helper. Keep the originals. Never publish private report text or 
    fail the check. The last withdrawal leaves it pending. Obtain fresh evidence.
 6. Immediately before merging, verify the latest required App status is C2 for this
    exact PR, base branch, base SHA and head. Check both records and the other required
-   checks again. Read the target branch ref directly here too. A status belongs to a commit. Retargeting, reuse, base movement or
+   checks again. Read the target branch ref directly here too. A status belongs
+   to a commit. Retargeting, reuse, base movement or
    a change racing the final API check can leave stale green visible. Re-review if
    anything moved. Never accept a legacy green as v2 evidence.
 
@@ -84,8 +90,10 @@ encoded by the helper. Keep the originals. Never publish private report text or 
    A historical post following a v2 record on a head stops further v2 posts there.
 3. Exercise pending, blocking, documented withdrawal and two independent clears
    on a disposable proof PR with real evidence before resuming ordinary merges.
-   Advance its target and confirm a dispatch with the old base is refused.
-   The two public ref reads consume anonymous API quota. Stop if either fails.
+   Advance its target. Confirm a stale clearance fails and an objection still
+   posts failure with its original scope. Verify that it blocks new clearances.
+   Clears and withdrawals use two public ref reads against anonymous API quota.
+   Stop if either fails.
    Verify the required App source and read back the latest status separately,
    even when the publisher accepted the POST response. Recheck open PRs.
 4. If a problem appears, suspend dispatch and merges. Preserve history and fix
