@@ -35,7 +35,7 @@ def relevant(path):
             or path.startswith(("android/gradle/", "android/buildSrc/", "android/gradlew"))
             or (path.startswith("android/") and
                 (path.endswith((".gradle", ".gradle.kts", "/gradle.properties", ".toml"))
-                 or "lint" in Path(path).name.lower())))
+                 or ("lint" in Path(path).name.lower() and Path(path).suffix.lower() != ".md"))))
 
 
 def copy_sources(root):
@@ -105,7 +105,9 @@ def main():
     parser.add_argument("--pr", action="store_true", help="Filter against the merge commit's first parent")
     args = parser.parse_args()
     if args.pr:
-        changed = git("diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD", "--", ":/").split(b"\0")
+        # Match repository paths even when Git defaults to paths relative to android/.
+        changed = git("diff", "--no-relative", "--no-renames", "--name-only", "-z",
+                      "HEAD^1", "HEAD", "--", ":/").split(b"\0")
         if not any(relevant(os.fsdecode(p)) for p in changed):
             print("No lint policy inputs changed. Ordinary lint runs separately.")
             return

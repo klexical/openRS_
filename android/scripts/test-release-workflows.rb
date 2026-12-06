@@ -464,7 +464,10 @@ NIGHTLY_LINT = <<~'SH'.strip
   ./gradlew test --no-daemon --continue
   ./gradlew lint --no-daemon
 SH
-PR_PROBE = 'python3 -I scripts/test-lint-policy.py --pr'
+PR_PROBE = [
+  'python3 -I scripts/test-lint-selection.py',
+  'python3 -I scripts/test-lint-policy.py --pr'
+].freeze
 
 def lint_steps_why(label, workflow, job, expected)
   why = []
@@ -488,8 +491,9 @@ check('CI and Nightly keep the reviewed lint step shapes') do
     checkout.first['with'] == { 'fetch-depth' => 2, 'persist-credentials' => false }
   probe = steps(job).last || {}
   why << 'keep the separate PR regression test after ordinary lint' unless
-    (probe.keys - %w[name run if]).empty? && probe['run'] == PR_PROBE &&
+    (probe.keys - %w[name run if]).empty? && probe['run'].to_s.strip == PR_PROBE.join("\n") &&
     probe['if'] == "github.event_name == 'pull_request'" &&
+    File.file?(File.join(__dir__, 'test-lint-selection.py')) &&
     File.file?(File.join(__dir__, 'test-lint-policy.py'))
   why
 end
@@ -514,7 +518,7 @@ end
 
 # The synthetic probe is PR-only. The actual lint task remains shared.
 check("the checks job runs exactly the commands of ci.yml's build and lint jobs") do
-  ci_cmds = commands([jobs(ci)['build'], jobs(ci)['lint']]) - [PR_PROBE]
+  ci_cmds = commands([jobs(ci)['build'], jobs(ci)['lint']]) - PR_PROBE
   mine = commands([jobs(nightly)['checks']])
   (ci_cmds - mine).map { |c| "checks does not run: #{c}" } + (mine - ci_cmds).map { |c| "ci.yml's build and lint do not run: #{c}" }
 end
