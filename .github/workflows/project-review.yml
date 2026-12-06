@@ -159,10 +159,16 @@ jobs:
 
           check_pr() {
             api GET "repos/$REPO/pulls/$PR" |
-              jq -e --arg repo "$REPO" --arg head "$SHA" --arg base "$BASE" --arg sha "$BASE_SHA" '
+              jq -e --arg repo "$REPO" --arg head "$SHA" --arg base "$BASE" '
                 .state == "open" and .head.repo.full_name == $repo and .head.sha == $head
-                and .base.ref == $base and .base.sha == $sha' >/dev/null ||
-              fail "PR unavailable, closed, foreign or changed. Check both commits and target."
+                and .base.ref == $base' >/dev/null ||
+              fail "PR unavailable, closed, foreign or changed. Check head and target."
+            # An older open PR can retain a stale base.sha after its branch advances.
+            # Read the exact public ref without expanding installation permissions.
+            curl -qfsS --proto '=https' -H 'Cache-Control: no-cache' "$API/repos/$REPO/git/ref/heads/$BASE" |
+              jq -se --arg ref "refs/heads/$BASE" --arg sha "$BASE_SHA" '
+                length == 1 and (.[0] | .ref == $ref and .object.type == "commit" and .object.sha == $sha)' >/dev/null ||
+              fail "Target branch unavailable or changed. Verify its current tip and review again."
           }
           check_pr
           # Fetch complete history. Repeated pages or ambiguous order fail closed.

@@ -10,8 +10,10 @@ review earns no clearance. A concrete blocking finding is a REAL-GAP.
 ## Private record
 
 Keep the patch, scope, reports, original transcripts, run links and full hashes
-outside the public checkout. Obtain the PR number, branch and both full commit
-IDs from the open, same-repository PR. Save the exact patch both reviewers saw
+outside the public checkout. Obtain the number, target branch and head SHA
+from the open, same-repository PR. Resolve the reviewed base SHA directly from
+the target branch ref. GitHub can retain an older base SHA on an open PR. Supply
+both reviewers with the current base context. Save the exact patch both saw
 (for example, git diff --binary BASE...HEAD redirected to a file). Hash those
 bytes with SHA-256. Verify the commit range and all changed files independently.
 
@@ -65,7 +67,7 @@ encoded by the helper. Keep the originals. Never publish private report text or 
    fail the check. The last withdrawal leaves it pending. Obtain fresh evidence.
 6. Immediately before merging, verify the latest required App status is C2 for this
    exact PR, base branch, base SHA and head. Check both records and the other required
-   checks again. A status belongs to a commit. Retargeting, reuse, base movement or
+   checks again. Read the target branch ref directly here too. A status belongs to a commit. Retargeting, reuse, base movement or
    a change racing the final API check can leave stale green visible. Re-review if
    anything moved. Never accept a legacy green as v2 evidence.
 
@@ -82,6 +84,8 @@ encoded by the helper. Keep the originals. Never publish private report text or 
    A historical post following a v2 record on a head stops further v2 posts there.
 3. Exercise pending, blocking, documented withdrawal and two independent clears
    on a disposable proof PR with real evidence before resuming ordinary merges.
+   Advance its target and confirm a dispatch with the old base is refused.
+   The two public ref reads consume anonymous API quota. Stop if either fails.
    Verify the required App source and read back the latest status separately,
    even when the publisher accepted the POST response. Recheck open PRs.
 4. If a problem appears, suspend dispatch and merges. Preserve history and fix

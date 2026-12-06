@@ -87,6 +87,7 @@ FAKE_CURL = <<~'SH'
     "GET app") name=app ;;
     "GET repos/klexical/openRS_/installation") name=installation ;;
     "POST app/installations/77/access_tokens") name=token ;;
+    "GET repos/klexical/openRS_/git/ref/heads/"*) name=tip; if [ -f "$FAKE/tip-read" ] && [ -f "$FAKE/late-tip.json" ]; then name=late-tip; fi; touch "$FAKE/tip-read" ;;
     "GET repos/klexical/openRS_/pulls/"*) name=pr; if [ -f "$FAKE/again" ] && [ -f "$FAKE/late.json" ]; then name=late; fi; touch "$FAKE/again" ;;
     "GET repos/klexical/openRS_/commits/"*"/statuses?per_page=100&page=1") name=statuses ;;
     "GET repos/klexical/openRS_/commits/"*"/statuses?per_page=100&page="*) name=statuses-p${path##*page=}
@@ -126,6 +127,7 @@ run_step = lambda do |step, env, answers = {}|
     end.to_h
     { "app" => { "slug" => "openrs-project-review" }, "installation" => { "id" => 77 }, "token" => { "token" => TOKEN },
       "pr" => { "state" => "open", "base" => { "ref" => "main", "sha" => BASE }, "head" => { "sha" => SHA, "repo" => { "full_name" => "klexical/openRS_" } } },
+      "tip" => { "ref" => "refs/heads/#{env['BASE']}", "object" => { "type" => "commit", "sha" => BASE } },
       "statuses" => [],
       "posted" => { "creator" => { "login" => "openrs-project-review[bot]" } } }.merge(answers).each { |k, v| File.write(File.join(fake, "#{k}.json"), JSON.generate(v)) unless v.nil? }
     base = { "PATH" => "#{bin}:#{ENV["PATH"]}", "FAKE" => fake, "RUNNER_TEMP" => tmp, "REPO" => "klexical/openRS_",
@@ -187,7 +189,10 @@ check.(jwt_calls.size == 3 && jwt_calls.all? { |c| c[2] == jwt } && sg &&
 tok = calls.find { |c| c[1] == "app/installations/77/access_tokens" }
 check.(tok && JSON.parse(tok[3]) == { "repositories" => ["openRS_"], "permissions" => { "statuses" => "write", "pull_requests" => "read" } },
        "the installation token: this repository only, statuses write and pull requests read")
-check.(calls.reject { |c| jwt_calls.include?(c) }.all? { |c| c[2] == TOKEN }, "every other call uses the installation token, never the JWT")
+refs = calls.select { |c| c[1].start_with?("repos/klexical/openRS_/git/ref/") }
+check.(refs.size == 2 && refs.all? { |c| c.take(3) == ["GET","repos/klexical/openRS_/git/ref/heads/main",""] },
+       "both exact public branch reads use no credentials")
+check.((calls - jwt_calls - refs).all? { |c| c[2] == TOKEN }, "remaining calls use the installation token, never the JWT")
 shown = out.lines.reject { |l| l.start_with?("::add-mask::") }.join
 check.(!shown.include?(TOKEN) && !shown.include?(jwt) && !out.include?("PRIVATE KEY") && left.empty?,
        "no token, JWT or key in the output, and the key file is gone")
@@ -259,8 +264,14 @@ ok, _, calls = run_step.(post, GOOD.merge("REVIEWER"=>"333333333333"), { "status
 check.(!ok && posts.(calls).empty?, "a REAL-GAP under a newer clear of another report's still stands: a clear is refused")
 ok, _, calls = run_step.(post, GOOD.merge("REVIEWER"=>"333333333333"), { "statuses" => [other] * 99 + [gap.(A)], "statuses-p2" => [] })
 check.(!ok && posts.(calls).empty?, "a REAL-GAP among 99 other statuses on a short first page: refused")
-ok, _, calls = run_step.(post, GOOD.merge("REVIEWER"=>"333333333333"), { "statuses" => [gap.(A)] * 100, "statuses-p2" => [gap.(A), cleared.merge("state" => "success", "description" => "Review clear (REAL-GAP withdrawn): #{A} #{WHERE}")] })
-check.(!ok && posts.(calls).empty?, "pages read oldest last: a REAL-GAP newer than its withdrawal (on page 1) stands")
+older = [cleared.merge("state"=>"success","description"=>"Review clear (REAL-GAP withdrawn): #{A} #{WHERE}"), gap.(A)]
+[false,true].each do |reopened|
+  newest = [other] * 100
+  newest[0] = gap.(A) if reopened
+  ok, _, calls = run_step.(post, GOOD.merge("REVIEWER"=>"333333333333"), {"statuses"=>newest,"statuses-p2"=>older})
+  check.(reopened ? (!ok && posts.(calls).empty?) : (ok && posted.(calls).first == "pending"),
+         "valid historical withdrawal on page two, newer objection on page one = #{reopened}")
+end
 { "a description the run cannot read" => mine.merge("description" => "something else"),
   "a REAL-GAP posted as success" => mine.merge("state" => "success"),
   "a clear posted as failure" => mine.merge("description" => "Review clear: #{A} #{WHERE}"),
@@ -317,6 +328,15 @@ trial.("other base branch ignored", GOOD,[first.merge("description"=>first["desc
 trial.("old base SHA ignored", GOOD,[first.merge("description"=>first["description"].sub(BASE,"d"*40))],"pending")
 trial.("retargeted PR refused", GOOD,[],nil,pr.("open","staging",SHA))
 trial.("stale base refused", GOOD.merge("BASE_SHA"=>"d"*40),[],nil)
+tip = { "ref"=>"refs/heads/main", "object"=>{"type"=>"commit","sha"=>"d"*40} }
+trial.("stale PR metadata cannot clear an old target", GOOD,[first],nil,{"tip"=>tip})
+trial.("branch advances during history read", GOOD,[first],nil,{"late-tip"=>tip})
+trial.("unavailable target fails closed", GOOD,[first],nil,{"tip"=>nil})
+trial.("wrong ref fails closed", GOOD,[first],nil,{"tip"=>tip.merge("ref"=>"refs/heads/staging","object"=>{"type"=>"commit","sha"=>BASE})})
+trial.("wrong object fails closed", GOOD,[first],nil,{"tip"=>tip.merge("object"=>{"type"=>"tag","sha"=>BASE})})
+stale = pr.("open","main",SHA)
+stale["pr"]["base"]["sha"] = "d"*40
+trial.("current reviewed branch can clear despite older PR metadata", GOOD,[first],"success",stale)
 trial.("head changed while reading history", GOOD,[first],nil,{"late"=>pr.("open","main",SHA.reverse)["pr"]})
 trial.("base changed while reading history", GOOD,[first],nil,{"late"=>pr.("open","staging",SHA)["pr"]})
 trial.("objection blocks", GOOD,[objection],nil)
@@ -326,6 +346,9 @@ trial.("withdrawal cannot approve", a.merge("VERDICT"=>"withdrawn-gap"),[objecti
 trial.("withdrawal invalidates earlier evidence", GOOD,[withdraw,objection,second],nil)
 trial.("withdrawal requires fresh votes", GOOD.merge("REPORT"=>"5"*32),[withdraw,objection,second],"pending")
 trial.("fresh votes after withdrawal", GOOD.merge("REPORT"=>"5"*32),[first.merge("description"=>first["description"].sub("2"*32,"4"*32)),withdraw,objection,second],"success")
+quorum = s2.("success",second["description"].sub("C1","C2"))
+trial.("valid quorum replays", GOOD,[quorum,first],"success")
+trial.("new objection after quorum blocks", a.merge("VERDICT"=>"real-gap","REPORT"=>"7"*32),[quorum,first],"failure")
 trial.("inconsistent quorum fails closed", GOOD,[s2.("success",first["description"].sub("C1","C2"))],nil)
 trial.("trailing junk fails closed", GOOD,[s2.("pending",first["description"]+" junk")],nil)
 trial.("ambiguous ordering fails closed", GOOD,[first.merge("id"=>1),second.merge("id"=>1)],nil)
