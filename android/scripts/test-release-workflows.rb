@@ -8,7 +8,7 @@
 # emulator only through android/scripts/start-emulator.sh, and no workflow runs the SDK's emulator tools inline; only its
 # publish and cleanup jobs can write contents, each only when PUBLISH is true and the run is on main (PUBLISH is true,
 # owner Q127: a run on another ref is a dry run), and the scripts that write releases or tags run only there; actions.lock lists every remote action of every
-# workflow under its own key (Q117). Checks workflow definitions and the app lint setting statically; GitHub's own run of the workflows is the evidence for what they do. Ruby's standard library only (YAML 1.1: the key `on` reads as true).
+# workflow under its own key (Q117). Checks workflow definitions statically; GitHub's own run of the workflows is the evidence for what they do. Ruby's standard library only (YAML 1.1: the key `on` reads as true).
 # Runs on Ruby 2.6 (macOS) and 3.x (CI's Ubuntu). Run from anywhere: ruby android/scripts/test-release-workflows.rb
 require 'yaml'
 
@@ -383,7 +383,8 @@ check('jobs run in order, fail on any failure, and every job has its timeout') d
     why << "job #{id} continues on error" if job.key?('continue-on-error')
     steps(job).each do |x|
       why << "job #{id} step #{x['name'].inspect} continues on error" if x.key?('continue-on-error')
-      why << "job #{id} step #{x['name'].inspect} has its own condition" if x.key?('if')
+      why << "job #{id} step #{x['name'].inspect} has its own condition" if x.key?('if') &&
+        !(id == 'checks' && x['run'].to_s.include?('./gradlew lint') && ['success()', '${{ success() }}'].include?(x['if']))
     end
   end
   rjob = jobs(load('release-apk.yml'))['build'] || {}
@@ -452,37 +453,68 @@ def commands(job_list)
           .flat_map { |l| l.split('&&') }.map(&:strip).reject(&:empty?).uniq.sort
 end
 
-# A successful Gradle exit can hide a fatal report when abortOnError is false.
-# Check the explicit setting in our Kotlin DSL layout. The injected-error trial
-# separately exercises the actual Gradle exit status.
-check('the app explicitly fails lint on errors') do
-  build = File.read(File.join(ROOT, 'android/app/build.gradle.kts'), encoding: 'UTF-8')
-  blocks = build.scan(/^[ \t]*lint\s*\{([^{}]*)\}/m).flatten
-  next ['expected one app lint block, review the check if its layout changed'] unless blocks.size == 1
-  settings = blocks.first.lines.map { |line| line.sub(%r{//.*}, '').strip }
-  assignments = settings.grep(/\AabortOnError\s*=/)
-  ['expected abortOnError = true'] unless assignments.size == 1 && assignments.first.match?(/\AabortOnError\s*=\s*true\z/)
-end
+# Pin the complete lint commands and the default failure handling. The general
+# command inventory below deliberately ignores ordering and cannot check shell
+# control flow. Review intentional shape changes here. test-lint-policy.py
+# separately exercises the effective Gradle policy with real Android resources.
+CI_LINT = 'chmod +x gradlew && ./gradlew lint --no-daemon'
+NIGHTLY_LINT = <<~'SH'.strip
+  chmod +x gradlew
+  ./gradlew assembleDebug --no-daemon
+  ./gradlew test --no-daemon --continue
+  ./gradlew lint --no-daemon
+SH
+PR_PROBE = 'python3 -I scripts/test-lint-policy.py --pr'
 
-check('CI and Nightly propagate Android lint failures') do
+def lint_steps_why(label, workflow, job, expected)
   why = []
-  { 'CI' => jobs(ci).fetch('lint'), 'Nightly' => jobs(nightly).fetch('checks') }.each do |label, job|
-    why << "#{label} job tolerates failures" if job['continue-on-error']
-    why << 'CI lint job is conditional' if label == 'CI' && job.key?('if')
-    runs = steps(job).select { |step| step['run'].to_s.match?(%r{\./gradlew +lint(?: +|$)}) }
-    why << "#{label} needs one lint step" unless runs.size == 1
-    runs.each do |step|
-      why << "#{label} lint step tolerates failures" if step['continue-on-error']
-      why << "#{label} lint step is conditional" if step.key?('if')
-      lines = step['run'].lines.flat_map { |line| line.split('&&') }.map(&:strip)
-      why << "#{label} must run lint directly" unless lines.include?('./gradlew lint --no-daemon')
-    end
-  end
+  why << "#{label} job tolerates failure" if job['continue-on-error']
+  why << "#{label} changes the default shell" if [workflow, job].any? { |w| w.dig('defaults', 'run', 'shell') }
+  why << "#{label} needs the android working directory" unless job.dig('defaults', 'run', 'working-directory') == 'android'
+  runs = steps(job).select { |step| step['run'].to_s.include?('./gradlew lint') }
+  why << "#{label} must keep the reviewed lint step and failure handling" unless
+    runs.length == 1 && (runs.first.keys - %w[name run if]).empty? &&
+    [nil, 'success()', '${{ success() }}'].include?(runs.first['if']) && runs.first['run'].to_s.strip == expected
   why
 end
 
+check('CI and Nightly keep the reviewed lint step shapes') do
+  job = jobs(ci).fetch('lint')
+  why = lint_steps_why('CI', ci, job, CI_LINT)
+  why.concat(lint_steps_why('Nightly', nightly, jobs(nightly).fetch('checks'), NIGHTLY_LINT))
+  why << 'CI lint job must run unconditionally' if job.key?('if') || job.key?('needs')
+  checkout = steps(job).select { |x| x['uses'].to_s.start_with?('actions/checkout@') }
+  why << 'lint needs the PR merge and its parent' unless checkout.size == 1 &&
+    checkout.first['with'] == { 'fetch-depth' => 2, 'persist-credentials' => false }
+  probe = steps(job).last || {}
+  why << 'keep the separate PR regression test after ordinary lint' unless
+    (probe.keys - %w[name run if]).empty? && probe['run'] == PR_PROBE &&
+    probe['if'] == "github.event_name == 'pull_request'" &&
+    File.file?(File.join(__dir__, 'test-lint-policy.py'))
+  why
+end
+
+check('lint guard rejects masked, skipped and tolerated failures') do
+  fixtures = [
+    [NIGHTLY_LINT, { 'run' => "chmod +x gradlew\n./gradlew lint --no-daemon && ./gradlew test --no-daemon --continue\n./gradlew assembleDebug --no-daemon" }],
+    [CI_LINT, { 'run' => "exit 0\n#{CI_LINT}" }],
+    [NIGHTLY_LINT, { 'run' => "exit 0\n#{NIGHTLY_LINT}" }],
+    [CI_LINT, { 'run' => CI_LINT, 'continue-on-error' => true }],
+    [CI_LINT, { 'run' => CI_LINT, 'if' => 'false' }],
+    [CI_LINT, { 'run' => CI_LINT, 'shell' => 'bash {0} || true' }]
+  ]
+  job = { 'defaults' => { 'run' => { 'working-directory' => 'android' } } }
+  why = fixtures.map do |expected, step|
+    "accepted #{step.inspect}" if lint_steps_why('fixture', {}, job.merge('steps' => [step]), expected).empty?
+  end.compact
+  control = { 'run' => CI_LINT, 'if' => 'success()' }
+  why.concat(lint_steps_why('explicit success', {}, job.merge('steps' => [control]), CI_LINT))
+  why
+end
+
+# The synthetic probe is PR-only. The actual lint task remains shared.
 check("the checks job runs exactly the commands of ci.yml's build and lint jobs") do
-  ci_cmds = commands([jobs(ci)['build'], jobs(ci)['lint']])
+  ci_cmds = commands([jobs(ci)['build'], jobs(ci)['lint']]) - [PR_PROBE]
   mine = commands([jobs(nightly)['checks']])
   (ci_cmds - mine).map { |c| "checks does not run: #{c}" } + (mine - ci_cmds).map { |c| "ci.yml's build and lint do not run: #{c}" }
 end

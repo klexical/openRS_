@@ -17,6 +17,7 @@ paths:
 # openRS_ Known Gotchas — Build, release identity, CI, private builds, test runtime
 
 - **Keep the lint version pin.** The project uses lint 8.13.0 to avoid the Compose and Lifecycle detector crashes in AGP 8.7.3 ([#196](https://github.com/klexical/openRS_/issues/196)). Revisit the pin when upgrading AGP to 8.13 or later. Explicit lint runs fail on errors and allow warnings. Check the debug report in `app/build/reports/lint-results-debug.txt`. Automatic release-build lint remains disabled.
+- **Exercise lint failures.** From the repository root run `python3 -I android/scripts/test-lint-policy.py` with JDK 17 and ANDROID_HOME. Add `--offline` with cached dependencies. The script copies tracked Android working files into a disposable directory, verifies a synthetic HardcodedText warning passes, then requires a DuplicateIds finding in that file and a lint failure. It leaves the ordinary report intact. CI runs this extra check for relevant PRs. The Ruby workflow test intentionally pins the complete CI and Nightly lint commands. Review changes to those steps together with the guard.
 - **Release identity (#214)** — one definition at the top of `android/app/build.gradle.kts` (base / stage / candidate /
   versionCode) drives every version string: versionName, the Settings label, the APK name, the expected tag,
   `BuildConfig`, export and crash metadata, the updater and the What's New gate. Change a version there only.
