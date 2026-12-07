@@ -42,6 +42,8 @@ class Mode22RepliesExportTest {
         val lines = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }   // ends the handshake; a 0x090 frame
         val reads = mutableListOf<Triple<String, Long, Boolean>>()                                    // (request ID, began, lost)
         private var pcm = 0; private var bcm = 0
+        /** Reads whose write has begun and not yet returned, per request ID: the app counts a request once its write returns. */
+        val inFlight = mutableMapOf<String, Int>()
         override suspend fun open() = Unit
         override suspend fun readLine(): String? = lines.receive()
         override suspend fun write(frame: String): WriteOutcome {
@@ -56,6 +58,9 @@ class Mode22RepliesExportTest {
                 reads += Triple(id, began, lost)
                 val resp = "%03X".format(id.toInt(16) + 8)
                 if (!lost) lines.trySend(if (id == "7E0" && did == "03ED") "t${resp}8037F223100000000" else "t${resp}80462${did}12340000")
+                inFlight.merge(id, 1, Int::plus)
+                try { delay(40L) } finally { inFlight.merge(id, -1, Int::plus) }   // the write's callback (below)
+                return if (id == "7E0") WriteOutcome.POSSIBLY_DELIVERED else WriteOutcome.SENT
             }
             delay(40L)                                                 // the write's callback: the reply is in before it returns
             return if (frame.startsWith("t7E0")) WriteOutcome.POSSIBLY_DELIVERED else WriteOutcome.SENT
@@ -76,6 +81,9 @@ class Mode22RepliesExportTest {
             ioDispatcher = StandardTestDispatcher(testScheduler), debugSink = {}, clock = { testScheduler.currentTime })
         backgroundScope.launch { conn.connectHybrid({ obd -> state.value = ObdMerge.merge(state.value, obd) }, { state.value }).collect {} }
         advanceTimeBy(ms)
+        // End between writes: a read whose write hasn't returned isn't counted yet, nor its reply read (#358 moved the
+        // PCM's start, and with it where the run's end falls in the PCM's 150 ms slots)
+        while (a.inFlight.values.any { it > 0 }) advanceTimeBy(1L)
         return a
     }
 

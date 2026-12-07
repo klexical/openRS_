@@ -178,7 +178,9 @@ class RequestCaptureTest {
     @Test fun `a PCM probe waits out the pause after a timed-out poll`() = runTest {
         session()
         val p = pcm({ did -> if (did == "03EC") emptyList() else listOf(positive(did)) })
-        val conn = connect(p); advanceTimeBy(1_000L); capture.set(true); advanceTimeBy(20_000L)
+        val conn = connect(p); advanceTimeBy(1_000L); capture.set(true)
+        // Until the poller's first 0x03EC read (it starts at PCM_RUNNING_START_MS with the engine running, #358)
+        while (p.pcmReads().none { it.first == "03EC" }) { advanceTimeBy(10L); assertTrue(testScheduler.currentTime < 25_000L) }
         val polled = p.pcmReads().first { it.first == "03EC" }.second
         advanceTimeBy(polled + 2_100L - testScheduler.currentTime)           // just after its timeout: inside the pause
         backgroundScope.launch { conn.sendRawQuery(0x7E8, "t7E080322A10100000000\r", 1_000L) }

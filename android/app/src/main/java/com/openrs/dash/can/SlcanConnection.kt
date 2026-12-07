@@ -543,6 +543,10 @@ class SlcanConnection(
                     return false
                 }
 
+                // The firmware probe's outcome is settled: a recognized OPENRS: reply, or the give-up verdict (#358). The
+                // PCM poller's first batch waits for it, so its traffic never delays a probe reply into a stock verdict
+                val probeSettled = CompletableDeferred<Unit>()
+
                 // ── BCM OBD poller ────────────────────────────────────────
                 // TPMS sensor-ID reads (#518): all four on the first cycle, then only a position still unmapped in the
                 // state and only after the BCM answered since its last read, each at most TPMS_ID_MAX_SENDS times on this
@@ -570,8 +574,9 @@ class SlcanConnection(
                 // ── PCM OBD poller ────────────────────────────────────────
                 // Engine running: fast group (TIP/WGDC/KR) every cycle + one slow DID.
                 // Engine off: full sweep + 30 s idle. See PcmPollSchedule.
+                // First batch: once the probe settled with the engine running, else up to 20 s (#358)
                 val pcmJob = launch {
-                    delay(ObdConstants.PCM_INITIAL_DELAY_MS)
+                    PcmPollSchedule.awaitFirstBatch(probeSettled) { rpmProvider() > ObdConstants.FAST_POLL_MIN_RPM }
                     var slowIndex = 0
                     while (isActive) {
                         val running = rpmProvider() > ObdConstants.FAST_POLL_MIN_RPM
@@ -706,6 +711,7 @@ class SlcanConnection(
                 // sanitized version; non-frame lines are only counted. Probe 1 was logged when it was written.
                 fun detected(line: String) = synchronized(firmwareDetected) {
                     if (!firmwareDetected.compareAndSet(false, true)) return@synchronized
+                    probeSettled.complete(Unit)
                     val version = LogText.sanitize(line.removePrefix("OPENRS:").trim(), 40)   // adapter text, in every export (#263)
                     publish(FirmwareStatus(openRs = true, probing = false, label = "openRS_ $version"))
                     val ms = clock() - probeStartMs
@@ -744,6 +750,7 @@ class SlcanConnection(
                     synchronized(firmwareDetected) {    // never after a detection that landed meanwhile
                         if (firmwareDetected.get()) return@launch
                         verdictDone.set(true)
+                        probeSettled.complete(Unit)
                         publish(FirmwareStatus(openRs = false, probing = false, label = transport.stockFirmwareLabel))
                     }
                     val ignored = noise.get().let { if (it > 0) "; $it non-frame lines ignored" else "" }
