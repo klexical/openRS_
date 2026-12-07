@@ -266,10 +266,12 @@ async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, fi
   // Prefer DTC JSON over TXT when available
   const dtcJson = await parseDtcJsonData(zip, manifest)
   const dtcResults = dtcJson?.codes ?? await parseDtcData(zip, manifest)
-  // #384: a scan with no codes is not "no scan", and only a scan marked COMPLETE lets "no codes" mean none
-  const dtcScan = dtcJson !== null || dtcTextFile(zip, manifest) !== undefined
-  const dtcScanStatus = dtcJson?.status ?? null
   const detail = await readDetailFile(zip, manifest)
+  // #384: a scan with no codes is not "no scan", and only a scan marked COMPLETE lets "no codes" mean none. #708: TRIP's
+  // sets write no dtc_scan JSON (and no file at all for a scan with no codes), so the detail's own block says it then
+  const detailScan = dtcJson === null ? detailScanState(detail, dtcResults.length) : null
+  const dtcScan = dtcJson !== null || dtcTextFile(zip, manifest) !== undefined || detailScan !== null
+  const dtcScanStatus = dtcJson?.status ?? detailScan?.status ?? null
   const diagnostics = parseDiagnosticData(detail, dtcResults, notes)
   const dtcScanFinishedAtMs = detailScanFinishedAtMs(detail) ?? dtcJson?.finishedAtMs
   const meta = await parseMeta(zip, filename, manifest, detail)
@@ -915,6 +917,18 @@ function diagnosticsFrom(data: Record<string, unknown>, dtcResults: DtcEntry[]):
     didInventory: parseDidInventory(data),
     ...(durationMs !== undefined ? { sessionDurationMs: durationMs } : {}),
   }
+}
+
+/**
+ * The fault-code scan as the detail JSON's own `dtcScan` block states it (#708), for an export with no dtc_scan JSON:
+ * null when it states no scan ("NONE"), or has no block, or there is no detail. The status is kept only when the
+ * block's `codeCount` is the number of codes this import read ([codesRead]), so codes missing from the ZIP never turn
+ * into "none found": otherwise the scan counts as run, with no status.
+ */
+function detailScanState(detail: DetailFile, codesRead: number): { status: string | null } | null {
+  const block = detail.data?.dtcScan as { status?: unknown; codeCount?: unknown } | null | undefined
+  if (!block || typeof block !== 'object' || typeof block.status !== 'string' || block.status === '' || block.status === 'NONE') return null
+  return { status: block.codeCount === codesRead ? block.status : null }
 }
 
 /**
