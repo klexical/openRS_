@@ -95,15 +95,14 @@ class DidInventoryExportTest {
         assertTrue(text, text.contains("ISO-TP   : "))
     }
 
-    @Test fun `a DID that never answers reads never answered, and the rejections after it are not charged to any DID`() = runTest {
-        run(70_000L, silent = setOf("0466"))                            // TIP desired silent: its request stays unresolved
+    @Test fun `a DID that never answers reads never answered, and the rejections after it are charged once a later request is answered`() = runTest {
+        run(70_000L, silent = setOf("0466"))                            // TIP desired silent; WGDC after it answers (#366)
         val json = JSONObject(DiagnosticReportBuilder.buildDetailJson("t"))
         val rows = json.getJSONObject("didInventory").getJSONArray("rows")
         val desired = row(rows, "PCM", "0466")!!
         assertTrue(desired.getInt("sent") > 0); assertEquals(0, desired.getInt("positive")); assertEquals(0, desired.getInt("nrcAttributed"))
         assertFalse("never answered: no time, not a zero time", desired.has("lastPositiveRelMs"))
-        assertEquals("KR2's rejections are not attributed once a request is unresolved (#216)", 0, row(rows, "PCM", "03ED")!!.getInt("nrcAttributed"))
-        assertTrue(json.getJSONObject("linkIntegrity").getInt("nrcUnattributed") >= 1)
+        assertTrue("KR2's rejections are its own once a later request is answered (#366)", row(rows, "PCM", "03ED")!!.getInt("nrcAttributed") > 0)
         val text = DiagnosticReportBuilder.buildSummaryText("t")
         assertTrue(text, Regex("""PCM\s+0x0466 : \d+ sent · 0 answered · 0 rejected · never answered""").containsMatchIn(text))
     }

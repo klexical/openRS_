@@ -19,13 +19,16 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * #216 — the owner's 2026-10-31 pattern through the production poller: after one lost reply every 0x31 is unattributable
- * and was logged one line each. Lines are now folded (first example + ≤ 1 summary / minute per kind) while the session
+ * #216 — the owner's 2026-10-31 pattern through the production poller: while unanswered requests can still be
+ * answered, every 0x31 is unattributable and was logged one line each. Lines are now folded (first example + ≤ 1 summary / minute per kind) while the session
  * total stays exact; polling, attribution and suppression are unchanged.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class NrcLogFloodTest {
-    /** PCM: 0462's first request is lost; 03ED / 03EE always answer 7F 22 31; everything else answers positively. */
+    /**
+     * PCM: 03ED / 03EE always answer 7F 22 31 and nothing else is answered, so no answer ever shows that an unanswered
+     * request can no longer be answered (#366): every rejection stays unattributable. (Before #366 one lost reply did this.)
+     */
     private class Ecu(private val scope: CoroutineScope) : SlcanTransport {
         private val lines = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }
         val sent = mutableMapOf<Int, Int>()
@@ -37,9 +40,8 @@ class NrcLogFloodTest {
             val did = frame.substring(9, 13).toInt(16)
             val n = (sent[did] ?: 0) + 1; sent[did] = n
             val line = when {
-                did == 0x0462 && n == 1 -> return
                 did == 0x03ED || did == 0x03EE -> { nrcs++; "t7E88037F2231000000000".take(21) }
-                else -> "t7E88" + "%02X62%04X%s".format(5, did, "0000").padEnd(16, '0')
+                else -> return
             }
             scope.launch { delay(40L); lines.trySend(line) }
         }
@@ -69,7 +71,7 @@ class NrcLogFloodTest {
         val ecu = run(300)
         val ev = DiagnosticLogger.sessionEvents.filter { it.type == "NRC_UNATTRIBUTED" }.map { it.message }
         assertTrue(ev.first(), ev.first().startsWith("NRC 0x31 (requestOutOfRange) — "))
-        // One full example per kind (ambiguous at first, then unresolved after the lost reply), then summaries
+        // One full example per kind (ambiguous at first, then unresolved once requests lapse), then summaries
         val firsts = ev.filter { !it.contains("more like this") }
         assertTrue(firsts.toString(), firsts.size <= 3 && firsts.any { it.contains("an earlier request is still unanswered") })
         assertTrue("compact waiting list: $firsts", firsts.none { Regex("(03ED, ){3}").containsMatchIn(it) })
@@ -79,7 +81,7 @@ class NrcLogFloodTest {
         val json = org.json.JSONObject(com.openrs.dash.diagnostics.DiagnosticReportBuilder.buildDetailJson("t"))
         assertEquals(ecu.nrcs, json.getInt("nrcUnattributedTotal"))
         assertTrue(com.openrs.dash.diagnostics.DiagnosticReportBuilder.buildSummaryText("t").contains("${ecu.nrcs} this session"))
-        // Policy untouched (NrcAttributionTest): nothing suppressed after the lost reply, 03ED still polled
+        // Policy untouched (NrcAttributionTest): nothing suppressed while no request is answered, 03ED still polled
         assertEquals(emptySet<Int>(), DiagnosticLogger.nrcSuppressed.keys)
         assertTrue((ecu.sent[0x03ED] ?: 0) >= 50)
     }
