@@ -492,6 +492,9 @@ object DiagnosticLogger {
     /** [rawLogText] by line. */
     internal fun rawLogLines(): List<String> = rawLogText().split('\n').dropLastWhile { it.isEmpty() }
 
+    /** The session-clock time of the raw log's latest line: where an export's "last 15 minutes" count back from. 0 with no log. */
+    internal val rawLogEndMs: Long get() = synchronized(lock) { rawLog?.endMs ?: 0L }
+
     /** The running session's raw log folder, for [LogStorage]; null before its first received frame and after [sessionEnd]. */
     internal val rawLogRunningDir: File? get() = synchronized(lock) { rawLog?.takeIf { !it.isClosed }?.dir }
 

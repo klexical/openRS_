@@ -16,6 +16,7 @@ import com.openrs.dash.ui.units.distance
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -40,6 +41,26 @@ sealed class ExportProgress {
     data object Done : ExportProgress()
     /** A failed drive or batch export. No text: the screen shows fixed wording, never an exception's message. */
     data object Error : ExportProgress()
+    /** A drive export refused before its first write: too little free storage for the raw log it holds (#767). */
+    data object NoStorage : ExportProgress()
+
+    /** A failure of either kind: it stays on screen until TRIP clears it. */
+    val failed: Boolean get() = this is Error || this is NoStorage
+
+    /** TRIP's fixed words for this state; a failure names storage when that is the reason (the owner's ask, #767). */
+    val text: String get() = when (this) {
+        Idle -> ""
+        is Packaging -> "PACKAGING..."
+        Sharing -> "SHARING..."
+        Done -> "DONE"
+        Error -> DRIVE_EXPORT_FAILED
+        NoStorage -> DRIVE_EXPORT_NO_SPACE
+    }
+
+    companion object {
+        const val DRIVE_EXPORT_FAILED = "EXPORT FAILED"
+        const val DRIVE_EXPORT_NO_SPACE = "EXPORT FAILED · NOT ENOUGH STORAGE"
+    }
 }
 
 /** Components that can be toggled in the selective export sheet. */
@@ -96,12 +117,22 @@ object DiagnosticExporter {
     /** GARAGE's message bar text when its export (Export logs) fails (owner's wording). */
     const val SNAPSHOT_EXPORT_FAILED = "Snapshot export failed. Nothing was shared."
 
+    /** GARAGE's message bar text when the phone has too little free storage for the export that was asked for (#767). */
+    const val EXPORT_NO_SPACE = "Not enough free storage for this export. Nothing was shared."
+
+    /** Why the last [export] wrote no ZIP, as GARAGE's message bar says it: [SNAPSHOT_EXPORT_FAILED] or [EXPORT_NO_SPACE]. */
+    @Volatile var lastFailureText: String = SNAPSHOT_EXPORT_FAILED
+        private set
+
+    /** Free storage where the ZIP is written. Tests pass a full phone. */
+    @Volatile internal var freeBytes: (File) -> Long = { it.usableSpace }
+
     /** How long TRIP keeps EXPORT FAILED on screen before clearing it. */
     const val EXPORT_FAILED_SHOWN_MS = 3_000L
 
     /** Back to Idle after a failure has been shown; a newer export's state is left alone. */
     fun clearExportError() {
-        _exportProgress.compareAndSet(ExportProgress.Error, ExportProgress.Idle)
+        _exportProgress.update { if (it.failed) ExportProgress.Idle else it }
     }
 
     /**
@@ -118,13 +149,68 @@ object DiagnosticExporter {
         ctx: Context,
         driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>? = null,
         driveKind: String? = null,
-    ): android.net.Uri? {
+    ): android.net.Uri? = write(ctx, driveSnapshot, driveKind, RawLogChoice())?.uri
+
+    /** [export] with the user's choice of raw logs (#767); null when no ZIP was written ([lastFailureText] says why). */
+    internal fun export(
+        ctx: Context,
+        driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>?,
+        driveKind: String?,
+        rawLog: RawLogChoice,
+    ): android.net.Uri? = write(ctx, driveSnapshot, driveKind, rawLog)?.uri
+
+    /** A ZIP that was written, and what it holds of the raw logs. */
+    internal class Written(val uri: android.net.Uri, val rawLog: RawLogInExport)
+
+    /**
+     * What a ZIP holds of the raw logs, for its manifest and the share text. [window]: this session's part, null when
+     * the session has no raw log; [fromMs]: the session-clock time that part begins at when it is not the whole log;
+     * [earlier] / [earlierLeftOut]: earlier sessions' logs in the ZIP, and kept on the phone but not in it.
+     */
+    internal data class RawLogInExport(val window: RawLogWindow? = null, val fromMs: Long? = null, val earlier: Int = 0, val earlierLeftOut: Int = 0)
+
+    /**
+     * What an export can hold of the raw logs on the phone, for the choice GARAGE shows before it exports and for the
+     * free-space check. A demo session is offered no earlier session: those are a real car's, and a demo export holds
+     * simulated data only. Reads folders: call it off the main thread.
+     */
+    internal fun rawLogOffer(ctx: Context): RawLogOffer {
+        val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
+        val demo = com.openrs.dash.demo.DemoMode.isActive
+        val current = DiagnosticLogger.rawLogSession?.takeIf { it.segments.isNotEmpty() }
+        val earlier = if (demo) emptyList() else RawLogStore.sessions(File(dir, RawLogStore.DIR), current?.dir)
+        val eventBytes = if (demo) 0L else EventLog.sessionsForExport(dir).sumOf { it.bytes }
+        // A folder that could not be made has no free space to ask for: the export then fails at its first write, as it did
+        val free = if (dir.isDirectory) freeBytes(dir) else Long.MAX_VALUE
+        return RawLogOffer.of(current, DiagnosticLogger.rawLogEndMs, earlier, eventBytes, free)
+    }
+
+    private fun write(
+        ctx: Context,
+        driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>?,
+        driveKind: String?,
+        rawLog: RawLogChoice,
+    ): Written? {
         var partial: File? = null
+        lastFailureText = SNAPSHOT_EXPORT_FAILED
         return try {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
             val ts  = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+            // Flush SLCAN log before bundling so we capture up-to-the-moment data
+            DiagnosticLogger.flushSlcan()
+
+            // Room first (#767): a ZIP that runs out of storage half-way leaves nothing to share and a phone that is full
+            val offer = rawLogOffer(ctx)
+            if (!offer.fits(rawLog)) {
+                lastFailureText = EXPORT_NO_SPACE
+                DiagnosticLogger.event("EXPORT_ERROR", "not enough free storage: about ${offer.needBytes(rawLog) / LogStorage.MIB} MB needed")
+                return null
+            }
+
             val zipFile = File(dir, "openrs_diag_$ts.zip").also { partial = it }
             val exported = HashMap<File, Long>()
+            var rawLogHeld = RawLogInExport()
 
             // Delete oldest ZIPs when over the user-configured limit
             val maxKeep = com.openrs.dash.ui.UserPrefsStore.prefs.value.maxDiagZips
@@ -134,9 +220,6 @@ object DiagnosticExporter {
                     .take((existing.size - maxKeep + 1).coerceAtLeast(0))
                     .forEach { it.delete() }
             }
-
-            // Flush SLCAN log before bundling so we capture up-to-the-moment data
-            DiagnosticLogger.flushSlcan()
 
             ZipOutputStream(zipFile.outputStream().buffered()).use { zip ->
                 val entries = mutableListOf<Pair<String, String>>()
@@ -155,8 +238,8 @@ object DiagnosticExporter {
                 addEntry("diagnostic_summary_$ts.txt", summaryText.toByteArray(Charsets.UTF_8))
                 addEntry("diagnostic_detail_$ts.json", detailJson.toByteArray(Charsets.UTF_8))
 
-                // SLCAN raw log if one was recorded this session
-                addRawLog(zip, ts, exported)?.let { entries += it }
+                // The raw logs (#767): this session's, whole or the part the user chose, and the earlier sessions ticked
+                rawLogHeld = addRawLogs(dir, zip, ts, rawLog, exported, entries)
 
                 // Event log (#252): this session's and the kept earlier ones. A position stays only on a line written
                 // during the drive whose route this ZIP holds
@@ -197,12 +280,12 @@ object DiagnosticExporter {
                 addProbeFiles(zip)
 
                 // Manifest (last entry — lists all files above)
-                addEntry("manifest.json", buildManifest(entries, driveKind.takeIf { driveSnapshot != null }).toByteArray(Charsets.UTF_8))
+                addEntry("manifest.json", buildManifest(entries, driveKind.takeIf { driveSnapshot != null }, rawLogHeld).toByteArray(Charsets.UTF_8))
             }
             partial = null
             zipWritten(exported)
 
-            FileProvider.getUriForFile(ctx, authority(ctx), zipFile)
+            Written(FileProvider.getUriForFile(ctx, authority(ctx), zipFile), rawLogHeld)
         } catch (e: Exception) {
             partial?.delete()
             DiagnosticLogger.event("EXPORT_ERROR", LogText.sanitizeReason(e))
@@ -232,6 +315,17 @@ object DiagnosticExporter {
         try {
             val dir = File(ctx.filesDir, "diagnostics").also { it.mkdirs() }
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+
+            // Room first, as GARAGE's export (#767): a drive's ZIP is large only by the raw log it holds. TRIP names
+            // the reason in its own fixed words; the event carries the size
+            if (includeDiagnostics && ExportComponent.SLCAN_LOG in components) {
+                val offer = rawLogOffer(ctx)
+                if (!offer.fits(RawLogChoice())) {
+                    DiagnosticLogger.event("DRIVE_EXPORT_ERROR", "not enough free storage: about ${offer.needBytes(RawLogChoice()) / LogStorage.MIB} MB needed")
+                    _exportProgress.value = ExportProgress.NoStorage
+                    return
+                }
+            }
 
             // Prune old export ZIPs
             val maxKeep = com.openrs.dash.ui.UserPrefsStore.prefs.value.maxDiagZips
@@ -326,7 +420,7 @@ object DiagnosticExporter {
 
                 // SLCAN log (separate toggle from diagnostics — can be large)
                 if (includeDiagnostics && ExportComponent.SLCAN_LOG in components) {
-                    addRawLog(zip, ts, exported)?.let { entries += it }
+                    addRawLogs(dir, zip, ts, RawLogChoice(), exported, entries)
                 }
 
                 // Fault-code report: the caller's results when it passes any, else the session's scan as the GARAGE
@@ -487,7 +581,10 @@ object DiagnosticExporter {
      *
      * Returns false when no ZIP could be written, so GARAGE can show [SNAPSHOT_EXPORT_FAILED].
      */
-    suspend fun share(ctx: Context): Boolean {
+    suspend fun share(ctx: Context): Boolean = share(ctx, RawLogChoice())
+
+    /** [share] with the user's choice of raw logs (#767). When it returns false, [lastFailureText] is the message to show. */
+    internal suspend fun share(ctx: Context, rawLog: RawLogChoice): Boolean {
         var recording = false
         val driveSnapshot = try {
             val app = com.openrs.dash.OpenRSDashApp.instance
@@ -503,12 +600,12 @@ object DiagnosticExporter {
             )
         } catch (_: Exception) { null }
 
-        val uri = export(ctx, driveSnapshot, if (recording) DRIVE_RECORDING else DRIVE_SAVED) ?: run {
+        val written = write(ctx, driveSnapshot, if (recording) DRIVE_RECORDING else DRIVE_SAVED, rawLog) ?: run {
             DiagnosticLogger.event("SHARE", "Export failed — nothing to share")
             return false
         }
-        val slcanLines = DiagnosticLogger.slcanLineCount
-        val slcanNote  = if (slcanLines > 0) "\n• slcan_log_*.log   — raw CAN frames and the app's requests ($slcanLines lines, read by can-utils' canplayer)" else ""
+        val uri = written.uri
+        val slcanNote = rawLogShareNote(DiagnosticLogger.slcanLineCount, written.rawLog)
         val driveNote  = if (driveSnapshot != null)
             "\n• drive_*.csv / .gpx / _summary  — the drive being recorded, or the most recent saved drive (Sapphire-compatible)" else ""
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -521,6 +618,23 @@ object DiagnosticExporter {
         }
         startChooser(ctx, intent, "Share openRS_ Diagnostics")
         return true
+    }
+
+    /**
+     * The share text's lines about the raw logs: this session's (its line count is the whole session's, so a part says
+     * which part it is) and the earlier sessions' in the ZIP. Empty when the ZIP holds none.
+     */
+    internal fun rawLogShareNote(sessionLines: Long, held: RawLogInExport): String {
+        val part = when (held.window) {
+            RawLogWindow.LAST_HOUR -> "the last hour of $sessionLines lines"
+            RawLogWindow.LAST_15_MIN -> "the last 15 minutes of $sessionLines lines"
+            else -> "$sessionLines lines"
+        }
+        val current = if (sessionLines > 0 && held.window != null)
+            "\n• slcan_log_*.log   — raw CAN frames and the app's requests ($part, read by can-utils' canplayer)" else ""
+        val earlier = if (held.earlier > 0)
+            "\n• slcan_log_*_s<n>.log — the raw logs of ${held.earlier} earlier session${if (held.earlier == 1) "" else "s"}" else ""
+        return current + earlier
     }
 
     /**
@@ -612,21 +726,61 @@ object DiagnosticExporter {
     internal fun platformText(): String = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 
     /**
-     * This session's raw log as `slcan_log_<ts>.log`: the text the recorder compressed, written back as whole lines
+     * The raw logs of one export (#767).
+     *
+     * This session's as `slcan_log_<ts>.log`: the text the recorder compressed, written back as whole lines
      * ([RawLogStore.copy]: a line cut by a dead process is left out, never joined to the next, and the log's last line
-     * says so). Before any frame has been received the log is the header and the app's request lines held in memory,
-     * so a session in which the car stayed silent still exports what the app asked. None when there is neither.
-     * Returns the manifest's entry.
+     * says so), whole or from where [choice]'s window begins (the log then says where it starts and why). Before any
+     * frame has been received the log is the header and the app's request lines held in memory, so a session in which
+     * the car stayed silent still exports what the app asked.
+     *
+     * Each earlier session in [choice] as `slcan_log_<ts>_s<n>.log`, whole. None in demo mode: they are a real car's.
+     *
+     * A session is noted in [exported] (to be marked once the ZIP is whole) only when all of its kept log went in: a
+     * session exported in part is still a session never exported. Adds the manifest's entries to [entries] and
+     * returns what the manifest says about the raw logs.
      */
-    private fun addRawLog(zip: ZipOutputStream, ts: String, exported: MutableMap<File, Long>): Pair<String, String>? {
+    private fun addRawLogs(
+        diagnosticsDir: File, zip: ZipOutputStream, ts: String, choice: RawLogChoice,
+        exported: MutableMap<File, Long>, entries: MutableList<Pair<String, String>>,
+    ): RawLogInExport {
         val session = DiagnosticLogger.rawLogSession?.takeIf { it.segments.isNotEmpty() }
-        val held = if (session == null) DiagnosticLogger.rawLogHeldText ?: return null else null
-        val name = "slcan_log_$ts.log"
-        if (session != null) exported[session.dir] = LogStorage.lastWriteMs(session.dir)
-        zip.putNextEntry(ZipEntry(name))
-        if (session != null) RawLogStore.copy(session, zip) else zip.write(held!!.toByteArray(Charsets.UTF_8))
-        zip.closeEntry()
-        return name to inferType(name)
+        val held = if (session == null) DiagnosticLogger.rawLogHeldText else null
+        var window: RawLogWindow? = null
+        var cutFromMs: Long? = null
+        if (session != null || held != null) {
+            val name = "slcan_log_$ts.log"
+            zip.putNextEntry(ZipEntry(name))
+            if (session != null) {
+                val fromMs = RawLogOffer.fromMs(choice.window, DiagnosticLogger.rawLogEndMs)
+                val part = if (fromMs == null) session.segments else session.since(fromMs)
+                val whole = part.size == session.segments.size
+                window = if (whole) RawLogWindow.WHOLE else choice.window
+                if (whole) exported[session.dir] = LogStorage.lastWriteMs(session.dir) else cutFromMs = part.first().startMs
+                RawLogStore.copy(session, zip, if (whole) Long.MIN_VALUE else fromMs!!)
+            } else {
+                window = RawLogWindow.WHOLE
+                zip.write(held!!.toByteArray(Charsets.UTF_8))
+            }
+            zip.closeEntry()
+            entries += name to inferType(name)
+        }
+        var earlierIn = 0
+        var earlierOut = 0
+        if (!com.openrs.dash.demo.DemoMode.isActive) {
+            for (s in RawLogStore.sessions(File(diagnosticsDir, RawLogStore.DIR), session?.dir)) {
+                if (s.dir == session?.dir || s.segments.isEmpty()) continue
+                if (s.number !in choice.earlier) { earlierOut++; continue }
+                val name = "slcan_log_${ts}_s${s.number}.log"
+                exported[s.dir] = LogStorage.lastWriteMs(s.dir)
+                zip.putNextEntry(ZipEntry(name))
+                RawLogStore.copy(s, zip)
+                zip.closeEntry()
+                entries += name to inferType(name)
+                earlierIn++
+            }
+        }
+        return RawLogInExport(window, cutFromMs, earlierIn, earlierOut)
     }
 
     /**
@@ -688,9 +842,9 @@ object DiagnosticExporter {
      * Build manifest.json listing all files in the ZIP with typed metadata. [driveKind] (a GARAGE export that holds a
      * drive) is written as `drive`; absent = an export from before the key, or one whose drive is its subject (TRIP).
      */
-    private fun buildManifest(files: List<Pair<String, String>>): String = buildManifest(files, null)
+    private fun buildManifest(files: List<Pair<String, String>>): String = buildManifest(files, null, null)
 
-    private fun buildManifest(files: List<Pair<String, String>>, driveKind: String?): String {
+    private fun buildManifest(files: List<Pair<String, String>>, driveKind: String?, rawLog: RawLogInExport?): String {
         val root = JSONObject()
         root.put("version", 1)
         root.put("exportSchemaVersion", EXPORT_SCHEMA_VERSION)   // not `version` above, which is 1 on every export ever written
@@ -700,6 +854,7 @@ object DiagnosticExporter {
         putBuildIdentity(root)
         root.put("exportedAt", System.currentTimeMillis())
         driveKind?.let { root.put("drive", it) }
+        rawLog?.let { root.put("rawLog", rawLogJson(it)) }
         val arr = JSONArray()
         for ((name, type) in files) {
             arr.put(JSONObject().apply {
@@ -711,11 +866,28 @@ object DiagnosticExporter {
         return root.toString(2)
     }
 
+    /**
+     * The manifest's `rawLog` (#767): `window` is `whole`, `lastHour` or `last15min` for this session's log (absent when
+     * the session has none), `fromMs` the session-clock time a part begins at (absent for the whole log),
+     * `earlierSessions` how many earlier sessions' logs the ZIP holds and `earlierSessionsOnPhone` how many more are
+     * kept on the phone and were not chosen.
+     */
+    private fun rawLogJson(r: RawLogInExport) = JSONObject().apply {
+        r.window?.let { put("window", it.key) }
+        r.fromMs?.let { put("fromMs", it) }
+        put("earlierSessions", r.earlier)
+        put("earlierSessionsOnPhone", r.earlierLeftOut)
+    }
+
+    private val EARLIER_RAW_LOG = Regex("""_s\d+\.log$""")
+
     /** Infer the manifest type string from a ZIP entry filename. */
     private fun inferType(name: String): String = when {
         name == "manifest.json" -> "manifest"
         name.startsWith("diagnostic_summary_") -> "diagnostic_summary"
         name.startsWith("diagnostic_detail_") -> "diagnostic_detail"
+        // An earlier session's raw log (slcan_log_<ts>_s<n>.log): never read as this session's
+        name.startsWith("slcan_log_") && EARLIER_RAW_LOG.containsMatchIn(name) -> "slcan_log_earlier"
         name.startsWith("slcan_log_") -> "slcan_log"
         name.startsWith("events_index_") -> "events_index"
         name.startsWith("events_") -> "events"

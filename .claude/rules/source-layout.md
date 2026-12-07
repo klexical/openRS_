@@ -190,6 +190,9 @@ diagnostics/
   RawLogStore.kt          — The raw log on disk (#767): gzip segments per session under diagnostics/rawlog/, size cap
                             keeping the newest part, free-space floor; `copy` writes it back as text; `onGrew` tells
                             SavedLogs when it has taken more room
+  RawLogExport.kt         — What an export can hold of the raw logs (#767): RawLogWindow (whole / last hour / last
+                            15 minutes), RawLogChoice (the user's), RawLogOffer (the parts and earlier sessions with their
+                            sizes, the free-space sum). Pure
   LogStorage.kt           — The saved logs as one budget (#767): what "Keep logs for" and "Storage limit" delete, the
                             exported mark, usage, clear. Pure file rules, the clock passed in
   SavedLogs.kt            — LogStorage's app side: one background thread applies the two settings (app start, raw log
