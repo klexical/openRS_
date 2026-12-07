@@ -3,6 +3,8 @@
 
 Run from a trusted checkout with JDK 17 and ANDROID_HOME set. Use --offline
 with a populated Gradle cache. No signing credentials or device are needed.
+The Git index selects the paths. The working tree supplies their contents.
+Review and stage intentional deletions before running. Untracked files are excluded.
 """
 import argparse
 import os
@@ -44,7 +46,13 @@ def copy_sources(root):
             continue
         path = Path(os.fsdecode(raw))
         src = ANDROID / path
-        if src.resolve() != src or not src.is_file():
+        ordinary_path = src.resolve() == src and not src.is_symlink()
+        if ordinary_path and not src.exists():
+            raise SystemExit(
+                f"Missing tracked Android file {str(Path('android') / path)!r}. "
+                "Inspect the change. Restore the file if it should be present, "
+                "or stage only that deletion if intentional, then rerun.")
+        if not ordinary_path or not src.is_file():
             raise RuntimeError(f"Expected ordinary tracked file: {path}")
         if path.name in {"local.properties", "keystore.properties"} or path.suffix in {".jks", ".keystore"}:
             raise RuntimeError("Unexpected tracked local configuration or signing material")
