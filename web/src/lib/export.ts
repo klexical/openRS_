@@ -52,17 +52,25 @@ export function sessionCsv({ points, summary }: TripData): string {
   return rows.join('\n')
 }
 
+// Some supported v1 backups contain only id/trip. A filename is presentation,
+// not stored evidence: fall back without changing the exported session.
+function sessionFilename(session: Session): string {
+  const clean = (value: unknown) => typeof value === 'string' ? value.trim().replace(/[^a-zA-Z0-9_-]/g, '_') : ''
+  const name = clean(session.name)
+  return /[a-zA-Z0-9]/.test(name) ? name : `drive_${clean(session.id) || 'unnamed'}`
+}
+
 /** Export a session's trip data as CSV. */
 export function exportSessionCsv(session: Session) {
   if (!session.trip?.points.length) return
   const blob = new Blob([sessionCsv(session.trip)], { type: 'text/csv;charset=utf-8' })
-  const safeName = session.name.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const safeName = sessionFilename(session)
   downloadBlob(blob, `${safeName}_trip.csv`)
 }
 
 /** Export a full session as JSON. */
 export function exportSessionJson(session: Session) {
   const blob = new Blob([JSON.stringify(session, null, 2)], { type: 'application/json' })
-  const safeName = session.name.replace(/[^a-zA-Z0-9_-]/g, '_')
+  const safeName = sessionFilename(session)
   downloadBlob(blob, `${safeName}.json`)
 }

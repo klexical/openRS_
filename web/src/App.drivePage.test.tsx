@@ -89,6 +89,41 @@ describe('legacy restored drives without export metadata', () => {
     await boot(`#/drive/bare${view ? '/' + view : ''}`)
     expect(await screen.findByRole('heading', { name: text }, { timeout: 3000 })).toBeInTheDocument()
   })
+  it.each([undefined, '  ', 42, '///'])('exports restored bare-v1 data with name %s through both Overview dropdown actions', async name => {
+    const bare = { id: 'bare', trip: drive('bare', 'unused').trip, ...(name === undefined ? {} : { name }) }
+    const db = await openDB('sapphire', 1, { upgrade(d) { d.createObjectStore('sessions', { keyPath: 'id' }) } })
+    await db.put('sessions', bare); db.close()
+    vi.resetModules()
+    const backup = await import('./lib/backup')
+    const storage = await import('./lib/storage')
+    const saved = await backup.makeBackup()
+    storage.closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await backup.restoreBackup(saved.blob)).toMatchObject({ added: 1 })
+    const restored = await storage.loadDrive('bare')
+    storage.closeStorage()
+    await boot('#/drive/bare')
+    expect(await screen.findByRole('heading', { name: 'Whole drive' })).toBeInTheDocument()
+    const files: { name: string; blob: Blob }[] = []
+    let blob: Blob
+    const create = vi.fn((b: Blob) => { blob = b; return 'blob:invented' })
+    const oldCreate = URL.createObjectURL, oldRevoke = URL.revokeObjectURL
+    URL.createObjectURL = create
+    URL.revokeObjectURL = vi.fn()
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      files.push({ name: this.download, blob })
+    })
+    try {
+      for (const label of ['Trip CSV', 'Full JSON']) {
+        fireEvent.click(screen.getByRole('button', { name: /Export/ }))
+        fireEvent.click(screen.getByRole('button', { name: label }))
+      }
+      expect(files.map(f => f.name)).toEqual(['drive_bare_trip.csv', 'drive_bare.json'])
+      const { sessionCsv } = await import('./lib/export')
+      expect(await files[0].blob.text()).toBe(sessionCsv(restored!.trip!))
+      expect(JSON.parse(await files[1].blob.text())).toEqual(restored)
+    } finally { click.mockRestore(); URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke }
+  }, 15_000)
 })
 
 describe('#416 ticket 1: the page shows the drive its address names, read from the Drive library', () => {

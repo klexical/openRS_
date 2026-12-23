@@ -216,6 +216,62 @@ describe('isolated temperature readings', () => {
       } finally { setRange(null); window.history.replaceState(null, '', '/') }
     }, 20_000) // Real multi-chart rendering and keyboard updates under parallel CI load.
 
+  it.each(['left', 'right'])('a real %s traveller pointer collapse resets every range and permits the next keyboard move', async side => {
+    const zip = new JSZip()
+    zip.file('drive_synthetic.csv', ['# openrs_csv_v2',
+      'timestamp_ms,lat,lng,speed_kph,rpm,coolant_c,oil_c,tire_temp_lr_c',
+      ...Array.from({ length: 110 }, (_, i) => `${1000 + i * 1000},10,20,30,1200,${i === 51 || i === 70 ? 0 : -99},90,${i === 51 || i === 70 ? 0 : -99}`),
+    ].join('\n'))
+    const s = await importZip(new File([await zip.generateAsync({ type: 'blob' })], 'synthetic.zip'))
+    useStore.setState(storeWithSessions([s], s.id))
+    setRange({ from: 50000, to: 52000 })
+    window.history.replaceState(null, '', `/#/drive/${s.id}/charts?range=50000-52000`)
+    try {
+      const { getByText } = render(<TripPanel />)
+      const chart = (name: RegExp) => getByText(name).parentElement!.nextElementSibling!
+      const names = [/^Temperatures /, /^Tire Temperature /, /Thermal Soak/]
+      const sliders = (name: RegExp) => Array.from(chart(name).querySelectorAll('.recharts-brush [role="slider"]'))
+      const pos = (node: Element) => Number(node.querySelector('rect')?.getAttribute('x'))
+      const positions = (name: RegExp) => sliders(name).map(pos)
+      const counts = () => names.map(name => chart(name).querySelectorAll('circle.isolated-temperature').length)
+      await waitFor(() => expect(counts()).toEqual([1, 1, 1]))
+      act(() => { setRange(null); commitRangeToAddress() })
+      await waitFor(() => expect(counts()).toEqual([2, 2, 2]))
+      const soak = names[2]
+      const original = names.map(positions)
+      const handles = sliders(soak)
+      const moving = side === 'left' ? 0 : 1
+      const start = pos(handles[moving]), dest = pos(handles[1 - moving])
+      expect(Math.abs(start - dest)).toBeGreaterThan(100)
+      ;(handles[moving] as SVGElement).focus()
+      expect(document.activeElement).toBe(handles[moving])
+      fireEvent.mouseDown(handles[moving], { clientX: start })
+      fireEvent.mouseMove(window, { clientX: dest })
+      fireEvent.mouseUp(window, { clientX: dest })
+      await waitFor(() => {
+        expect(useStore.getState().selection.range).toBeNull()
+        expect(window.location.hash).toBe(`#/drive/${s.id}/charts`)
+        expect(counts()).toEqual([2, 2, 2])
+        expect(names.map(positions)).toEqual(original)
+        expect(document.activeElement).toBe(sliders(soak)[moving])
+      })
+      const next = sliders(soak)[1 - moving]
+      const key = side === 'left' ? 'ArrowLeft' : 'ArrowRight'
+      ;(next as SVGElement).focus()
+      fireEvent.keyDown(next, { key })
+      fireEvent.keyUp(next, { key })
+      await waitFor(() => {
+        const expected = side === 'left' ? { from: 0, to: 108000 } : { from: 1000, to: 109000 }
+        expect(useStore.getState().selection.range).toEqual(expected)
+        expect(window.location.hash).toContain(`range=${expected.from}-${expected.to}`)
+        expect(names.map(positions)).not.toEqual(original)
+      })
+      ;(next as SVGElement).blur() // Whole drive is a separate control: focus leaves this traveller.
+      act(() => { setRange(null); commitRangeToAddress() })
+      await waitFor(() => expect(names.map(positions)).toEqual(original))
+    } finally { setRange(null); window.history.replaceState(null, '', '/') }
+  }, 20_000)
+
   it('restored v1 time-zero history keeps recorded sample order in actual More charts', async () => {
     const zip = new JSZip()
     zip.file('drive_synthetic.csv', ['# openrs_csv_v2',
