@@ -1,6 +1,7 @@
 package com.openrs.dash
 
 import android.os.SystemClock
+import com.openrs.dash.demo.DemoMode
 import com.openrs.dash.ui.ThermalLimits
 import com.openrs.dash.ui.ThermalReadinessEngine
 import com.openrs.dash.ui.ThermalReadinessSession
@@ -777,14 +778,21 @@ class TripHistoryExportTest {
             val shared = ThermalReadinessSession::class.java.getDeclaredField("_verdict")
                 .apply { isAccessible = true }.get(ThermalReadinessSession) as MutableStateFlow<ThermalVerdict>
             val old = shared.value
+            val epoch = DemoMode::class.java.getDeclaredField("_sessionEpoch")
+                .apply { isAccessible = true }.get(DemoMode) as MutableStateFlow<Int>
+            val oldEpoch = epoch.value
             val prefs = UserPrefsStore.prefs.value
             try {
+                // Model a completed demo session even when this class runs alone or in release.
+                // Its monotonic session identity is intentionally neither assumed nor reset to zero.
+                epoch.value = oldEpoch + 1
                 UserPrefsStore.update(h.app) { UserPrefs(tempPreset = "street") }
                 block(shared)
             } finally {
                 pointWrite.release.countDown()
                 research.release.countDown()
                 UserPrefsStore.update(h.app) { prefs }
+                epoch.value = oldEpoch
                 shared.value = old
             }
         }
@@ -823,7 +831,8 @@ class TripHistoryExportTest {
             tick(1000)
             temperatures(oil)
             shared.value = engine.evaluate(h.vs.value, ThermalLimits.from(UserPrefsStore.prefs.value),
-                h.now, SystemClock.elapsedRealtime(), elapsedNow = SystemClock.elapsedRealtimeNanos())
+                h.now, SystemClock.elapsedRealtime(), epoch = DemoMode.sessionEpoch.value,
+                elapsedNow = SystemClock.elapsedRealtimeNanos())
         }
         val id = start()
         pointWrite.armed = true
@@ -858,10 +867,11 @@ class TripHistoryExportTest {
         try {
             tick()
             temperatures(95.0)
-            shared.value = engine.evaluate(h.vs.value, limits, h.now, SystemClock.elapsedRealtime())
+            shared.value = engine.evaluate(h.vs.value, limits, h.now, SystemClock.elapsedRealtime(),
+                epoch = DemoMode.sessionEpoch.value)
             check(shared.value.isReady)
             gpsSample(51.25, tick(), 3.5)
-            shared.value = ThermalVerdict.noLiveData()
+            shared.value = ThermalVerdict.noLiveData(DemoMode.sessionEpoch.value)
         } finally { pointWrite.release.countDown() }
         verifyReadiness(id, listOf(false, true))
     }
@@ -871,8 +881,10 @@ class TripHistoryExportTest {
         tick()
         temperatures(95.0)
         val prefs = UserPrefsStore.prefs.value
-        shared.value = ThermalReadinessEngine().evaluate(h.vs.value, ThermalLimits.from(prefs), h.now, SystemClock.elapsedRealtime())
-        check(shared.value.isReady)
+        shared.value = ThermalReadinessEngine().evaluate(h.vs.value, ThermalLimits.from(prefs), h.now,
+            SystemClock.elapsedRealtime(), epoch = DemoMode.sessionEpoch.value)
+        // The subsequent profile/session mismatch must reject a genuinely current verdict.
+        check(ThermalReadinessSession.currentVerdict()?.isReady == true)
         UserPrefsStore.update(h.app) { it.copy(tempPreset = "race") }
         gpsSample(51.125, tick(), 2.5)
         check(h.waitUntil { h.dao.getPointCount(id) == 1 })
@@ -883,7 +895,7 @@ class TripHistoryExportTest {
     }
 
     private fun changeProfile(holdResearch: Boolean, change: Boolean) = thermalClock { shared ->
-        shared.value = ThermalVerdict.noLiveData()
+        shared.value = ThermalVerdict.noLiveData(DemoMode.sessionEpoch.value)
         val id = start()
         val start = h.now
         if (!holdResearch) {

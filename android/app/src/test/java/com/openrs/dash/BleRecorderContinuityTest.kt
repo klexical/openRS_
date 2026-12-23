@@ -60,9 +60,25 @@ import org.robolectric.RobolectricTestRunner
 class BleRecorderContinuityTest {
     private val h = RecorderHarness()
     private val previousClock = DiagnosticLogger.sessionClock
+    private var activeAttempts: Attempts? = null
+
+    // A failed assertion or a partial start still has to destroy the service before closing its recorder/DB.
+    private fun prepareAttemptShutdown() = runCatching { activeAttempts?.stop() }
+
     @After fun close() {
-        DiagnosticLogger.sessionClock = previousClock
-        h.close()
+        val prepared = prepareAttemptShutdown()
+        try {
+            TestServices.destroyAll()
+            prepared.getOrThrow()
+        } finally {
+            try {
+                CanDataService.link.clearManualConnect()
+                activeAttempts?.recorder?.cancel()
+            } finally {
+                DiagnosticLogger.sessionClock = previousClock
+                h.close()
+            }
+        }
     }
 
     @Test fun repeatedDropsKeepOneDriveAndRequireNewRpm() {
@@ -271,28 +287,32 @@ class BleRecorderContinuityTest {
             check(live.readings.value.rpm == 762.0)
         }
 
-        fun close() {
+        fun stop() {
             if (::service.isInitialized) {
-                h.join(recorder.stopDrive())
-                service.stopConnection(LinkStopReason.USER_DISCONNECT)
                 val job = checkNotNull((field(service, "scope").get(service) as CoroutineScope).coroutineContext[kotlinx.coroutines.Job])
-                job.cancel()
-                check(h.waitUntil {
-                    reader.runCurrent()
-                    serviceQueue.runCurrent()
-                    shadowOf(android.os.Looper.getMainLooper()).idle()
-                    job.isCompleted
-                })
+                try {
+                    h.join(recorder.stopDrive())
+                    service.stopConnection(LinkStopReason.USER_DISCONNECT)
+                } finally {
+                    // This scope is on the fixture's virtual scheduler: drain its cancellation before
+                    // TestServices.destroyAll() waits for the parent job on the main looper.
+                    job.cancel()
+                    check(h.waitUntil {
+                        reader.runCurrent()
+                        serviceQueue.runCurrent()
+                        shadowOf(android.os.Looper.getMainLooper()).idle()
+                        job.isCompleted
+                    })
+                }
             }
-            TestServices.destroyAll()
-            CanDataService.link.clearManualConnect()
-            recorder.cancel()
         }
     }
 
     private fun attempts(block: Attempts.() -> Unit) {
-        val pair = Attempts()
-        try { pair.start(); pair.block() } finally { pair.close() }
+        check(activeAttempts == null)
+        val pair = Attempts().also { activeAttempts = it }
+        pair.start()
+        pair.block()
     }
 
     @Test fun gattDisconnectClosesGpsBeforeBufferedFramesDrain() = attempts {
