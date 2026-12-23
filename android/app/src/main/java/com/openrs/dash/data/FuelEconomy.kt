@@ -65,10 +65,8 @@ object FuelEconomy {
 
     // The live estimate covers one continuous span. Never integrate over a lost input or link.
     internal fun onLiveUpdate(vs: VehicleState, now: Long, elapsedNow: Long? = null) = synchronized(lock) {
-        val speed = PointGap.liveSpeed(vs, now)?.takeIf {
-            vs.speedAgeMs(now, elapsedNow)?.let { age -> age in 0L..BoostRule.LINK_FRESH_MS } == true
-        }
-        val fuel = PointGap.liveFuel(vs, now)
+        val speed = PointGap.liveSpeed(vs, now, elapsedNow)
+        val fuel = PointGap.liveFuel(vs, now, elapsedNow)
         val speedAt = vs.speedReceiptMs
         val nanos = vs.controlReceipts.speedElapsedNanos ?: vs.controlReceipts.speedReceiptNanos
         val oldNanos = lastSpeedNanos

@@ -13,6 +13,7 @@ import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
+import com.openrs.dash.can.CanDecoder
 import com.google.android.gms.location.Priority
 import com.openrs.dash.data.DriveBookmarkEntity
 import com.openrs.dash.data.DriveDao
@@ -47,7 +48,7 @@ import com.openrs.dash.data.Refusal
 import com.openrs.dash.data.PeakEvent
 import com.openrs.dash.data.PeakType
 import com.openrs.dash.data.ThermalPredictor
-import com.openrs.dash.data.TripRpm
+import com.openrs.dash.data.TripReading
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.AppSettings
 import com.openrs.dash.ui.ThermalReadinessSession
@@ -77,7 +78,6 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -170,18 +170,17 @@ class DriveRecorder(
          *  [takePoints], one monitor, so a point added during a take is never cleared unstored and two takes never
          *  hold the same points (#238 review). Nothing suspends inside it; inserts run after the take. */
         val pointsBuffer = ArrayList<DrivePointEntity>(8)
-        // The loop alone writes this. An export may finish during STOP, before its join.
-        @Volatile var lastAccepted: DriveState? = null
         // Set once under the command lock. An outstanding export still owns this drive after START.
         var closing: ClosingDrive? = null
         // A new identity for every START, RESUME and reconnect. A delayed observer can only
         // open its own recording interval. Closing one detaches its publication permanently.
-        @Volatile var rpmWindow: RpmWindow? = RpmWindow(0L)
+        @Volatile var motionWindow: MotionWindow? = MotionWindow(0L)
         // A drain can take the latest fix before the loop flushes. Only its successful insert clears it.
         val pendingFix = AtomicReference<DrivePointEntity?>()
-        fun addPoint(p: DrivePointEntity) = synchronized(pointsBuffer) {
+        fun addPoint(p: DrivePointEntity, fix: RecordedFix) = synchronized(pointsBuffer) {
             pendingFix.set(p)
             pointsBuffer.add(p)
+            latest = fix
         }
         fun bufferedCount() = synchronized(pointsBuffer) { pointsBuffer.size }
         fun takePoints(): List<DrivePointEntity> =
@@ -220,10 +219,8 @@ class DriveRecorder(
         val inFlight = MutableStateFlow(0)
         /** This drive's Room id, set once its row is inserted (0 until then; STOP may come before). */
         @Volatile var driveId = 0L
-        /** The summary's in-memory parts as of the last recorded point (#321): published by the loop, the only writer of
-         *  the trims, pulls and thermal record, so an export during the drive reads a consistent copy. STOP rebuilds it
-         *  after the loop has ended. */
-        @Volatile var summaryParts = SummaryParts.of(this, startMs)
+        /** One publication per fix, before the buffer can be drained or a UI observer can export. */
+        @Volatile var latest = RecordedFix(null, SummaryParts.of(this, startMs))
         /** When the connection loss that began the current link pause happened (#316); 0 when not link-paused. */
         @Volatile var linkLostAtMs = 0L
         /** #316: the time of the last point this drive recorded (0 = none); a drive closed at its loss never ends before it. */
@@ -342,7 +339,6 @@ class DriveRecorder(
         // last START, also during the start and after a start that ends without a drive (cancelled, failed insert)
         val now = clock()
         val attempt = ++startAttempt
-        _driveState.value = DriveState(phase = DrivePhase.STARTING, startTime = now, startAttempt = attempt)
         pendingLossAtMs = 0L
 
         // One job per drive, assigned before it runs anything: a STOP or a second START during the insert sees it.
@@ -387,6 +383,9 @@ class DriveRecorder(
             }
         }
         recorderJob = job
+        // STARTING can run an observer inline. A reentrant STOP must own the lazy job
+        // before it has a chance to cancel this attempt or to start a new one.
+        _driveState.value = DriveState(phase = DrivePhase.STARTING, startTime = now, startAttempt = attempt)
         job.start()
         return CommandResult.Done
     }
@@ -510,51 +509,73 @@ class DriveRecorder(
         handStoppedOnConnection = false
         val state = _driveState.value
         if (state.phase == DrivePhase.RECORDING) {
-            run.rpmWindow = RpmWindow(state.recordingInterval)
+            run.motionWindow = MotionWindow(state.recordingInterval)
             published(state)
         }
     }
 
-    private class RpmWindow(val recordingInterval: Long) {
-        val active = AtomicReference<TripRpm.Interval?>()
+    private class MotionWindow(val recordingInterval: Long) {
+        val active = AtomicReference<TripReading.Interval?>()
     }
 
     private fun published(state: DriveState): DriveState {
         if (state.phase != DrivePhase.RECORDING) return state
         val owner = run
-        val window = owner.rpmWindow ?: return state
+        val window = owner.motionWindow ?: return state
         if (window.active.get() == null && owner.driveId == state.driveId &&
             window.recordingInterval == state.recordingInterval) {
-            window.active.compareAndSet(null, TripRpm.Interval(state.driveId, System.nanoTime()))
+            window.active.compareAndSet(null, TripReading.Interval(state.driveId, System.nanoTime()))
         }
         return state
     }
 
     /**
      * One decision for the whole trip pipeline. LinkSession captures this context before decoding
-     * and publishes the immutable result with the corresponding 0x090. Retrying a telemetry CAS
+     * and publishes the immutable result with the corresponding 0x090 or 0x130. Retrying a telemetry CAS
      * cannot move the time or admit the report into a different drive. No I/O or flow updates here.
      */
-    internal class RpmAdmission(
-        private val interval: TripRpm.Interval, private val now: Long, private val elapsed: Long,
+    internal class MotionAdmission(
+        private val interval: TripReading.Interval, private val now: Long, private val elapsed: Long,
     ) {
-        fun stamp(frame: VehicleState): VehicleState {
+        fun stamp(canId: Int, frame: VehicleState): VehicleState {
             val receipts = frame.controlReceipts
-            val nanos = receipts.rpmReceiptNanos ?: return frame
+            val engine = canId == CanDecoder.ID_ENGINE_RPM
+            val nanos = (if (engine) receipts.rpmReceiptNanos else receipts.speedReceiptNanos) ?: return frame
             if (nanos <= interval.afterNanos || !frame.acceptsReceipt(nanos) ||
                 receipts.peaksResetNanos?.let { nanos <= it } == true) return frame
-            val rpm = frame.rpmForHistory(now, elapsed) ?: return frame
-            return frame.copy(controlReceipts = receipts.copy(tripRpm = TripRpm(interval, rpm)))
+            val value = if (engine) frame.rpmForHistory(now, elapsed) else DriveState.freshSpeedKph(frame, now, elapsed)
+            val reading = TripReading(interval, value ?: return frame)
+            return frame.copy(controlReceipts = if (engine) receipts.copy(tripRpm = reading) else receipts.copy(tripSpeed = reading))
         }
     }
 
-    internal fun rpmAdmission(): RpmAdmission? {
+    internal fun motionAdmission(): MotionAdmission? {
         if (!linkUp || (autoRecord && pendingLossAtMs > 0L)) return null
-        val active = run.rpmWindow?.active?.get() ?: return null
-        return RpmAdmission(active, clock(), android.os.SystemClock.elapsedRealtimeNanos())
+        val active = run.motionWindow?.active?.get() ?: return null
+        return MotionAdmission(active, clock(), android.os.SystemClock.elapsedRealtimeNanos())
     }
 
-    private data class TripSnapshot(val frame: VehicleState, val rpm: TripRpm?)
+    private data class TripSnapshot(val frame: VehicleState, val rpm: TripReading?, val speed: TripReading?) {
+        /** Age and reset can withdraw an admitted report at observation, never reinstate a rejected one.
+         * Synthetic feeds without transport receipts retain wall-clock ordering. */
+        fun motion(state: DriveState, now: Long, elapsed: Long): PointGap.Motion {
+            if (state.phase != DrivePhase.RECORDING) return PointGap.Motion(null, null)
+            val receipts = frame.controlReceipts
+            fun sample(reading: TripReading?, nanos: Long?, wall: Long?, current: Double?): Double? {
+                if (current == null) return null
+                if (nanos == null) return current.takeIf {
+                    wall != null && wall >= state.startTime && state.resumedAtMs?.let { wall > it } != false
+                }
+                if (receipts.peaksResetNanos?.let { nanos <= it } == true) return null
+                return reading?.value
+            }
+            val current = PointGap.motion(frame, now, elapsed)
+            return PointGap.Motion(
+                sample(rpm, receipts.rpmReceiptNanos, frame.baroReceiptMs, current.rpm),
+                sample(speed, receipts.speedReceiptNanos, frame.speedReceiptMs, current.speedKph),
+            )
+        }
+    }
 
     /**
      * Called under the command lock. The link delivers one report before publishing the next.
@@ -564,19 +585,21 @@ class DriveRecorder(
     private fun captureTrip(close: Boolean = false): TripSnapshot {
         val owner = run
         val frame = vehicleStateFlow.value
-        val interval = owner.rpmWindow?.active?.get()
-        if (close) owner.rpmWindow = null
-        return TripSnapshot(frame, frame.controlReceipts.tripRpm?.takeIf { it.interval === interval })
+        val interval = owner.motionWindow?.active?.get()
+        if (close) owner.motionWindow = null
+        return TripSnapshot(frame,
+            frame.controlReceipts.tripRpm?.takeIf { it.interval === interval },
+            frame.controlReceipts.tripSpeed?.takeIf { it.interval === interval })
     }
 
-    private fun DriveState.including(event: TripRpm?): DriveState =
-        if (event != null && phase == DrivePhase.RECORDING && driveId == event.interval.driveId && event.rpm > peakRpm)
-            copy(peakRpm = event.rpm) else this
+    private fun DriveState.including(event: TripReading?): DriveState =
+        if (event != null && phase == DrivePhase.RECORDING && driveId == event.interval.driveId && event.value > peakRpm)
+            copy(peakRpm = event.value) else this
 
     internal fun onRpmFrame(frame: VehicleState) {
         val event = frame.controlReceipts.tripRpm ?: return
         _driveState.update {
-            if (run.rpmWindow?.active?.get() === event.interval) it.including(event) else it
+            if (run.motionWindow?.active?.get() === event.interval) it.including(event) else it
         }
     }
 
@@ -659,7 +682,7 @@ class DriveRecorder(
         val resumedNanos = System.nanoTime()
         val resumedElapsed = android.os.SystemClock.elapsedRealtimeNanos()
         val fuelSeq = VehicleState.currentDecodeSeq()
-        run.rpmWindow = RpmWindow(_driveState.value.recordingInterval + 1)
+        run.motionWindow = MotionWindow(_driveState.value.recordingInterval + 1)
         _driveState.update { state ->
             if (state.phase != DrivePhase.PAUSED) state else state.copy(
                 phase = DrivePhase.RECORDING, pauseReason = null,
@@ -691,16 +714,20 @@ class DriveRecorder(
         return stopDrive(endAt = null)
     }
 
+    /** The accumulator values and summary inputs published together with a fix. */
+    private class RecordedFix(val state: DriveState?, val parts: SummaryParts)
+
     /** STOP and any export which outlives it use one drive's closing state and end readings.
      * A late fix can add a point without reviving fuel from a closed interval or losing a higher RPM. */
-    private class ClosingDrive(val state: DriveState, val end: VehicleState) {
-        fun summary(owner: DriveRun, parts: SummaryParts): LiveSummary {
-            val late = owner.lastAccepted?.takeIf { it.totalPointCount > state.totalPointCount }
+    private class ClosingDrive(val state: DriveState, val end: VehicleState, val at: Long) {
+        fun summary(owner: DriveRun): LiveSummary {
+            val fix = owner.latest
+            val late = fix.state?.takeIf { it.totalPointCount > state.totalPointCount }
             val complete = late?.copy(
                 fuel = if (late.recordingInterval == state.recordingInterval) late.fuel else state.fuel,
                 peakRpm = maxOf(late.peakRpm, state.peakRpm),
             ) ?: state
-            return LiveSummary(complete, parts, owner.startOilTempC, owner.startCoolantTempC, end)
+            return LiveSummary(complete, fix.parts, owner.startOilTempC, owner.startCoolantTempC, end, at)
         }
     }
 
@@ -729,7 +756,7 @@ class DriveRecorder(
         }
 
         val stopped = run
-        val ending = ClosingDrive(state, snapshot.forRecording(stoppedAt))
+        val ending = ClosingDrive(state, snapshot.forRecording(stoppedAt), stoppedAt)
         stopped.closing = ending
         val laps = lapTimer?.takeLaps(state.driveId)
         val finalize = scope.launch(start = CoroutineStart.LAZY, context = Dispatchers.IO) {
@@ -756,7 +783,7 @@ class DriveRecorder(
 
                     // The in-memory parts (thermal record + climb rates, trims, pulls) — after join(), so the loop's last
                     // sample is in
-                    val live = ending.summary(stopped, SummaryParts.of(stopped, stoppedAt))
+                    val live = ending.summary(stopped)
                     if (stopped.lapVerdicts.isNotEmpty()) {
                         val counts = stopped.lapVerdicts.entries.joinToString(" ") { (v, n) -> "${v.name}=$n" }
                         Log.d(LAP_TAG, "drive $id fixes: $counts; laps saved: ${laps?.second?.size ?: 0}")
@@ -863,7 +890,7 @@ class DriveRecorder(
             locations.updates().collect { location ->
                 val state: DriveState
                 val snapshot: VehicleState
-                val eligibleRpm: Boolean
+                val capture: TripSnapshot
                 val now: Long
                 val elapsedNow: Long
                 // Accept a fix atomically with respect to STOP and resume. Never hold the recorder
@@ -871,19 +898,10 @@ class DriveRecorder(
                 synchronized(this@DriveRecorder) {
                     // Read the clock last so a concurrent frame cannot appear future-dated.
                     if (this@DriveRecorder.run !== run) return@collect
-                    val capture = captureTrip()
+                    capture = captureTrip()
                     snapshot = capture.frame
                     state = _driveState.value.including(capture.rpm)
                     if (!isActive || state.driveId != driveId || !state.isRecording) return@collect
-                    // Freshness at a fix can remove a reading, never admit one. Reset clears
-                    // sample eligibility without removing an earlier peak. Synthetic sources
-                    // without transport timestamps retain their wall-clock rule.
-                    eligibleRpm = snapshot.controlReceipts.rpmReceiptNanos?.let { nanos ->
-                        capture.rpm != null && snapshot.controlReceipts.peaksResetNanos?.let { nanos > it } != false
-                    }
-                        ?: (snapshot.baroReceiptMs?.let { at ->
-                            at >= state.startTime && state.resumedAtMs?.let { at > it } != false
-                        } == true)
                     now = clock()
                     elapsedNow = android.os.SystemClock.elapsedRealtimeNanos()
                 }
@@ -907,7 +925,7 @@ class DriveRecorder(
                     lastWeatherMs = now
                 }
 
-                val readings = snapshot.forRecording(now)
+                val readings = snapshot.forRecording(now, elapsedNow)
                 val resumedAt = state.resumedAtMs
                 // Receipt time survives transport queueing and wall-clock adjustments. Simulated
                 // feeds have no transport timestamp, so use their decode order.
@@ -949,15 +967,15 @@ class DriveRecorder(
                 // The shared verdict (DRIVE row / THERMAL card) including its holds: TEMPS READY only.
                 val raceReady = ThermalReadinessSession.verdict.value.isReady
                 // #515: the speed only while 0x130 is current; VehicleState holds the last decode when frames stop
-                val speed = DriveState.freshSpeedKph(vs, now, elapsedNow)
+                val motion = capture.motion(state, now, elapsedNow)
+                val speed = motion.speedKph
                 // A write below can outlive the reading. Distance and fuel describe this same fix.
                 val parked = DriveState.carParked(speed)
                 // #722: every other car value the same way. [missing] names the values with no current reading; the point
                 // stores their column's neutral value and the bit, and the drive's own figures below leave them out
-                val missing = PointGap.of(vs, now, elapsedNow) or
-                    (if (eligibleRpm) 0 else PointGap.RPM or PointGap.GEAR)
+                val missing = PointGap.of(vs, now, motion)
                 fun has(bit: Int) = missing and bit == 0
-                val rpmNow = vs.rpm.takeIf { has(PointGap.RPM) }
+                val rpmNow = motion.rpm
                 val throttleNow = vs.throttleOrPedalPct.takeIf { has(PointGap.THROTTLE) }   // pedal when 0x076 is absent
                 val latGNow = vs.lateralG.takeIf { has(PointGap.LAT_G) }
                 val wheels = has(PointGap.WHEELS)
@@ -1009,7 +1027,7 @@ class DriveRecorder(
                 // showing retard (positive). Written inline under NonCancellable so a stopDrive()
                 // cancel can't drop it (#193); events are rare, so the brief suspend is fine.
                 if (rpmNow != null && throttleNow != null) run.pulls.update(now, rpmNow, throttleNow)   // held values feed no pull
-                val knocks = KnockCapture.eventsFrom(vs, gate, driveId, now, location.latitude, location.longitude, elapsedNow)
+                val knocks = KnockCapture.eventsFrom(vs, gate, driveId, now, location.latitude, location.longitude, elapsedNow, motion)
                 if (knocks.isNotEmpty()) {
                     run.pulls.markKnock(now)
                     try {
@@ -1048,7 +1066,7 @@ class DriveRecorder(
                         bearing = bearing,
                         timeMs = location.time, ageMs = ageMs, receivedAtMs = now,
                         // A missing speed cannot authorize a crossing or a lap peak.
-                        speedKph = vs.speedKph, rpm = rpmNow?.toInt() ?: 0, boostPsi = boost.psi ?: 0.0, lateralG = latGNow ?: 0.0,
+                        speedKph = speed ?: 0.0, rpm = rpmNow?.toInt() ?: 0, boostPsi = boost.psi ?: 0.0, lateralG = latGNow ?: 0.0,
                         speedIsCurrent = speed != null
                     ))
                     if (report.verdict != FixVerdict.NO_LINE) {
@@ -1062,9 +1080,6 @@ class DriveRecorder(
                     // #512: a completed lap is written now, so a process death before STOP keeps the drive's laps
                     if (report.lap != null) checkpointLaps(driveId, timer)
                 }
-
-                // Buffer point
-                run.addPoint(point)
 
                 // Update recent points list for live UI
                 run.recentPoints.add(point)
@@ -1093,8 +1108,9 @@ class DriveRecorder(
 
                 // A point still in progress when STOP cancelled this loop finishes here; once another drive
                 // owns the live state it isn't counted there (#236)
+                val recent = run.recentPoints.toList()
                 fun advance(s: DriveState) = s.copy(
-                    recentPoints         = run.recentPoints.toList(),
+                    recentPoints         = recent,
                     totalPointCount      = s.totalPointCount + 1,
                     cumulativeDistanceKm = s.cumulativeDistanceKm + segDist,
                     rpmSum               = if (rpmNow != null && rpmNow > 400) s.rpmSum + rpmNow else s.rpmSum,
@@ -1118,12 +1134,11 @@ class DriveRecorder(
                     pullCount            = run.pulls.pullCount,
                     knockPullCount       = run.pulls.knockPullCount
                 )
-                val accepted = _driveState.updateAndGet { s -> if (s.driveId == driveId) advance(s) else s }
-                run.lastAccepted = if (accepted.driveId == driveId) accepted else advance(state)
+                run.addPoint(point, RecordedFix(advance(state), SummaryParts.of(run, now)))
+                _driveState.update { s -> if (s.driveId == driveId) advance(s) else s }
                 run.prevInterval = state.recordingInterval
                 run.prevPoint = point
                 run.lastPointMs = point.timestamp
-                run.summaryParts = SummaryParts.of(run, now)            // #321: what an export during the drive reads
 
                 // Flush to Room when the buffer is full — last, so a STOP cancellation delivered when the insert
                 // returns (flushBuffer rethrows it) can't cut this point's state update short. Production flushes every
@@ -1197,7 +1212,8 @@ class DriveRecorder(
      */
     private suspend fun checkpointSummary(driveId: Long, run: DriveRun, vs: VehicleState, peakRpmAtFix: Double) {
         val state = _driveState.value.takeIf { it.driveId == driveId } ?: return
-        val live = LiveSummary(state.copy(peakRpm = peakRpmAtFix), run.summaryParts, run.startOilTempC, run.startCoolantTempC, vs)
+        val live = LiveSummary(state.copy(peakRpm = peakRpmAtFix), run.latest.parts,
+            run.startOilTempC, run.startCoolantTempC, vs, run.lastPointMs)
         try {
             withContext(NonCancellable + Dispatchers.IO) {
                 db.runInTransaction(Runnable {
@@ -1334,26 +1350,34 @@ class DriveRecorder(
 
         return withContext(Dispatchers.IO) {
             try {
-                // Synchronous flush — avoid a race with the point query below. Under the run's lock, so a STOP
-                // finalizing this drive meanwhile waits for these points before its thumbnail (#241); a failed
-                // insert fails the export.
-                if (!r.outsideLoopWrites.withLock { flushBuffer(r) }) return@withContext null
-
                 val drive = dao.getDrive(state.driveId) ?: return@withContext null
-                val allPoints = dao.getPoints(state.driveId)
-
-                // The summary STOP would write at this moment (#321), from the same builder: the live accumulators, the
-                // in-memory parts the loop published with its last point. The end
-                // time and the name stay unset (the drive is open); end temperatures are the current readings.
-                val live = synchronized(this@DriveRecorder) {
-                    r.closing?.let { return@synchronized it.summary(r, r.summaryParts) }
-                    if (r !== run) return@withContext null
-                    val (frame, event) = captureTrip()
-                    val current = _driveState.value.takeIf { it.driveId == state.driveId } ?: return@withContext null
-                    LiveSummary(current.including(event), r.summaryParts,
-                        r.startOilTempC, r.startCoolantTempC, frame.forRecording(clock()))
-                }
-                Pair(summarize(drive, allPoints, live), allPoints)
+                var allPoints: List<DrivePointEntity>
+                var live: LiveSummary
+                do {
+                    ensureActive()
+                    val before = r.latest
+                    // The loop may already have taken the buffer. Wait for its insert too,
+                    // without holding either the outside drain lock or the command monitor.
+                    if (!r.outsideLoopWrites.withLock { flushBuffer(r) }) return@withContext null
+                    r.inFlight.first { it == 0 }
+                    if (r.failedPointWrites.get() != 0) return@withContext null
+                    allPoints = dao.getPoints(state.driveId)
+                    live = synchronized(this@DriveRecorder) {
+                        r.closing?.let { return@synchronized it.summary(r) }
+                        if (r !== run) return@withContext null
+                        val (frame, event) = captureTrip()
+                        val current = _driveState.value.takeIf { it.driveId == state.driveId } ?: return@withContext null
+                        val now = clock()
+                        ClosingDrive(current.including(event), frame.forRecording(now), now).summary(r)
+                    }
+                    // Points are append-only within a run. Retry only when a new fix overtook
+                    // this query. A stable mismatch is missing data, never a successful export.
+                    if (allPoints.size == live.state.totalPointCount) break
+                    if (r.latest === before) return@withContext null
+                } while (true)
+                // STOP may have finalized the row before the first read. This export
+                // was requested while open. Leave the saved name and end time in Room.
+                Pair(summarize(drive.copy(endTime = 0L, name = null), allPoints, live), allPoints)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e                                       // the caller went away — not a failed export
             } catch (e: Exception) {
@@ -1414,7 +1438,7 @@ class DriveRecorder(
             peakCoolantTempC = state.peakCoolantTempC,
             avgFuelL100km = state.avgFuelL100km,
             avgFuelMpg = state.avgFuelMpg,
-            thermalPeaksJson = live.parts.thermalJson,
+            thermalPeaksJson = live.parts.thermalJson(live.at),
             avgStftPct = live.parts.trims.avgStftPct,
             avgLtftPct = live.parts.trims.avgLtftPct,
             trimSamples = live.parts.trims.samples,
@@ -1553,16 +1577,19 @@ class DriveRecorder(
      * The summary's in-memory parts of one drive at one moment (#321): the thermal record (DriveThermalRecord: per-sensor
      * peaks with the limits each part of the drive was judged against) with its climb rates, the fuel trim averages and the
      * pull counts. Immutable: built by the drive's loop (the only writer of what it reads) after each
-     * point, or by STOP after the loop has ended.
+     * point. Only the frozen climb windows are aged at export or STOP.
      */
     private class SummaryParts(
-        val thermalJson: String?, val trims: FuelTrimAccumulator.Result, val pullCount: Int, val knockPullCount: Int,
+        val thermalJson: (Long) -> String?, val trims: FuelTrimAccumulator.Result, val pullCount: Int, val knockPullCount: Int,
     ) {
         companion object {
             fun of(run: DriveRun, now: Long): SummaryParts {
-                val tp = run.thermalPredictor
-                val climb = DriveThermalSensor.entries.mapNotNull { s -> tp.slopeCPerMin(s.key, now)?.let { s to it } }.toMap()
-                return SummaryParts(run.thermal.toJson(climb), run.fuelTrims.result(), run.pulls.pullCount, run.pulls.knockPullCount)
+                val encode = run.thermal.snapshot()
+                val slopes = DriveThermalSensor.entries.mapNotNull { s ->
+                    run.thermalPredictor.historySlope(s.key, now)?.let { s to it }
+                }
+                return SummaryParts({ at -> encode(slopes.mapNotNull { (s, slope) -> slope(at)?.let { s to it } }.toMap()) },
+                    run.fuelTrims.result(), run.pulls.pullCount, run.pulls.knockPullCount)
             }
         }
     }
@@ -1570,7 +1597,7 @@ class DriveRecorder(
     /** What [summarize] takes from a recording (STOP or an export during the drive): the live state and the run's parts. */
     private class LiveSummary(
         val state: DriveState, val parts: SummaryParts, val startOilTempC: Double, val startCoolantTempC: Double,
-        val endVs: VehicleState,
+        val endVs: VehicleState, val at: Long,
     )
 
     // ── Event bookmarks ──────────────────────────────────────────────────
@@ -1582,15 +1609,18 @@ class DriveRecorder(
     class NoteMark internal constructor(
         internal val driveId: Long, val atMs: Long, internal val elapsedNanos: Long,
         internal val location: Location?, internal val vs: VehicleState,
+        internal val motion: PointGap.Motion,
     )
 
     /** The mark for a note asked for now; null when no drive is recording. */
-    fun markNow(): NoteMark? {
+    @Synchronized fun markNow(): NoteMark? {
         val state = _driveState.value
         if (!state.isRecording || state.driveId <= 0L) return null
-        val snapshot = vehicleStateFlow.value
+        val capture = captureTrip()
         val now = clock()
-        return NoteMark(state.driveId, now, android.os.SystemClock.elapsedRealtimeNanos(), freshFix(now), snapshot)
+        val elapsed = android.os.SystemClock.elapsedRealtimeNanos()
+        return NoteMark(state.driveId, now, elapsed, CarPosition.placeable(state, now), capture.frame,
+            capture.motion(state, now, elapsed))
     }
 
     /**
@@ -1617,8 +1647,8 @@ class DriveRecorder(
                         lat = loc.latitude,
                         lng = loc.longitude,
                         label = note,
-                        speedKph = DriveState.freshSpeedKph(vs, at.atMs, at.elapsedNanos) ?: DrivePointEntity.NO_SPEED,
-                        rpm = vs.rpmForHistory(at.atMs, at.elapsedNanos)?.toInt() ?: -1,
+                        speedKph = at.motion.speedKph ?: DrivePointEntity.NO_SPEED,
+                        rpm = at.motion.rpm?.toInt() ?: -1,
                         // Not shown or exported (#207): bookmarks have no source column, so a value couldn't be named
                         boostPsi = com.openrs.dash.data.BoostSession.read(vs, at.atMs, at.elapsedNanos).psi ?: 0.0
                     )
@@ -1657,7 +1687,7 @@ class DriveRecorder(
 
 /** One snapshot for the point, thermal tracker, rates, averages, peaks and summary endpoints.
  * Preserve live values separately for warnings. Room and CSV already understand these absent values. */
-internal fun VehicleState.forRecording(now: Long): VehicleState {
+internal fun VehicleState.forRecording(now: Long, elapsedNow: Long? = null): VehicleState {
     fun current(value: Double, tag: String) =
         if (tempAvail(value, tag, now) == TempAvail.AVAILABLE) value else -99.0
     return copy(
@@ -1667,14 +1697,14 @@ internal fun VehicleState.forRecording(now: Long): VehicleState {
         ambientTempC = ambientForHistory(now),
         ptuTempC = current(ptuTempC, "ptuTempC"),
         rduTempC = current(rduTempC, "rduTempC"),
-        fuelLevelPct = PointGap.liveFuel(this, now) ?: -1.0
+        fuelLevelPct = PointGap.liveFuel(this, now, elapsedNow) ?: -1.0
     )
 }
 
 /** Room uses -1 for missing nonnegative readings and -99 for missing temperatures. */
 internal fun VehicleState.sessionSnapshot(sid: Long, now: Long, elapsedNow: Long? = null): com.openrs.dash.data.SnapshotEntity? {
     if (!isConnected) return null
-    val saved = forRecording(now)
+    val saved = forRecording(now, elapsedNow)
     return com.openrs.dash.data.SnapshotEntity(
         sessionId = sid, timestamp = now,
         rpm = rpmForHistory(now, elapsedNow) ?: -1.0,

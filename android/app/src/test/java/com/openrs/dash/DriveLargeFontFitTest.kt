@@ -1,6 +1,7 @@
 package com.openrs.dash
 
 import android.os.Looper
+import android.os.SystemClock
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -26,6 +28,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
 import com.openrs.dash.data.DriveMode
+import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.demo.DemoScenario
 import com.openrs.dash.demo.DemoSimulator
@@ -44,6 +47,7 @@ import com.openrs.dash.ui.Tokens.PagePad
 import com.openrs.dash.ui.UserPrefs
 import com.openrs.dash.ui.VehicleAlert
 import com.openrs.dash.ui.shortReason
+import com.openrs.dash.ui.anim.EdgeShiftLight
 import dev.chrisbanes.haze.HazeState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -129,6 +133,32 @@ class DriveLargeFontFitTest {
 
     private val widths = listOf("w360dp-h720dp-xxhdpi", "w411dp-h914dp-xxhdpi")
     private val fonts = listOf(1.0f, 1.3f, 2.0f)
+
+    @Test fun shiftLightExpiresOnElapsedTimeAndReturnsOnARepeatedFrameAfterClockRollback() {
+        val time = mutableStateOf(50_000L)
+        fun high() = VehicleState(isConnected = true, rpm = 6800.0).let {
+            CanDecoder.stampFresh(0x090, it, it, time.value, System.nanoTime(), SystemClock.elapsedRealtimeNanos())
+        }
+        val frame = mutableStateOf(high())
+        render(widths.last(), 1f, {
+            CompositionLocalProvider(LocalWallClock provides { time.value }) {
+                EdgeShiftLight(frame.value, Modifier.testTag("shift"), enabled = true, colorMode = "white", intensity = 1f)
+            }
+        }) { all, _ ->
+            fun visible() = all().any { it.config.getOrNull(SemanticsProperties.TestTag) == "shift" }
+            assertEquals(true, visible())
+            // The link stays up. Less than a second passed on the wall clock while elapsed time advanced.
+            idle(140)
+            time.value += 500
+            frame.value = frame.value.copy(lastUpdate = time.value)
+            idle(4)
+            assertEquals(false, visible())
+            time.value -= 10_000
+            frame.value = high()
+            idle(4)
+            assertEquals(true, visible())
+        }
+    }
 
     @Test fun gearAndHapticsWaitForBothInputsWhenOnlySpeedContinues() {
         val t = 1_000_000L

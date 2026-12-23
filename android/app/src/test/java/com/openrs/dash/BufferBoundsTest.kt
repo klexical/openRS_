@@ -545,7 +545,7 @@ class BufferBoundsTest {
         s.feed(*Array(40) { "+FRS:ERROR,$it" })
         s.feed(frame(1)); runCurrent()
         assertEquals("frames still flow past a full reply channel", listOf(0, 1), got)
-        val kept = generateSequence { conn.commandResponseChannel.tryReceive().getOrNull() }.toList()
+        val kept = generateSequence { conn.commandResponseChannel.tryReceive().getOrNull()?.text }.toList()
         assertEquals((0 until 16).map { "+FRS:ERROR,$it" }, kept)
         assertEquals(24, linkCount("commandRepliesDropped"))
     }

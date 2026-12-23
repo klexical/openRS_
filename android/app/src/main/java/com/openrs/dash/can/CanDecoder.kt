@@ -354,15 +354,20 @@ object CanDecoder {
             // Every receipt matters. A throttled stamp can turn a continuous stream into a false gap.
             val stamped = decoded.markFresh(*tags, now = now)
             val lastNanos = previous.controlReceipts.fuelReceiptNanos
-            val elapsedGap = nanos != null && lastNanos != null &&
-                nanos - lastNanos !in 0L..(com.openrs.dash.data.BoostRule.LINK_FRESH_MS * 1_000_000L)
+            val lastElapsed = previous.controlReceipts.fuelElapsedNanos
+            val limit = com.openrs.dash.data.BoostRule.LINK_FRESH_MS * 1_000_000L
+            // An awake clock alone misses suspend. Never subtract timestamps from different clocks.
+            val elapsedGap = (nanos != null && lastNanos != null && nanos - lastNanos !in 0L..limit) ||
+                (if (lastElapsed != null && elapsedNanos != null) elapsedNanos - lastElapsed !in 0L..limit
+                 else elapsedNanos != lastElapsed)
             val epoch = when {
                 decoded.fuelLevelPct <= 0 -> null
                 elapsedGap || last == null || now - last !in 0L..com.openrs.dash.data.BoostRule.LINK_FRESH_MS ||
                     previous.controlReceipts.fuelEpoch == null -> stamped.decodeSeq["fuelLevelPct"]
                 else -> previous.controlReceipts.fuelEpoch
             }
-            return stamped.copy(controlReceipts = stamped.controlReceipts.copy(fuelEpoch = epoch, fuelReceiptNanos = nanos))
+            return stamped.copy(controlReceipts = stamped.controlReceipts.copy(
+                fuelEpoch = epoch, fuelReceiptNanos = nanos, fuelElapsedNanos = elapsedNanos))
         }
         // Do this before stamp throttling. Reading the held state or decoding another ID cannot confirm a spike.
         val prior = previous.controlReceipts
@@ -371,7 +376,7 @@ object CanDecoder {
                 ExtremeReceipt.next(prior.highSpeed, it, now, nanos, tolerance = 5.0, elapsedNanos = elapsedNanos)
             }
             val exact = decoded.copy(controlReceipts = prior.copy(highSpeed = high, speedReceiptMs = now,
-                speedReceiptNanos = nanos, speedElapsedNanos = elapsedNanos,
+                speedReceiptNanos = nanos, speedElapsedNanos = elapsedNanos, tripSpeed = null,
                 speedRise = PendingRise.speed(previous, decoded.speedKph, now, nanos, elapsedNanos, high)))
             val last = previous.fieldLastUpdateMs[SPEED_TAG]
             return if (last != null && high == null && prior.highSpeed == null && now - last in 0 until CAN_STAMP_THROTTLE_MS)
@@ -389,8 +394,8 @@ object CanDecoder {
                 }
                 // The existing high-oil check already demands a second frame. Never count one twice.
                 val history = when {
-                    oil == null -> TemperatureHistory.next(prior.oilHistory, decoded.oilTempC, now, nanos)
-                    oil.confirmed -> TemperatureHistory(decoded.oilTempC, now, nanos)
+                    oil == null -> TemperatureHistory.next(prior.oilHistory, decoded.oilTempC, now, nanos, elapsedNanos = elapsedNanos)
+                    oil.confirmed -> TemperatureHistory(decoded.oilTempC, now, nanos, elapsedNanos = elapsedNanos)
                     else -> prior.oilHistory?.copy(pending = null)
                 }
                 val stamped = decoded.copy(controlReceipts = prior.copy(
@@ -401,12 +406,12 @@ object CanDecoder {
                 stamped
             }
             ID_COOLANT -> decoded.copy(controlReceipts = prior.copy(
-                coolantHistory = TemperatureHistory.next(prior.coolantHistory, decoded.coolantTempC, now, nanos)))
+                coolantHistory = TemperatureHistory.next(prior.coolantHistory, decoded.coolantTempC, now, nanos, elapsedNanos = elapsedNanos)))
             // #251: isolated ambient drops from 7.25 to 4 and 0 °C. Only history waits for confirmation.
             ID_PCM_AMBIENT, ID_AMBIENT_TEMP -> decoded.copy(controlReceipts = prior.copy(
                 ambientHistory = TemperatureHistory.next(
                     prior.ambientHistory, decoded.ambientTempC, now, nanos,
-                    jumpC = 3.0, alternateSource = id == ID_AMBIENT_TEMP,
+                    jumpC = 3.0, alternateSource = id == ID_AMBIENT_TEMP, elapsedNanos = elapsedNanos,
                 )))
             // Barometer age must follow the last 0x090 even inside the RPM stamp throttle.
             ID_ENGINE_RPM -> decoded.copy(controlReceipts = prior.withRpm(previous.rpm, decoded.rpm, now, nanos, elapsedNanos))

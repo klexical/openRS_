@@ -1,7 +1,6 @@
 package com.openrs.dash.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.delay
@@ -17,8 +16,10 @@ internal val LocalWallClock = staticCompositionLocalOf<() -> Long> { System::cur
  */
 @Composable
 fun wallClockMs(periodMs: Long = 1_000L, clock: () -> Long = LocalWallClock.current): Long {
-    val tick by produceState(clock()) {
+    val tick = produceState(clock(), periodMs, clock) {
         while (true) { delay(periodMs); value = clock() }
     }
-    return maxOf(tick, clock())
+    // Subscribe to idle ticks, but always use the current clock. The last tick can be
+    // far in the future after a rollback and must not expire a newly arrived frame.
+    return tick.value.let { clock() }
 }

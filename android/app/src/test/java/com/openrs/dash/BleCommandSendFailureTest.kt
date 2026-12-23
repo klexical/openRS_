@@ -555,6 +555,41 @@ class BleCommandSendFailureTest {
         } finally { DiagnosticLogger.sessionClock = before }
     }
 
+    @Test fun bufferedFrsReplyBeforeSubmissionCannotAnswerNewCommand() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.reply = "+FRS:BUSY"
+        // The callback enqueues the old response without giving the reader a turn.
+        link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray())
+        val result = api.setEscMode(1)
+        assertTrue("new command must receive its own BUSY: $result", result.exceptionOrNull() is com.openrs.dash.can.BusyException)
+        assertEquals(1, link.frsWrites)
+    }
+
+    @Test fun uncertainFrsWriteCannotAnswerNextRequest() = runTest {
+        val link = connected(FrsWrite.CALLBACK_FAILS)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        assertTrue(api.setDriveMode(1).isFailure)
+        link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray())
+        link.first.frs = FrsWrite.OK
+        link.first.reply = "+FRS:BUSY"
+        val next = api.setEscMode(1)
+        assertTrue("uncertain old request must not acknowledge the next: $next", next.isFailure)
+    }
+
+    @Test fun oldAttemptFrsReplyCannotAnswerNewCommand() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn)
+        link.first.reply = "+FRS:BUSY"
+        // A delayed dispatch belonging to a different attempt, even with a newer timestamp.
+        link.first.duringSubmission = {
+            link.conn.commandResponseChannel.trySend(SlcanConnection.FirmwareReply(
+                "+FRS:OK", System.nanoTime(), requireNotNull(link.conn.transport), link.conn.frameAttempt - 1))
+        }
+        val result = api.setDriveMode(1)
+        assertTrue("the old attempt must not answer this command: $result", result.exceptionOrNull() is com.openrs.dash.can.BusyException)
+    }
+
     @Test fun queuedFirmwareCommandGetsItsFullLateReplyWindow() = runTest {
         val link = connected(FrsWrite.OK)
         val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })

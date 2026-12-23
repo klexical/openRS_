@@ -934,7 +934,7 @@ class CanDataService : Service() {
         recorder = object : LinkSession.Recorder {
             private val r get() = recorder()
             override val activeDriveId get() = r.driveState.value.let { if (it.isRecording) it.driveId else null }
-            override fun rpmAdmission() = r.rpmAdmission()
+            override fun motionAdmission() = r.motionAdmission()
             override fun onRpmFrame(frame: VehicleState) = r.onRpmFrame(frame)
             override fun onEngineRunning(sessionId: Long) { r.onEngineRunning(sessionId) }
             override fun onConnectionLost(atMs: Long) { r.onConnectionLost(atMs) }

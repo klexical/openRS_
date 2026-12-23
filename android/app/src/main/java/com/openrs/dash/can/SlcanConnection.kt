@@ -124,7 +124,8 @@ class SlcanConnection(
     // ── Firmware command response channel (AT+FRS over BLE/TCP/WS) ────────────
     // Lines starting with "+FRS:" are routed here instead of to the SLCAN parser.
     // BleFirmwareApi reads from this channel with a timeout.
-    val commandResponseChannel = Channel<String>(16)
+    internal data class FirmwareReply(val text: String, val receivedNanos: Long, val transport: SlcanTransport, val attempt: Int)
+    internal val commandResponseChannel = Channel<FirmwareReply>(16)
 
     // ── DTC scan infrastructure ───────────────────────────────────────────────
     @Volatile private var _transport: SlcanTransport? = null
@@ -891,7 +892,7 @@ class SlcanConnection(
                         // Route firmware command responses to dedicated channel
                         if (line.startsWith("+FRS:")) {
                             // Nobody waiting and full: the newest is dropped; a command drains stale replies before it writes
-                            if (commandResponseChannel.trySend(line).isFailure) DiagnosticLogger.countCommandReplyDropped()
+                            if (commandResponseChannel.trySend(FirmwareReply(line, raw.nanos, transport, frameAttempt)).isFailure) DiagnosticLogger.countCommandReplyDropped()
                             continue
                         }
 

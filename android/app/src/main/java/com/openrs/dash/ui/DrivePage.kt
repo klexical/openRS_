@@ -131,7 +131,8 @@ import kotlin.math.roundToInt
     // B1: raw live values for hero numerics — spring smoothing removed so the
     // digits are 1:1 with the CAN frame.
     // Each signal can stop independently while unrelated traffic keeps the link alive.
-    val rpm = PointGap.liveRpm(vs, now)
+    val elapsedNow = android.os.SystemClock.elapsedRealtimeNanos()
+    val rpm = PointGap.liveRpm(vs, now, elapsedNow)
     val thr = PointGap.liveThrottle(vs, now)?.coerceIn(0.0, 100.0)
     val brake = PointGap.liveBrake(vs, now)?.coerceIn(0.0, 100.0)
 
@@ -139,10 +140,9 @@ import kotlin.math.roundToInt
     val traceBoost = com.openrs.dash.data.BoostSession.read(vs, now)
     val boostSpark  = remember(session, traceBoost.source) { SparklineData(60) }   // one quantity per trace
     // Sample both traces at one instant. The live numerics still show a pending rise.
-    val elapsedNow = android.os.SystemClock.elapsedRealtimeNanos()
     val traceRpm = vs.rpmForHistory(now, elapsedNow)
     val rpmSpark    = remember(session, traceRpm != null) { SparklineData(60) }
-    val rawSpeed = PointGap.liveSpeed(vs, now)
+    val rawSpeed = PointGap.liveSpeed(vs, now, elapsedNow)
     val traceSpeed = DriveState.freshSpeedKph(vs, now, elapsedNow)
     val speedSpark  = remember(session, traceSpeed != null) { SparklineData(60) }
     val lastSample  = remember(session) { mutableLongStateOf(0L) }
@@ -178,7 +178,7 @@ import kotlin.math.roundToInt
     )
 
     // A gap breaks the comparison. The first reading after recovery is not a shift.
-    val reading = PointGap.gearReading(vs, now)
+    val reading = PointGap.gearReading(vs, now, elapsedNow)
     val liveGear = reading?.display
     val haptic = LocalHapticFeedback.current
     val lastGear = remember(session) { mutableStateOf<PointGap.GearReading?>(null) }

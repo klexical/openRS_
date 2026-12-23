@@ -24,7 +24,7 @@ object KnockCapture {
      * Consumes fresh KR stamps from [gate] (each cylinder's stamp is consumed whether or
      * not it shows retard, so a clean reading isn't re-examined next sample).
      */
-    fun eventsFrom(
+    internal fun eventsFrom(
         vs: VehicleState,
         gate: FreshnessGate,
         driveId: Long,
@@ -32,12 +32,11 @@ object KnockCapture {
         lat: Double?,
         lng: Double?,
         elapsedNow: Long? = null,
+        motion: PointGap.Motion = PointGap.motion(vs, now, elapsedNow),
     ): List<KnockEventEntity> {
         var out: MutableList<KnockEventEntity>? = null
         val boost = BoostSession.read(vs, now, elapsedNow)   // #207: the reading and its source, or none
-        // The research event survives a gap in motion data. Its context uses the fix's two clocks.
-        val rpm = vs.rpmForHistory(now, elapsedNow)
-        val speed = DriveState.freshSpeedKph(vs, now, elapsedNow)
+        // Drive rows inherit the fix's decision. Independent session research has no trip interval.
         for (cyl in 1..KR_TAGS.size) {
             if (!gate.takeIfCurrent(KR_TAGS[cyl - 1], vs, now, elapsedNow)) continue     // N1: a decode older than its budget is no event
             val kr = krFor(vs, cyl)
@@ -47,12 +46,12 @@ object KnockCapture {
                 driveId     = driveId,
                 timestamp   = now,
                 krDeg       = kr,
-                rpm         = rpm?.toInt() ?: -1,
+                rpm         = motion.rpm?.toInt() ?: -1,
                 boostPsi    = boost.psi ?: 0.0,
                 boostSource = boost.source.name,
                 iatC        = vs.intakeTempC,
                 throttlePct = vs.throttleOrPedalPct,
-                gearEst     = if (rpm != null && speed != null) vs.derivedGear else 0,
+                gearEst     = if (motion.canEstimateGear) vs.derivedGear else 0,
                 lat         = lat,
                 lng         = lng,
                 cylinder    = cyl

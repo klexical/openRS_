@@ -616,6 +616,6 @@ class SlcanHexAndParserEdgesTest {
         val ble = Ble(this)
         ble.notifyAt(1_000L, "+FRS:OK\r", this)
         advanceTimeBy(3_000L)
-        assertEquals("+FRS:OK", ble.conn.commandResponseChannel.tryReceive().getOrNull())
+        assertEquals("+FRS:OK", ble.conn.commandResponseChannel.tryReceive().getOrNull()?.text)
     }
 }

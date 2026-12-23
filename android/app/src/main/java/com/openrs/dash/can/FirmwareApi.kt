@@ -43,8 +43,8 @@ object FirmwareFailure {
      * True for the one failure after which the request may still be carried out and the car can still be watched
      * (#694): no answer in time after the write went out ([NO_REPLY]). The drive-mode and ESC flows then watch the car
      * and send nothing again. A Bluetooth write whose delivery is unknown ([MAYBE_NOT_DELIVERED]) is not one: that
-     * write closes the link, and a confirmation counts only on the link the request went out on, so it fails at
-     * once as before (`BleCommandSendFailureTest`). Every other failure is a refusal or never left the phone.
+     * write fails without confirming the vehicle. If the link remains open, its possible reply is quarantined
+     * before another write (`BleCommandSendFailureTest`). A command failure never triggers an automatic resend.
      */
     fun mayBeCarriedOut(text: String): Boolean = text == NO_REPLY
 
@@ -124,8 +124,22 @@ class BleFirmwareApi(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : FirmwareCommandSender {
     private val oneAtATime = Mutex()
-    /** When the last command whose answer has not come was written ([clock]); null once its answer came or its window passed. */
-    private var unansweredWriteAt: Long? = null
+    /** A reply belongs only to this connection's submitted command, never merely to a wait on its channel. */
+    private data class PendingReply(val transport: SlcanTransport, val attempt: Int, val submittedNanos: Long, val writtenAt: Long)
+    private var unanswered: PendingReply? = null
+
+    private fun current(pending: PendingReply) =
+        connection.transport === pending.transport && connection.isCurrentAttempt(pending.attempt)
+
+    private suspend fun nextReply(pending: PendingReply): String? {
+        while (current(pending)) {
+            val reply = connection.commandResponseChannel.receive()
+            if (!current(pending)) return null
+            if (reply.transport === pending.transport && reply.attempt == pending.attempt &&
+                reply.receivedNanos - pending.submittedNanos > 0L) return reply.text
+        }
+        return null
+    }
 
     override suspend fun setDriveMode(mode: Int): Result<Unit> =
         sendCommand("driveMode", mode.toString())
@@ -140,19 +154,20 @@ class BleFirmwareApi(
 
     /** An earlier command's answer may still be on its way: wait for it or for the end of its window, and discard it. */
     private suspend fun awaitLateAnswer() {
-        val writtenAt = unansweredWriteAt ?: return
-        val left = LATE_ANSWER_MS - (clock() - writtenAt)
-        if (left > 0) withTimeoutOrNull(left) { connection.commandResponseChannel.receive() }
-        unansweredWriteAt = null
+        val pending = unanswered ?: return
+        val left = LATE_ANSWER_MS - (clock() - pending.writtenAt)
+        if (left > 0 && current(pending)) withTimeoutOrNull(left) { nextReply(pending) }
+        unanswered = null
     }
 
     private suspend fun sendCommand(key: String, value: String): Result<Unit> = oneAtATime.withLock {
         val transport = connection.transport
             ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NOT_CONNECTED))
 
+        val attempt = connection.frameAttempt
         awaitLateAnswer()   // a caller did this in readyToSend(); here for one that did not, or another command got in between
 
-        if (connection.transport !== transport) return CommandPermit.refused()
+        if (connection.transport !== transport || !connection.isCurrentAttempt(attempt)) return CommandPermit.refused()
 
         // Drain any stale responses
         while (connection.commandResponseChannel.tryReceive().isSuccess) { }
@@ -160,14 +175,23 @@ class BleFirmwareApi(
         // A failed send is a failed command, never an exception out of the Result contract: the UI launches have no
         // catch. BleGattCore throws IOException when a write is refused, fails or isn't acknowledged (#218 closes the
         // link then). Cancellation isn't an IOException — it still ends the caller.
-        var writtenAt = clock()
+        var pending: PendingReply? = null
         try {
             transport.writeDiagnostic("AT+FRS=$key,$value\r") {
                 // A previous GATT operation may have held the writer while a stale answer arrived.
                 while (connection.commandResponseChannel.tryReceive().isSuccess) { }
-                writtenAt = clock()
+                if (connection.transport !== transport || !connection.isCurrentAttempt(attempt)) {
+                    throw WriteFailure.notSent("Adapter changed")
+                }
+                pending = PendingReply(transport, attempt, System.nanoTime(), clock())
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // If a non-BLE transport cancels after submission, retain the same unanswered-request hold.
+            unanswered = pending
+            throw e
         } catch (e: java.io.IOException) {
+            // A failure after submission may still produce an unlabelled answer. Quarantine it on this attempt only.
+            if (!WriteFailure.isNotSent(e)) unanswered = pending
             return Result.failure(FirmwareCommandException(
                 (if (WriteFailure.isNotSent(e)) FirmwareFailure.NOT_SENT else FirmwareFailure.MAYBE_NOT_DELIVERED) +
                     FirmwareFailure.gattTail(e)))
@@ -175,11 +199,11 @@ class BleFirmwareApi(
 
         // Outstanding from the write on, not from the end of the wait (#747): a caller cancelled while it waits (the
         // Mode stage closing) leaves the mark set, as an unanswered command does, and the next command is held for it
-        unansweredWriteAt = writtenAt
-        val response = withTimeoutOrNull(REPLY_WAIT_MS) {
-            connection.commandResponseChannel.receive()
-        } ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
-        unansweredWriteAt = null
+        val sent = pending ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NOT_SENT))
+        unanswered = sent
+        val response = withTimeoutOrNull(REPLY_WAIT_MS) { nextReply(sent) }
+            ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
+        unanswered = null
         return classifyReply(response)
     }
 

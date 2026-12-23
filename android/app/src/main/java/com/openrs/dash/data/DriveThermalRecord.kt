@@ -65,6 +65,14 @@ class DriveThermalTracker {
     /** Null when no sample was taken. [climbRateCPerMin] = end-of-drive trend, informational only. */
     fun toJson(climbRateCPerMin: Map<DriveThermalSensor, Double> = emptyMap()): String? =
         if (segments.isEmpty()) null else DriveThermalRecord.encode(segments, climbRateCPerMin, firstSeen, lastSeen)
+
+    /** Segments are replaced on update. Freeze the list and both endpoint maps with one fix. */
+    internal fun snapshot(): (Map<DriveThermalSensor, Double>) -> String? {
+        val captured = segmentList
+        val first = firstSeen.toMap()
+        val last = lastSeen.toMap()
+        return { climb -> if (captured.isEmpty()) null else DriveThermalRecord.encode(captured, climb, first, last) }
+    }
 }
 
 object DriveThermalRecord {

@@ -70,40 +70,42 @@ data class TemperatureHistory(
     val acceptedC: Double, val ms: Long, val nanos: Long?, val pending: ExtremeReceipt? = null,
     // Ambient has two possible CAN sources. Interleaved reports share a baseline but never confirm each other.
     val alternatePending: ExtremeReceipt? = null,
+    val elapsedNanos: Long? = null,
 ) {
     companion object {
         fun next(
             old: TemperatureHistory?, c: Double, ms: Long, nanos: Long?,
-            jumpC: Double = 5.0, alternateSource: Boolean = false,
+            jumpC: Double = 5.0, alternateSource: Boolean = false, elapsedNanos: Long? = null,
         ): TemperatureHistory {
             if (old != null && abs(c - old.acceptedC) >= jumpC) {
                 // After a gap, start from the new value. Never treat a clock reversal as a long gap.
                 val gap = when {
+                    old.elapsedNanos != null && elapsedNanos != null -> elapsedNanos - old.elapsedNanos > 500_000_000L
                     old.nanos != null && nanos != null -> nanos - old.nanos > 500_000_000L
                     old.nanos == null && nanos == null -> ms - old.ms > 500L
                     else -> false
                 }
                 if (!gap || old.pending != null || old.alternatePending != null) {
                     val prior = if (alternateSource) old.alternatePending else old.pending
-                    val candidate = ExtremeReceipt.next(prior, c, ms, nanos, tolerance = 2.0)
+                    val candidate = ExtremeReceipt.next(prior, c, ms, nanos, tolerance = 2.0, elapsedNanos = elapsedNanos)
                     if (!candidate.confirmed) {
                         return if (alternateSource) old.copy(alternatePending = candidate)
                         else old.copy(pending = candidate)
                     }
                 }
             }
-            return TemperatureHistory(c, ms, nanos)
+            return TemperatureHistory(c, ms, nanos, elapsedNanos = elapsedNanos)
         }
     }
 }
 
 /**
- * One admitted 0x090, published with the reading itself. Each interval and report has its own
+ * One admitted 0x090 or 0x130, published with the reading itself. Each interval and report has its own
  * identity, even when two lines from a Bluetooth notification have identical clocks and RPM.
  * Neither holds a recorder, a mutable reading or a reference to the previous report.
  */
 @Immutable
-class TripRpm internal constructor(internal val interval: Interval, internal val rpm: Double) {
+class TripReading internal constructor(internal val interval: Interval, internal val value: Double) {
     @Immutable
     internal class Interval(val driveId: Long, val afterNanos: Long)
 }
@@ -139,6 +141,7 @@ data class ControlReceipts(
     /** First decode of this uninterrupted run of 0x380 frames. */
     val fuelEpoch: Long? = null,
     val fuelReceiptNanos: Long? = null,
+    val fuelElapsedNanos: Long? = null,
     /** Exact 0x130 receipt without copying both field maps at 100 Hz. */
     val speedReceiptMs: Long? = null,
     val speedReceiptNanos: Long? = null,
@@ -147,8 +150,9 @@ data class ControlReceipts(
     val baroReceiptMs: Long? = null,
     val rpmReceiptNanos: Long? = null,
     val rpmElapsedNanos: Long? = null,
-    /** The trip's decision on the last real RPM report. A null decision cannot qualify later. */
-    internal val tripRpm: TripRpm? = null,
+    /** Each real motion report replaces its own decision. A null decision cannot qualify later. */
+    internal val tripRpm: TripReading? = null,
+    internal val tripSpeed: TripReading? = null,
     /** The inline parser and buffered collector use the same boundary for #251 pairs. */
     val peaksResetNanos: Long? = null,
     val highSpeed: ExtremeReceipt? = null,
@@ -578,6 +582,7 @@ data class VehicleState(
         val elapsedAt = when (tag) {
             CanDecoder.RPM_TAG -> return rpmAgeMs(now, elapsedNow)
             CanDecoder.SPEED_TAG -> return speedAgeMs(now, elapsedNow)
+            "fuelLevelPct" -> controlReceipts.fuelElapsedNanos
             BoostRule.CAN_TAG -> controlReceipts.boostElapsedNanos
             else -> polledElapsedNanos(tag)
         }

@@ -4,6 +4,7 @@ import com.openrs.dash.diagnostics.DiagnosticLogger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -253,6 +254,12 @@ class BleGattCore(
 
     suspend fun writeLine(frame: String) { write(frame) }
 
+    private fun retire(reason: String) {
+        invalidated = true
+        if (readEnd == null) readEnd = reason
+        close()
+    }
+
     /** Writes [frame] (split at MTU − 3) and says what that established; throws [WriteFailure] not-sent / uncertain. */
     suspend fun write(frame: String, beforeSubmit: () -> Unit = {}): WriteOutcome = writeMutex.withLock {
         if (invalidated) throw WriteFailure.notSent("BLE link closed after an unacknowledged write")
@@ -283,11 +290,25 @@ class BleGattCore(
             val bytes = payload.copyOfRange(offset, end)
             // Polls share this lock. A queued command is still unsent until the stack takes the first part.
             // SLCAN cannot be acted on until the terminating CR. At MTU 23 that is in part two.
-            if (end == payload.size) beforeSubmit()
-            val accepted = if (offset == 0) CommandPermit.submit { l.write(p.service, p.write, bytes, writeType) }
-                else l.write(p.service, p.write, bytes, writeType)
+            fun submitPart(): Boolean {
+                if (end == payload.size) beforeSubmit()
+                return l.write(p.service, p.write, bytes, writeType)
+            }
+            val accepted = try {
+                kotlin.coroutines.coroutineContext.ensureActive()
+                if (offset == 0) CommandPermit.submit { submitPart() } else submitPart()
+            } catch (e: Exception) {
+                if (offset > 0) {
+                    retire("Bluetooth link closed with an incomplete line")
+                    if (e !is kotlinx.coroutines.CancellationException) {
+                        throw WriteFailure.uncertain("BLE write interrupted after $offset of ${payload.size} bytes", e)
+                    }
+                }
+                throw e
+            }
             if (!accepted) {
-                // Nothing of this part left the phone — but an earlier part of the same line may have
+                // A prior fragment may still be in the adapter parser. Never append another line to that prefix.
+                if (offset > 0) retire("Bluetooth link closed with an incomplete line")
                 throw if (offset == 0) WriteFailure.notSent("BLE write couldn't be sent (stack busy or not connected)")
                     else WriteFailure.uncertain("BLE write couldn't be sent after $offset of ${payload.size} bytes")
             }
@@ -302,27 +323,32 @@ class BleGattCore(
                     throw WriteFailure.uncertain("BLE write not acknowledged in $writeTimeoutMs ms — link closed")
                 }
             } catch (e: IOException) {
+                if (end < payload.size || offset > 0) retire("Bluetooth link closed with an incomplete line")
                 if (WriteFailure.isUncertain(e)) throw e
                 throw WriteFailure.uncertain("BLE write interrupted (${e.message})", e)   // disconnected / closed mid-write
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) {
                     // Submission succeeded but its callback has no request id. Retire this link before
                     // the mutex releases so neither its callback nor its +FRS reply can answer a later write.
-                    if (frame.startsWith("AT+FRS=")) {
-                        invalidated = true
-                        if (readEnd == null) readEnd = "Bluetooth link closed during an outstanding command"
-                        close()
+                    if (end < payload.size || offset > 0) {
+                        retire("Bluetooth link closed with an incomplete line")
+                    } else if (frame.startsWith("AT+FRS=")) {
+                        retire("Bluetooth link closed during an outstanding command")
                     } else {
                         cancelledWrite = writeDone
                     }
                     throw e
                 }
+                if (end < payload.size || offset > 0) retire("Bluetooth link closed with an incomplete line")
                 throw WriteFailure.uncertain("BLE write failed: ${e.message}", e)
             }
             when (status) {
                 BleSetupPolicy.GATT_SUCCESS -> Unit
                 BleSetupPolicy.GATT_INVALID_ATTRIBUTE_LENGTH -> outcome = WriteOutcome.POSSIBLY_DELIVERED
-                else -> throw WriteFailure.uncertain(BleSetupPolicy.afterWrite(status) ?: "BLE write failed (GATT $status)")
+                else -> {
+                    if (end < payload.size || offset > 0) retire("Bluetooth link closed with an incomplete line")
+                    throw WriteFailure.uncertain(BleSetupPolicy.afterWrite(status) ?: "BLE write failed (GATT $status)")
+                }
             }
             offset = end
         }

@@ -1,11 +1,14 @@
 package com.openrs.dash
 
 import android.location.Location
+import android.os.SystemClock
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.diagnostics.DriveExportBuilder
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -13,6 +16,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 /**
  * #722 (the owner's decision: a stored car value is a current reading or empty) — #515 did this for speed; RPM, throttle,
@@ -26,6 +31,60 @@ class RecorderHeldValuesTest {
 
     private val h = RecorderHarness()
     @After fun tearDown() = h.close()
+
+    @Test fun aFuelDropAcrossSuspendDoesNotCountAsRecordedConsumption() = maskedFuelGap(true)
+    @Test fun heldFuelExpiresAcrossSuspendBeforeTheNextFix() = maskedFuelGap(false)
+
+    private fun maskedFuelGap(replaceFuel: Boolean) {
+        val awake = System.nanoTime()
+        fun report(pct: Double, awakeMs: Long) {
+            val old = h.vs.value
+            h.vs.value = CanDecoder.stampFresh(0x380, old, old.copy(fuelLevelPct = pct), h.now,
+                awake + awakeMs * 1_000_000L, SystemClock.elapsedRealtimeNanos())
+        }
+        report(70.0, 0)
+        val rec = with(h) { recorder().recording() }
+        val id = rec.driveState.value.driveId
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        fun movingFix(i: Int) {
+            h.vs.value = h.vs.value.markFresh("speedKph", now = h.now)
+            check(h.gps.current!!.trySend(fix(i * 20)).isSuccess)
+            check(h.waitUntil { rec.driveState.value.totalPointCount == i + 1 })
+        }
+        movingFix(0)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(3500))
+        h.now += 500
+        if (replaceFuel) report(68.0, 500)
+        movingFix(1)
+        h.join(rec.stopDrive())
+        val drive = h.dao.getDrive(id)!!
+        assertEquals(listOf(70.0, if (replaceFuel) 68.0 else -1.0), h.dao.getPoints(id).map { it.fuelLevelPct })
+        assertTrue(drive.distanceKm > 0.1)
+        assertEquals(0.0, drive.fuelUsedL, 0.0)
+        assertEquals(0.0, drive.fuelSpanKm!!, 0.0)
+    }
+
+    @Test fun pausedExportExpiresTheSameClimbAsStopWithoutChangingThermalPeaks() {
+        val rec = with(h) { recorder().recording() }
+        val id = rec.driveState.value.driveId
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        repeat(12) { i ->
+            h.now += 1000
+            h.vs.value = h.vs.value.copy(oilTempC = 90.0 + i).markFresh("oilTempC", now = h.now)
+            check(h.gps.current!!.trySend(fix(i)).isSuccess)
+            check(h.waitUntil { rec.driveState.value.totalPointCount == i + 1 })
+        }
+        rec.pauseDrive()
+        fun snapshot() = runBlocking { checkNotNull(rec.snapshotActiveDrive()).first }
+        assertTrue(JSONObject(snapshot().thermalPeaksJson!!).has("climbRateCPerMin"))
+        h.now += 150_000
+        val exported = snapshot()
+        h.join(rec.stopDrive())
+        val saved = h.dao.getDrive(id)!!
+        assertEquals(101.0, exported.peakOilTempC, 0.0)
+        assertEquals(false, JSONObject(saved.thermalPeaksJson!!).has("climbRateCPerMin"))
+        assertEquals(saved.thermalPeaksJson, exported.thermalPeaksJson)
+    }
 
     private fun fix(i: Int) = Location("t").apply {
         latitude = 51.5 + i * 1e-4; longitude = -0.1; bearing = 0f; speed = 20f; time = System.currentTimeMillis()

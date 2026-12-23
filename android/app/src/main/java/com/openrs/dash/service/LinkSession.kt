@@ -48,8 +48,8 @@ internal class LinkSession(
     interface Recorder {
         /** The drive a finished perf run belongs to, if one is open. */
         val activeDriveId: Long?
-        /** One immutable recording interval and clock sample for all attempts to publish a 0x090. */
-        fun rpmAdmission(): DriveRecorder.RpmAdmission? = null
+        /** One immutable recording interval and clock sample for all attempts to publish a motion report. */
+        fun motionAdmission(): DriveRecorder.MotionAdmission? = null
         /** One decoded 0x090, after the telemetry update has succeeded. */
         fun onRpmFrame(frame: VehicleState) {}
         /** #316: this connection sees the engine running (reported once per established connection). */
@@ -164,7 +164,10 @@ internal class LinkSession(
         var unchanged = false
         var controlChanges: List<CommandLog.Change> = emptyList()
         var discarded = false
-        val admission = if (canId == CanDecoder.ID_ENGINE_RPM) recorder.rpmAdmission() else null
+        val admission = when (canId) {
+            CanDecoder.ID_ENGINE_RPM, CanDecoder.ID_SPEED -> recorder.motionAdmission()
+            else -> null
+        }
         val outcome = telemetry.onCanFrame(canId, fps, receivedNanos, elapsedNanos) decode@{ current ->
             // Rechecked on a CAS retry if Reset won the race with this frame.
             discarded = receivedNanos != null && !current.acceptsReceipt(receivedNanos)
@@ -185,7 +188,7 @@ internal class LinkSession(
                     val stamped = CanDecoder.stampFresh(canId, current, decoded, receivedMs, receivedNanos, elapsedNanos)
                     // No recorder call or side effect in the retryable decode. Only the winning
                     // publication carries the decision, before observers, resets or the callback.
-                    val updated = admission?.stamp(stamped) ?: stamped
+                    val updated = admission?.stamp(canId, stamped) ?: stamped
                     modeChange = when {
                         current.driveMode == updated.driveMode -> null
                         receivedNanos == null -> DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, receivedMs)

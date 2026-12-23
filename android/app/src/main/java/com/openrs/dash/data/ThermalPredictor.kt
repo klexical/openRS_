@@ -766,6 +766,22 @@ class ThermalPredictor(
         return linearSlopeCPerMin(window, forHistory = true)
     }
 
+    /** Called by the recorder loop. The exporter can age this bounded copy without
+     * trimming a live window, changing predictions or touching a later drive. */
+    internal fun historySlope(label: String, at: Long): ((Long) -> Double?)? {
+        val initial = slopeCPerMin(label, at) ?: return null
+        val samples = windows.getValue(label).toList()
+        return { now ->
+            val cutoff = now - windowMs
+            when {
+                now < samples.last().first -> null
+                cutoff <= samples.first().first -> initial
+                else -> samples.dropWhile { it.first < cutoff }.takeIf { it.size >= minSamples }
+                    ?.let { linearSlopeCPerMin(it, forHistory = true) }
+            }
+        }
+    }
+
     /** Snooze alerts for [label] for 2 minutes. */
     fun dismiss(label: String) {
         dismissedUntil[label] = System.currentTimeMillis() + 120_000L

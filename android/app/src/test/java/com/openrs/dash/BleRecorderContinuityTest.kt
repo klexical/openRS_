@@ -27,9 +27,14 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class BleRecorderContinuityTest {
     private val h = RecorderHarness()
-    @After fun close() = h.close()
+    private val previousClock = DiagnosticLogger.sessionClock
+    @After fun close() {
+        DiagnosticLogger.sessionClock = previousClock
+        h.close()
+    }
 
     @Test fun repeatedDropsKeepOneDriveAndRequireNewRpm() {
+        DiagnosticLogger.sessionClock = { h.now }
         val rec = with(h) { recorder(autoRecord = true).recording() }
         val id = rec.driveState.value.driveId
         check(h.waitUntil { h.gps.opened.get() > 0 })
@@ -37,6 +42,8 @@ class BleRecorderContinuityTest {
         val live = LiveTelemetry(h.vs, wallClock = { h.now })
         val adapter = object : LinkSession.Recorder {
             override val activeDriveId get() = rec.driveState.value.let { if (it.isRecording) it.driveId else null }
+            override fun motionAdmission() = rec.motionAdmission()
+            override fun onRpmFrame(frame: com.openrs.dash.data.VehicleState) = rec.onRpmFrame(frame)
             override fun onConnectionLost(atMs: Long) = rec.onConnectionLost(atMs)
             override fun onConnectionBack() = rec.onConnectionBack()
             override fun onEngineRunning(sessionId: Long) = rec.onEngineRunning(sessionId)
@@ -57,8 +64,9 @@ class BleRecorderContinuityTest {
                     core.onServicesDiscovered(0, mapOf(pro.service to mapOf(
                         pro.write to BleGattCore.PROPERTY_WRITE, pro.notify to BleGattCore.PROPERTY_NOTIFY)))
                     suspend fun deliver() {
-                        val (canId, data) = requireNotNull(SlcanParser.parse(requireNotNull(core.readLine())))
-                        session.onCanFrame(canId, data, 256.0, h.now - 1_000_000L, receivedMs = h.now)
+                        val line = requireNotNull(core.readReceivedLine())
+                        val (canId, data) = requireNotNull(SlcanParser.parse(line.text))
+                        session.onCanFrame(canId, data, 256.0, line.wallMs - 1_000_000L, line.wallMs, line.nanos, line.elapsedNanos)
                     }
                     try {
                         live.setLink(connected = true, reconnecting = false)
@@ -114,6 +122,10 @@ class BleRecorderContinuityTest {
         assertEquals(1, h.dao.getDriveCount())
         val points = h.dao.getPoints(id)
         assertEquals(attempts * seconds, points.size)
-        points.forEach { assertEquals(762, it.rpmReading()) }
+        // The first post-drop 0x090 triggers RESUME while the trip is still link-paused.
+        // Only the next notification belongs to the reopened interval, even for identical RPM.
+        val expected = List(attempts * seconds) { i -> if (i > 0 && i % seconds == 0) null else 762 }
+        assertEquals(expected, points.map { it.rpmReading() })
+        assertEquals(762, h.dao.getDrive(id)!!.peakRpm)
     }
 }

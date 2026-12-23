@@ -17,6 +17,35 @@ class ThermalHistoryTest {
     private val state get() = live.readings.value
     private val saved get() = state.forRecording(now)
 
+    @Test fun ordinaryTemperaturePairsNeedSeparateReceiptsWithinOneElapsedSecond() {
+        fun sample(delta: Int, awakeMs: Long, elapsedMs: Long) {
+            now += 100
+            for (id in listOf(0x0F8, 0x2F0, 0x340)) {
+                val data = ByteArray(8)
+                when (id) {
+                    0x0F8 -> data[7] = (150 + delta).toByte()
+                    0x2F0 -> data[5] = (150 + delta).toByte()
+                    else -> data[7] = ((10 + delta) * 4).toByte()
+                }
+                val ns = awakeMs * 1_000_000L
+                live.onCanFrame(id, 5.0, ns) { old ->
+                    CanDecoder.stampFresh(id, old, CanDecoder.decode(id, data, old)!!, now, ns, elapsedMs * 1_000_000L)
+                }
+            }
+        }
+        sample(0, 100, 100)
+        sample(10, 200, 200)
+        sample(11, 300, 3300)
+        fun temps(v: VehicleState) = listOf(v.oilTempC, v.coolantTempC, v.ambientTempC)
+        assertEquals(listOf(101.0, 101.0, 21.0), temps(state))
+        assertEquals(listOf(-99.0, -99.0, -99.0), temps(saved))
+        assertEquals(90.0, state.session.peakCoolantTempC, 0.0)
+        sample(11, 400, 3300) // two lines in one elapsed receipt
+        assertEquals(listOf(-99.0, -99.0, -99.0), temps(saved))
+        sample(11, 500, 4300)
+        assertEquals(temps(state), temps(saved))
+    }
+
     init {
         BoostSession.reset()
         live.setLink(true, false)

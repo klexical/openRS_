@@ -57,6 +57,28 @@ class MotionHistoryTest {
     private fun recordedSpeed() = DriveState.freshSpeedKph(state, now)
     private fun recordedRpm() = state.rpmForHistory(now)
 
+    @Test fun repeatedMotionInsideTheStampThrottleRenewsTheLiveDigitsAndGear() {
+        rpm(3000, 0)
+        speed(6000, 0)
+        val first = now
+        rpm(3000, 900)
+        speed(6000, 0)
+        assertEquals(first, state.fieldLastUpdateMs[CanDecoder.RPM_TAG])
+        assertEquals(first, state.fieldLastUpdateMs[CanDecoder.SPEED_TAG])
+        // The display map is still throttled. The second pair is only 1,101 ms old.
+        val at = first + 2001
+        assertEquals(3000.0, PointGap.liveRpm(state, at))
+        assertEquals(60.0, PointGap.liveSpeed(state, at))
+        assertEquals("3", PointGap.liveGear(state, at))
+        assertEquals(now, PointGap.gearReading(state, at)?.at)
+        assertNull(PointGap.liveGear(state, now + 2001))
+        assertNull(PointGap.liveRpm(state, now - 1))
+        assertNull(PointGap.liveSpeed(state, now - 1))
+        frame(0x090, 1500, -500, ns = 1_000_000L) // Only wall time went backwards.
+        speed(6000, 0)
+        assertEquals("3", PointGap.liveGear(state, now))
+    }
+
     @Test fun fixSessionAndResearchRowsUseTheSameInclusiveElapsedBoundary() {
         val arrival = nanos
         frame(0x090, 1500, 0, sleep = arrival)
@@ -289,8 +311,9 @@ class MotionHistoryTest {
             assertTrue(fuel.state.value.sessionDistanceKm > 0.0)
             val at = start + 3_500_000_000L
             val held = reading().copy(lastUpdate = now + 1000)
-            assertEquals(60.0, requireNotNull(PointGap.liveSpeed(held, now + 1000)), 0.0)
-            assertEquals(4500.0, requireNotNull(PointGap.liveRpm(held, now + 1000)), 0.0)
+            assertNull(PointGap.liveSpeed(held, now + 1000, at))
+            assertNull(PointGap.liveRpm(held, now + 1000, at))
+            assertNull(PointGap.gearReading(held, now + 1000, at))
             assertNull(DriveState.freshSpeedKph(held, now + 1000, at))
             assertNull(held.rpmForHistory(now + 1000, at))
             fuel.onLiveUpdate(held, now + 1000, at)

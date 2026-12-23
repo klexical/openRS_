@@ -3,13 +3,17 @@ package com.openrs.dash
 import android.database.sqlite.SQLiteFullException
 import android.location.Location
 import android.os.SystemClock
+import com.openrs.dash.can.ObdResponseParser
 import com.openrs.dash.data.DriveDao
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePhase
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.DriveState
 import com.openrs.dash.data.PeakType
+import com.openrs.dash.data.PointGap
+import com.openrs.dash.data.gearReading
 import com.openrs.dash.data.rpmReading
+import com.openrs.dash.data.speedReadingKph
 import com.openrs.dash.diagnostics.DriveExportBuilder
 import com.openrs.dash.service.CanDataService
 import com.openrs.dash.service.DriveRecorder
@@ -33,6 +37,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.TimeUnit
 
 /** Synthetic 0x090 frames through the service's LinkSession, the real recorder and in-memory Room. */
@@ -78,6 +84,163 @@ class TripRpmPeakTest {
         val n = rec.driveState.value.totalPointCount
         check(h.gps.current!!.trySend(Location("test").apply { time = h.now }).isSuccess)
         check(h.waitUntil { rec.driveState.value.totalPointCount == n + 1 })
+    }
+
+    private fun speed(kph: Int, nanos: Long = System.nanoTime(), at: Long = h.now) {
+        val word = kph * 100
+        session.onCanFrame(0x130, byteArrayOf(0, 0, 0, 0, 0, 0, (word shr 8).toByte(), word.toByte()),
+            75.0, receivedMs = at, receivedNanos = nanos, elapsedNanos = SystemClock.elapsedRealtimeNanos())
+    }
+
+    // Real PCM parser, OBD merge and fix. Only the software conversion of 0x03EC is under test.
+    private fun researchFix() {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+        val vs = live.readings.value
+        val snapshot = vs.copy(controlReceipts = vs.controlReceipts.copy(
+            obdNanos = System.nanoTime(), obdElapsedNanos = SystemClock.elapsedRealtimeNanos()))
+        ObdResponseParser.parsePcmResponseAt(byteArrayOf(5, 0x62, 3, 0xEC.toByte(), 0xFB.toByte(), 0), snapshot, h.now) {
+            live.onObdReply(it)
+        }
+        fix()
+    }
+
+    private fun checkResearch(id: Long, vararg expected: Triple<Int?, Double?, Int?>) {
+        val points = h.dao.getPoints(id)
+        val events = h.dao.getKnockEvents(id)
+        assertEquals(expected.size, points.size)
+        assertEquals(points.map { it.timestamp }, events.map { it.timestamp })
+        assertTrue(events.all { it.krDeg == 2.5 })
+        val csv = DriveExportBuilder.buildKnockCsv(events).lines().drop(2)
+        expected.forEachIndexed { i, (rpm, speed, gear) ->
+            assertEquals("fix $i RPM", rpm, points[i].rpmReading())
+            assertEquals("fix $i speed", speed, points[i].speedReadingKph())
+            assertEquals("fix $i gear", gear?.toString(), points[i].gearReading())
+            assertEquals("research $i RPM", rpm ?: -1, events[i].rpm)
+            assertEquals("research $i gear", gear ?: 0, events[i].gearEst)
+            assertEquals(rpm?.toString().orEmpty(), csv[i].split(',')[2])
+            assertEquals(gear?.toString().orEmpty(), csv[i].split(',')[6])
+        }
+    }
+
+    @Test fun rejectedMotionCannotReappearInTheResearchRowOrMarkWhenWallTimeCatchesUp() {
+        val id = start()
+        rpm(810)
+        rpm(1550, at = h.now + 1)
+        h.now++
+        speed(60)
+        researchFix()
+        assertEquals(1550.0, PointGap.liveRpm(live.readings.value, h.now))
+        rec.addBookmark()
+        check(h.waitUntil { h.dao.getBookmarks(id).size == 1 })
+        assertEquals(810, stop(id).peakRpm)
+        val mark = h.dao.getBookmarks(id).single()
+        assertEquals(h.now, mark.timestamp)
+        assertEquals(60.0, mark.speedKph, 0.0)
+        assertEquals(-1, mark.rpm)
+        checkResearch(id, Triple(null, 60.0, null))
+    }
+
+    @Test fun driveResearchRequiresAnAdmittedPairAcrossStartPauseAndQueuedDelivery() {
+        rpm(3000)
+        val id = start()
+        speed(60)
+        researchFix()
+        rec.pauseDrive()
+        rpm(3000)
+        val queued = System.nanoTime()
+        rec.resumeDrive()
+        speed(60)
+        h.now++
+        researchFix()
+        rpm(3000, queued)
+        h.now++
+        researchFix()
+        // The same values and wall millisecond with a new receipt are eligible.
+        rpm(3000)
+        h.now++
+        researchFix()
+        live.resetPeaks()
+        speed(60)
+        h.now++
+        researchFix()
+        assertEquals(3000, stop(id).peakRpm)
+        val gap = Triple(null, 60.0, null)
+        checkResearch(id, gap, gap, gap, Triple(3000, 60.0, 3), gap)
+    }
+
+    @Test fun pausedAndFutureSpeedCannotSupplyTheGearForAFreshRpm() {
+        val id = start()
+        speed(60)
+        rec.pauseDrive()
+        speed(60)
+        val queued = System.nanoTime()
+        rec.resumeDrive()
+        rpm(3000)
+        researchFix()
+        speed(60, queued)
+        h.now++
+        researchFix()
+        speed(60, at = h.now + 1)
+        h.now++
+        researchFix()
+        speed(60)
+        h.now++
+        researchFix()
+        h.now += 2001
+        rpm(3000)
+        researchFix()
+        stop(id)
+        val gap = Triple(3000, null, null)
+        checkResearch(id, gap, gap, gap, Triple(3000, 60.0, 3), gap)
+    }
+
+    @Test fun aMarkKeepsItsOwnAdmissionEvenWhenEditedAfterResumeAndAnotherReset() {
+        val id = start()
+        rpm(0)
+        speed(0)
+        fix()
+        val zero = checkNotNull(rec.markNow())
+        rec.pauseDrive()
+        h.now += 300
+        ShadowSystemClock.advanceBy(Duration.ofMillis(300))
+        rpm(3000)
+        speed(60)
+        val paused = checkNotNull(rec.markNow())
+        rec.resumeDrive()
+        val held = checkNotNull(rec.markNow())
+        rpm(3000)
+        speed(60)
+        val fresh = checkNotNull(rec.markNow())
+        live.resetPeaks()
+        val reset = checkNotNull(rec.markNow())
+        for ((name, mark) in listOf("zero" to zero, "paused" to paused, "held" to held, "fresh" to fresh, "reset" to reset))
+            rec.addBookmark(name, mark)
+        check(h.waitUntil { h.dao.getBookmarks(id).size == 5 })
+        stop(id)
+        val marks = h.dao.getBookmarks(id).associateBy { it.label }
+        fun readings(name: String) = marks.getValue(name).run { rpm to speedKph }
+        assertEquals(0 to 0.0, readings("zero"))
+        assertEquals(3000 to 60.0, readings("fresh"))
+        for (name in listOf("paused", "held", "reset")) assertEquals(name, -1 to -1.0, readings(name))
+    }
+
+    @Test fun sleepingMotionExpiresAndFreshIdenticalReportsRestartGearContinuity() {
+        rpm(6800)
+        speed(90)
+        val first = checkNotNull(PointGap.gearReading(live.readings.value, h.now))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(2000))
+        h.now += 1000
+        val held = live.readings.value
+        assertEquals(6800.0, PointGap.liveRpm(held, h.now))
+        assertEquals(90.0, PointGap.liveSpeed(held, h.now))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1500))
+        assertEquals(listOf(null, null, null),
+            listOf(PointGap.liveSpeed(held, h.now), PointGap.liveRpm(held, h.now), PointGap.liveGear(held, h.now)))
+        speed(90)
+        assertEquals(null, PointGap.liveGear(live.readings.value, h.now))
+        rpm(6800)
+        val resumed = checkNotNull(PointGap.gearReading(live.readings.value, h.now))
+        assertEquals(false, resumed.follows(first))
     }
 
     private fun stop(id: Long): DriveEntity {

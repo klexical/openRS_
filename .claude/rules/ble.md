@@ -18,7 +18,11 @@ paths:
     drive-mode / ESC confirmation (CAN only). Only a certainly-not-sent failure withdraws the request
     (`PcmRequestLedger.withdraw`); other post-send failures are uncertain and kept. Never throw on GATT 13 (`BleWriteOutcomeTest`).
   - Don't chunk to ≤ 20 bytes: the firmware rebuilds a split line only if the pieces arrive within 100 ms (`slcan_parse_str`
-    static state). The MTU-23 path (20 + 2) already depends on that window — pre-existing, hardware-unverified.
+    static state). The MTU-23 path (20 + 2) already depends on that window — pre-existing, hardware-unverified. If cancellation or
+    failure abandons a submitted fragment, retire the link before the next writer; a complete single ATT line can
+    retain the outstanding callback until it drains. Firmware replies carry their original receipt time and attempt,
+    and only a post-submission reply on that attempt can answer the request. Uncertain command writes hold their
+    possible reply until it arrives or the existing late-answer window expires. Never use a reply as CAN confirmation.
 - **BLE GATT layouts (#218)** — upstream WiCAN Pro v4.45p–v4.48p: FFF0, write FFF2, notify FFF1; USB v4.13u–v4.21u: FEE0,
   FEE1 write + notify; both need a bonded link (upstream source reading, not a capture). FFE0/FFE1/FFE2 is declared only
   (`firmware/components/ble_transport/ble_transport.h`); the app keeps FFE0 as an unverified fallback. Which layout an
