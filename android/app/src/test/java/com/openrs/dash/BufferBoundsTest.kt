@@ -411,11 +411,11 @@ class BufferBoundsTest {
     @Test fun `tcp connection - the frame after the firmware's CR LF reply is not lost`() {
         val frames = CopyOnWriteArrayList<Int>()
         val labels = CopyOnWriteArrayList<String>()
-        Server({ out -> send(out, "OPENRS:TEST v0\r\n${frame(1)}\r${frame(2)}\r") }).use { server ->
+        Server({ out -> send(out, "OPENRS:PRO v1.4-rc.1\r\n${frame(1)}\r${frame(2)}\r") }).use { server ->
             tcpConnection(server.port, frames) { labels += it.label }
             waitFor({ "frame 2; frames=$frames" }) { 2 in frames }
         }
-        assertTrue(labels.toString(), labels.any { it == "openRS_ TEST v0" })
+        assertTrue(labels.toString(), labels.any { it == "openRS_ PRO v1.4-rc.1" })
         assertEquals("the line after OPENRS:…\\r\\n starts with LF and used to be refused uncounted", listOf(1, 2), frames.toList())
     }
 
@@ -423,7 +423,16 @@ class BufferBoundsTest {
         val b = Ble()
         val got = mutableListOf<Int>()
         connect(b) { got += index(it) }
-        b.notifyText("OPENRS:TEST v0\r\n"); runCurrent()                  // the reply ends the handshake
+        b.notifyText("OPENRS:PRO v1.4-rc.1\r\n"); runCurrent()                  // the reply ends the handshake
+        b.notifyText(frame(1) + "\r" + frame(2) + "\r"); runCurrent()
+        assertEquals(listOf(1, 2), got)
+    }
+
+    @Test fun `ble connection - the frame after a rejected CR LF reply is not lost`() = runTest {
+        val b = Ble()
+        val got = mutableListOf<Int>()
+        connect(b) { got += index(it) }
+        b.notifyText("OPENRS:TEST v0\r\n"); runCurrent()
         b.notifyText(frame(1) + "\r" + frame(2) + "\r"); runCurrent()
         assertEquals(listOf(1, 2), got)
     }
@@ -826,8 +835,8 @@ class BufferBoundsTest {
     // ── KnockSessionLog (2000) ──────────────────────────────────────────────────────────────────────────────────────
 
     private fun knock(kr: Double, stamp: Long, rpm: Double = 800.0, throttle: Double = 0.0) = VehicleState(
-        rpm = rpm, throttlePct = throttle, throttleHasSource = true, ignCorrCyl1 = kr,
-        fieldLastUpdateMs = mapOf(KnockCapture.KR_TAGS[0] to stamp))
+        isConnected = true, rpm = rpm, throttlePct = throttle, throttleHasSource = true, ignCorrCyl1 = kr,
+        fieldLastUpdateMs = mapOf("rpm" to stamp, "throttlePct" to stamp, KnockCapture.KR_TAGS[0] to stamp))
 
     @Test fun `knock - past 2000 the newest stay, the CSV holds them, the export says how many went, capture continues`() {
         repeat(KnockSessionLog.MAX_EVENTS + 7) { i -> val t = 51_000L + i; KnockSessionLog.onState(knock(1.0, t), t) }
@@ -843,6 +852,7 @@ class BufferBoundsTest {
         while (pull <= t + 3_000) { KnockSessionLog.onState(knock(0.0, pull, rpm = 5_000.0, throttle = 100.0), pull); pull += 1_000 }
         KnockSessionLog.onState(knock(1.5, pull, rpm = 5_000.0, throttle = 100.0), pull)
         assertEquals(1.5, KnockSessionLog.events.value.last().krDeg, 0.0)
+        assertEquals(5_000, KnockSessionLog.events.value.last().rpm)
         assertEquals(1, KnockSessionLog.pulls.value.knocked)
 
         KnockSessionLog.reset(pull + 1)
@@ -851,7 +861,7 @@ class BufferBoundsTest {
 
     // ── BoostSessionLog (90 s window) ───────────────────────────────────────────────────────────────────────────────
 
-    private fun tip(stamp: Long) = VehicleState(rpm = 4_500.0, tipActualKpa = 200.0, fieldLastUpdateMs = mapOf("tipActualKpa" to stamp))
+    private fun tip(stamp: Long) = VehicleState(isConnected = true, rpm = 4_500.0, tipActualKpa = 200.0, fieldLastUpdateMs = mapOf("tipActualKpa" to stamp, "rpm" to stamp))
 
     @Test fun `boost - the window is exact at 90 s - one ms inside stays, exactly 90 s old goes`() {
         BoostSessionLog.onState(tip(101_000), 101_000)
@@ -899,5 +909,35 @@ class BufferBoundsTest {
 
     private object NoRecorder : LinkSession.Recorder {
         override val activeDriveId: Long? = null
+    }
+
+    @Test fun prefetchedTcpReportsKeepTheirReadTimeAcrossAWrite() = runBlocking {
+        var wall = 10_000L
+        DiagnosticLogger.sessionClock = { wall }
+        val mode = "t1B080000000000000000\r"
+        val stream = java.io.SequenceInputStream(
+            ("t123100\r" + mode + mode + "t12").byteInputStream(), "3101\r".byteInputStream())
+        val socket = object : Socket() {
+            override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {}
+            override fun getInputStream() = stream
+            override fun getOutputStream() = java.io.ByteArrayOutputStream()
+        }
+        val tcp = TcpSlcanTransport("127.0.0.1", socketSource = { socket })
+        try {
+            tcp.open()
+            val first = requireNotNull(tcp.readReceivedLine())
+            wall += 500
+            tcp.writeLine("OPENRS?\r")
+            repeat(2) {
+                val queued = requireNotNull(tcp.readReceivedLine())
+                assertEquals(mode.trim(), queued.text)
+                assertEquals(first.wallMs, queued.wallMs)
+                assertEquals(first.nanos, queued.nanos)
+            }
+            val next = requireNotNull(tcp.readReceivedLine())
+            assertEquals("t123101", next.text)
+            assertEquals(wall, next.wallMs)
+            repeat(2) { assertEquals(null, tcp.readReceivedLine()) }
+        } finally { tcp.close() }
     }
 }

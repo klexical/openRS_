@@ -29,20 +29,38 @@ class AutoStopWatch {
 
     private var standSince = -1L
     private var offSince = -1L
+    private var pendingSince = -1L
     private var autoStops = 0
     private val ignition = sortedSetOf<Int>()
 
     /** A new connection: a standstill under way is dropped, uncounted. */
-    fun reset() { standSince = -1L; offSince = -1L; autoStops = 0; ignition.clear() }
+    fun reset() {
+        standSince = -1L
+        offSince = -1L
+        pendingSince = -1L
+        autoStops = 0
+        ignition.clear()
+    }
 
     /**
      * One reading of the car at [nowMs]. [switchOn]: the car's fresh start-stop report, null = unknown. [speedKph] and
      * [rpm] with the age of their last frames; a null age = no frame on this connection.
      */
     fun onSample(nowMs: Long, switchOn: Boolean?, speedKph: Double, speedAgeMs: Long?, rpm: Double, rpmAgeMs: Long?,
-                 ignitionStatus: Int): List<Event> {
-        val known = speedAgeMs != null && rpmAgeMs != null && speedAgeMs <= FRESH_MS && rpmAgeMs <= SILENT_MS
+                 ignitionStatus: Int, pendingSpeed: Boolean = false, pendingRpm: Boolean = false): List<Event> {
+        val known = speedAgeMs != null && speedAgeMs in 0L..FRESH_MS && rpmAgeMs != null && rpmAgeMs in 0L..SILENT_MS
+        // #251: neither a jump nor another frame carrying it can end a stand. A valid
+        // departure still counts at its own time even when RPM is awaiting confirmation.
+        if (pendingSince >= 0 && nowMs - pendingSince !in 0L..FRESH_MS) reset()
         val standing = known && speedKph < STAND_KPH
+        if (known && switchOn == true && (pendingSpeed || (standing && pendingRpm))) {
+            if (standSince >= 0 && pendingSince < 0) pendingSince = nowMs
+            // A restart with uncertain speed does not prove an auto-stop in place. Close
+            // that interval now so a later speed report cannot extend the engine-off time.
+            if (!pendingRpm && rpmAgeMs!! <= FRESH_MS && rpm >= RUN_RPM) offSince = -1L
+            return emptyList()
+        }
+        pendingSince = -1L
         if (standSince < 0) {
             if (standing && switchOn == true && rpm >= RUN_RPM && rpmAgeMs!! <= FRESH_MS) {
                 standSince = nowMs; offSince = -1L; autoStops = 0; ignition.clear()

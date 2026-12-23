@@ -222,8 +222,14 @@ class DriveStartStopRaceTest {
         val rec = recorder(Hold("none", before = true))
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val held = java.util.concurrent.atomic.AtomicBoolean()
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean()
         val watcher = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
-            rec.driveState.collect { if (it.isRecording && held.compareAndSet(false, true)) { entered.countDown(); release.await(10, TimeUnit.SECONDS) } }
+            rec.driveState.collect {
+                if (it.isRecording && held.compareAndSet(false, true)) {
+                    entered.countDown()
+                    timedOut.set(!release.await(10, TimeUnit.SECONDS))
+                }
+            }
         }
         try {
             rec.startDrive()
@@ -231,13 +237,14 @@ class DriveStartStopRaceTest {
             val stop = rec.stopDrive()
             release.countDown()
             join(stop)
+            assertFalse("STOP must return while the recording observer is held", timedOut.get())
             settled(rec)
             assertFalse("not recording after STOP", rec.driveState.value.isRecording)
             assertEquals("no loop, no GPS listener", 0, gps.opened.get())
             assertEquals("the drive that showed as recording is finalized as an ordinary STOP", 1, closedRows().size)
             rec.startDrive()
             assertTrue("a later START is accepted", waitUntil { rec.driveState.value.isRecording && gps.opened.get() == 1 })
-        } finally { watcher.cancel() }
+        } finally { release.countDown(); watcher.cancel() }
     }
 
     // L4 (QA): drive 1 finished; drive 2's insert held; STOP; release

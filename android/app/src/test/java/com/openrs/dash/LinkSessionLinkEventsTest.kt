@@ -2,6 +2,7 @@ package com.openrs.dash
 
 import com.openrs.dash.can.LinkPhase
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.service.LinkOwnership
 import com.openrs.dash.service.LinkSession
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -129,6 +130,18 @@ class LinkSessionLinkEventsTest {
         s.rpmFrame()
         s.onVehicleState(running) { 7L }
         assertEquals(listOf("back", "engine:7"), rec.events)
+    }
+
+    @Test fun `a reconnect handshake alone cannot revive the previous diagnostic tyre reading`() {
+        DiagnosticLogger.sessionStart("test", 0, prefs = null)
+        val s = session(own.begin(), Rec())
+        s.onConnectionBack()
+        val last = VehicleState(isConnected = true, tirePressLF = 35.05).markFresh("tirePressLF")
+        DiagnosticLogger.logFrame(0x090, ByteArray(8), last, "", null)
+        s.onHandshake()
+        s.onConnectionBack()
+        val held = requireNotNull(DiagnosticLogger.lastVehicleState)
+        assertEquals(last.copy(isConnected = false), held)
     }
 
     @Test fun `the same job's connection coming back is a new connection - the previous one's readings are forgotten`() {

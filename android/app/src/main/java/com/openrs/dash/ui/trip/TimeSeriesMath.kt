@@ -152,6 +152,28 @@ internal object TimeSeriesMath {
             segments(drawnElapsedMs, bucketValidity(buckets, validFull, breakOnInvalid), breakGapMs, breakOnInvalid, breakBefore)
     }
 
+    data class PressureSamples(val indices: List<Int>, val xFrac: List<Float>, val runs: List<List<Int>>)
+
+    /**
+     * Draw one real pressure reading per non-empty bucket, at its original time. A single
+     * unpolled second must break the line without erasing all the other samples in the bucket.
+     */
+    fun pressureSamples(axis: TimeAxis, elapsed: List<Long>, valid: List<Boolean>): PressureSamples = with(axis) {
+        val indices = buckets.mapNotNull { bucket -> bucket.firstOrNull { valid[it] } }
+        val gapAfter = gaps.mapTo(HashSet()) { it.afterIndex }
+        val breaks = indices.mapIndexed { j, i ->
+            j > 0 && (indices[j - 1] until i).any { !valid[it] || it in gapAfter }
+        }
+        val positions = indices.map { i ->
+            if (hasTimeBase) (elapsed[i].toDouble() / totalMs).toFloat()
+            else i.toFloat() / elapsed.lastIndex.coerceAtLeast(1)
+        }
+        // All breaks were checked at full resolution, including gaps inside a bucket.
+        val runs = segments(indices.map { elapsed[it] }, List(indices.size) { true },
+            breakGapMs = Long.MAX_VALUE, breakBefore = breaks)
+        PressureSamples(indices, positions, runs)
+    }
+
     /**
      * The time axis of a drive reduced to at most [maxPoints] drawn samples: each sample at elapsed ÷ total of the
      * width, so a tick sits under the sample recorded at that time whatever the spacing (#285).

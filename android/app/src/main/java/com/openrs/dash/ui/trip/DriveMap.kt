@@ -268,8 +268,8 @@ fun DriveMap(
         bookmarks.forEach { bm ->
             val snippet = buildString {
                 if (bm.label.isNotEmpty()) append(bm.label).append(" — ")
-                append(prefs.speed(bm.speedKph).text)
-                if (bm.rpm > 0) append(" · ${bm.rpm} RPM")
+                append(if (bm.speedKph >= 0) prefs.speed(bm.speedKph).text else "—")
+                if (bm.rpm >= 0) append(" · ${bm.rpm} RPM")
                 // no boost: a bookmark stores no source (#207), so its value couldn't be named
             }
             val hue = colorToHue(Warn)

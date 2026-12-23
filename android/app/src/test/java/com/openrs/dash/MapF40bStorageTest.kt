@@ -123,13 +123,18 @@ class MapF40bStorageTest {
         val clock = DecodeClock()
         val first = clock.next()
         decode(vs, 0x96, first)
+        vs.value = vs.value.copy(barometricPressure = 97.0).markFresh("rpm", now = first)
         point(0)                                                         // fresh decode → 150 kPa
+        vs.value = vs.value.copy(barometricPressure = 97.0).markFresh("rpm", now = first - 5_000L)
         point(1)                                                         // no new decode → not a reading
         decode(vs, 0xFF, secondStamp(first, clock))
+        vs.value = vs.value.copy(barometricPressure = 97.0).markFresh("rpm", now = System.currentTimeMillis())
         point(2)                                                         // the second decode, at the byte's ceiling
         val id = rec.driveState.value.driveId
         runBlocking { withTimeout(10_000) { rec.stopDrive().join() } }
-        return db.driveDao().getPoints(id).map { it.mapKpa }
+        val points = db.driveDao().getPoints(id)
+        assertEquals(listOf(97.0, null, 97.0), points.map { it.baroKpa })
+        return points.map { it.mapKpa }
     }
 
     private fun decode(vs: MutableStateFlow<VehicleState>, b4: Int, atMs: Long) =
@@ -174,7 +179,7 @@ class MapF40bStorageTest {
             old.version = 13
         }
         val upgraded = Room.databaseBuilder(app, DriveDatabase::class.java, file.absolutePath)
-            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16, DriveDatabase.MIGRATION_16_17).allowMainThreadQueries().build()
+            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16, DriveDatabase.MIGRATION_16_17, DriveDatabase.MIGRATION_17_18, DriveDatabase.MIGRATION_18_19).allowMainThreadQueries().build()
         try {
             val row = upgraded.driveDao().getRecentDrives().single()                 // Room validates the v15 schema on open
             val id = row.id
@@ -184,7 +189,7 @@ class MapF40bStorageTest {
             assertEquals(96.5, p.baroKpa!!, 1e-9)
             assertEquals("TIP_033E", p.boostSource)
             assertNull("v16 (#722): an older point has no record of which values were current", p.noReading)
-            assertEquals(17, upgraded.openHelper.readableDatabase.version)
+            assertEquals(19, upgraded.openHelper.readableDatabase.version)
         } finally { upgraded.close() }
     }
 

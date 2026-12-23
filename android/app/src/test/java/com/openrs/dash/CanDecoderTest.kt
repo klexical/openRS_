@@ -1169,7 +1169,7 @@ class CanDecoderTest {
         val data = byteArrayOf(0, 0, 0, 0, 0, 150.toByte(), 0, 200.toByte())
         val decoded = CanDecoder.decode(0x2F0, data, prev)!!
         val within = CanDecoder.stampFresh(0x2F0, prev, decoded, now = 50_500L)
-        assertSame("no map copy inside the throttle window", decoded, within)
+        assertSame("no map copy inside the throttle window", decoded.fieldLastUpdateMs, within.fieldLastUpdateMs)
         val after = CanDecoder.stampFresh(0x2F0, prev, decoded, now = 51_000L)
         assertEquals(51_000L, after.fieldLastUpdateMs["coolantTempC"])
         assertEquals(51_000L, after.fieldLastUpdateMs["intakeTempC"])
@@ -1186,9 +1186,13 @@ class CanDecoderTest {
 
     @Test
     fun `IDs without a receipt tag are never stamped`() {
-        assertNull(CanDecoder.freshTagsFor(0x380))
+        assertNull(CanDecoder.freshTagsFor(0x070))
+        assertSame(blank, CanDecoder.stampFresh(0x070, blank, blank, now = 99_000L))
+    }
+
+    @Test fun `fuel has its own receipt independent of PCM fuel`() {
         val decoded = blank.copy(fuelLevelPct = 40.0)
-        assertSame(decoded, CanDecoder.stampFresh(0x380, blank, decoded, now = 99_000L))
+        assertEquals(99_000L, CanDecoder.stampFresh(0x380, blank, decoded, 99_000L).fieldLastUpdateMs["fuelLevelPct"])
     }
 
     // ── rc.6: frame inventory labels ─────────────────────────────────────────

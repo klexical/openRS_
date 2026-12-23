@@ -36,7 +36,7 @@ class FirmwareProbeTest {
         var probes = 0
         override suspend fun open() {
             if (quiet) lines.send("t09080000C1FF617D0000")
-            else scope.launch { while (isActive) { lines.send("t09080000C1FF617D0000"); delay(100L) } }
+            else scope.launch { while (isActive && lines.trySend("t09080000C1FF617D0000").isSuccess) delay(100L) }
         }
         override suspend fun readLine(): String? = lines.receive()
         override suspend fun writeLine(frame: String) {
@@ -60,6 +60,10 @@ class FirmwareProbeTest {
         )
         backgroundScope.launch { conn.connectHybrid({}, { VehicleState() }).collect {} }
         advanceTimeBy(seconds * 1_000L)
+        if (seen.lastOrNull()?.openRs == true) assertTrue(conn.commandTransport === adapter)
+        else assertTrue(conn.commandTransport == null)
+        conn.abort()
+        assertTrue(conn.commandTransport == null)
         return adapter to seen
     }
 
@@ -86,7 +90,7 @@ class FirmwareProbeTest {
     }
 
     @Test fun `no reply — bounded probes, then not detected (not probing)`() = runTest {
-        val (adapter, seen) = connect(answerProbe = 0, replyAfterMs = 0L, seconds = 60)
+        val (adapter, seen) = connect(answerProbe = 0, replyAfterMs = 0L, seconds = 20)
         assertEquals(3, adapter.probes)
         assertFalse(seen.last().openRs)
         assertFalse(seen.last().probing)
@@ -111,5 +115,34 @@ class FirmwareProbeTest {
         val (adapter, seen) = connect(answerProbe = 3, replyAfterMs = 300L, seconds = 14, quiet = true)
         assertEquals(3, adapter.probes)
         assertTrue(seen.last().openRs)
+    }
+
+    @Test fun `the same connection can recover after the initial verdict, with no later polls after success`() = runTest {
+        val (adapter, seen) = connect(answerProbe = 4, replyAfterMs = 100L, seconds = 600)
+        assertEquals(4, adapter.probes)
+        assertEquals(listOf(false to true, false to false, true to false), seen.map { it.openRs to it.probing })
+    }
+
+    @Test fun `a degraded first 435 seconds still leaves a chance to detect firmware`() = runTest {
+        val (adapter, seen) = connect(answerProbe = 6, replyAfterMs = 250L, seconds = 510)
+        assertTrue(seen.last().openRs)
+        assertEquals(6, adapter.probes)
+    }
+
+    @Test fun `recovery is finite, stays view only and a late unsolicited answer stops retries`() = runTest {
+        val (quiet, statuses) = connect(answerProbe = 0, replyAfterMs = 0L, seconds = 1800, quiet = true)
+        assertEquals(6, quiet.probes)
+        assertTrue(statuses.none { it.openRs })
+        assertFalse(statuses.last().probing)
+        val (late, seen) = connect(answerProbe = 1, replyAfterMs = 25_000L, seconds = 510, quiet = true)
+        assertTrue(seen.last().openRs)
+        assertEquals(3, late.probes)
+    }
+
+    @Test fun `an empty or malformed version must never enable controls`() = runTest {
+        for (reply in listOf("OPENRS:", "OPENRS:  ", "OPENRS:error", "OPENRS:PRO v1.2 garbage")) {
+            val (_, seen) = connect(answerProbe = 1, replyAfterMs = 100L, seconds = 20, reply = reply)
+            assertFalse(reply, seen.any { it.openRs })
+        }
     }
 }

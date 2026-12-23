@@ -14,6 +14,19 @@ class AutoStopWatchTest {
     private val w = AutoStopWatch()
     private var t = 1_000_000L
 
+    @Test fun prolongedUnconfirmedMotionOrAnInvalidClockDropsTheStand() {
+        at(0)
+        repeat(5) {
+            t += 1_000
+            assertEquals(emptyList<Event>(), w.onSample(t, true, 40.0, 0, 800.0, 0, 7, pendingSpeed = true))
+        }
+        assertEquals(emptyList<Event>(), at(1_000, kph = 40.0))
+        at(100)
+        assertEquals(emptyList<Event>(), at(6_000, kph = 10.0, speedAge = -1))
+        at(100)
+        assertEquals(emptyList<Event>(), at(6_000, kph = 10.0, rpmAge = -1))
+    }
+
     /** One reading [afterMs] later, with speed and rpm frames just heard unless an age says otherwise. */
     private fun at(afterMs: Long, switchOn: Boolean? = true, kph: Double = 0.0, rpm: Double = 800.0,
                    speedAge: Long? = 100, rpmAge: Long? = 100, ign: Int = 7): List<Event> {

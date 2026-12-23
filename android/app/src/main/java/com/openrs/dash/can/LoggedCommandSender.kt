@@ -3,41 +3,91 @@ package com.openrs.dash.can
 import com.openrs.dash.diagnostics.CarControl
 import com.openrs.dash.diagnostics.CommandLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Follows one command across dispatcher changes. Check again at the actual write, after any queue or connect. */
+internal class CommandPermit(
+    private val accepted: () -> Unit = {},
+    val valid: () -> Boolean,
+) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<CommandPermit> {
+        /** Evaluate under the transport's final lock. No attribution if the local stack refuses submission. */
+        suspend fun submit(write: () -> Boolean): Boolean {
+            val context = kotlin.coroutines.coroutineContext
+            context.ensureActive()
+            val permit = context[Key] ?: return write()
+            if (!permit.valid()) return false
+            context.ensureActive()
+            // Never hold the event log lock across a socket write or a call into the Bluetooth stack.
+            if (!write()) return false
+            permit.accepted()
+            return true
+        }
+
+        fun refused() = Result.failure<Unit>(FirmwareCommandException(FirmwareFailure.NOT_CONNECTED))
+    }
+}
 
 /**
- * Puts every command to the adapter, and its answer, in the event log (#252): `cmd.sent` when the command is handed to
- * the sender and `cmd.reply` when the answer or the failure is back, whoever the caller is. The sender's wait for an
- * earlier command's late answer ([FirmwareCommandSender.readyToSend]) is taken before `cmd.sent`, so the line's time is
- * the write's, and the 20 s request window starts there. One wait can still follow the line: Bluetooth sends one command
- * at a time, so a command handed over while another is in flight is written after it, and its `cmd.reply` `ms` holds
- * that wait. The connection wraps its sender in this
- * once, so a caller can't send a command the log doesn't hold. The answer's text is never logged: a failure reads its
- * fixed [FirmwareFailure] text (#604), as the screen does.
- *
- * A new command is one more line here and one [CarControl] entry.
+ * The production transports call [CommandPermit.submit] after the BLE queue or HTTP connect. Until then
+ * the tap has no command id, and a manual mode change has no new request to be attributed to (#252).
+ * Only fixed failure text enters the log. A plain test sender has no transport queue, so dispatch is its write.
  */
-internal class LoggedCommandSender(private val inner: FirmwareCommandSender) : FirmwareCommandSender {
-    override suspend fun setDriveMode(mode: Int): Result<Unit> =
-        logged(CarControl.DRIVE_MODE, CarControl.driveModeTarget(mode)) { inner.setDriveMode(mode) }
+internal class LoggedCommandSender(
+    private val inner: FirmwareCommandSender,
+    private val permit: CommandPermit? = null,
+) : FirmwareCommandSender {
+    override suspend fun setDriveMode(mode: Int): Result<Unit> = setDriveMode(mode) {}
 
-    override suspend fun setEscMode(mode: Int): Result<Unit> =
-        logged(CarControl.ESC, CarControl.escTarget(mode)) { inner.setEscMode(mode) }
+    suspend fun setDriveMode(mode: Int, onWrite: (Long) -> Unit): Result<Unit> =
+        logged(CarControl.DRIVE_MODE, CarControl.driveModeTarget(mode), onWrite) { inner.setDriveMode(mode) }
 
-    override suspend fun setStartStop(on: Boolean): Result<Unit> =
-        logged(CarControl.START_STOP, CarControl.startStopTarget(on)) { inner.setStartStop(on) }
+    override suspend fun setEscMode(mode: Int): Result<Unit> = setEscMode(mode) { true }
+
+    suspend fun setEscMode(mode: Int, onWrite: (Long) -> Unit = {}, ready: () -> Boolean): Result<Unit> =
+        logged(CarControl.ESC, CarControl.escTarget(mode), onWrite, ready = ready) { inner.setEscMode(mode) }
+
+    override suspend fun setStartStop(on: Boolean): Result<Unit> = setStartStop(on) { true }
+
+    suspend fun setStartStop(on: Boolean, onWrite: (Long) -> Unit = {}, ready: () -> Boolean): Result<Unit> =
+        logged(CarControl.START_STOP, CarControl.startStopTarget(on), onWrite, ready = ready) { inner.setStartStop(on) }
 
     override suspend fun readyToSend() = inner.readyToSend()
 
-    private suspend fun logged(control: CarControl, target: String, send: suspend () -> Result<Unit>): Result<Unit> {
+    private suspend fun logged(
+        control: CarControl, target: String, onWrite: (Long) -> Unit = {},
+        ready: () -> Boolean = { true }, send: suspend () -> Result<Unit>,
+    ): Result<Unit> {
         inner.readyToSend()
-        val sent = CommandLog.sent(control, target)
+        var sent: CommandLog.Sent? = null
+        val attempt = CommandLog.attemptId()
+        fun accepted() {
+            synchronized(CommandLog) {
+                if (CommandLog.attemptId() != attempt) return
+                val submitted = System.nanoTime()
+                onWrite(submitted)
+                sent = CommandLog.sent(control, target, submitted)
+            }
+        }
+        val write = CommandPermit(::accepted) { sent == null && CommandLog.attemptId() == attempt &&
+            permit?.valid?.invoke() != false && ready() }
         val result = try {
-            send()
+            if (permit == null) {
+                if (!ready()) return CommandPermit.refused()
+                accepted()
+                send()
+            } else if (!permit.valid()) CommandPermit.refused()
+            else withContext(write) { send() }
         } catch (e: CancellationException) {
-            CommandLog.reply(sent, CANCELLED)   // the caller went away mid-send: the write may have gone out
+            sent?.let { CommandLog.reply(it, CANCELLED) }
             throw e
         }
-        CommandLog.reply(sent, result.exceptionOrNull()?.let { if (it is BusyException) BUSY else FirmwareFailure.textOf(it) })
+        sent?.let { attempt ->
+            CommandLog.reply(attempt, result.exceptionOrNull()?.let { if (it is BusyException) BUSY else FirmwareFailure.textOf(it) })
+        }
         return result
     }
 

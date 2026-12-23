@@ -36,7 +36,7 @@ class RecorderHeldValuesTest {
      * stamps as CanDecoder writes them); after that VehicleState keeps changing only where [held] says so, with the old
      * stamps: values no frame sent.
      */
-    private fun record(seconds: Int, framesUntil: Int, tyresAt: (Long) -> Long? = { it },
+    private fun record(seconds: Int, framesUntil: Int, tyresAt: (Long) -> Long? = { it }, editEveryFrame: Boolean = false,
                        held: (Int, VehicleState) -> VehicleState = { _, s -> s }): Pair<DriveEntity, List<DrivePointEntity>> {
         val base = h.now
         fun state(i: Int): VehicleState {
@@ -50,7 +50,7 @@ class RecorderHeldValuesTest {
             val tyres = tyresAt(t)?.let { at -> listOf("LF", "RF", "LR", "RR").flatMap { listOf("tirePress$it" to at, "tireTemp$it" to at) } } ?: emptyList()
             val s = live.copy(fieldLastUpdateMs = live.fieldLastUpdateMs + tyres)
             // The held value differs only once the last frame is older than the 2 s limit: until then it is that frame's value
-            return if (i > framesUntil + 2) held(i, s) else s
+            return if (editEveryFrame || i > framesUntil + 2) held(i, s) else s
         }
         h.vs.value = state(0)
         val rec = with(h) { recorder().recording() }
@@ -65,6 +65,229 @@ class RecorderHeldValuesTest {
         val id = rec.driveState.value.driveId
         h.join(rec.stopDrive())
         return h.dao.getDrive(id)!! to h.dao.getPoints(id)
+    }
+
+    @Test fun `a concurrent frame cannot invalidate the fix being timestamped`() {
+        fun car(pct: Double, at: Long) = VehicleState(isConnected = true, speedKph = 60.0, fuelLevelPct = pct)
+            .markFresh("speedKph", "fuelLevelPct", now = at)
+        h.vs.value = car(70.0, h.now)
+        val location = fix(0)
+        lateinit var rec: com.openrs.dash.service.DriveRecorder
+        val armed = java.util.concurrent.atomic.AtomicBoolean()
+        rec = with(h) {
+            recorder(clock = {
+                val now = h.now
+                if (armed.get() && rec.driveState.value.currentLocation === location && armed.compareAndSet(true, false)) {
+                    h.vs.value = car(68.0, now + 1)
+                }
+                now
+            }).recording()
+        }
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        val id = rec.driveState.value.driveId
+        armed.set(true)
+        h.gps.current!!.trySend(location)
+        check(h.waitUntil { rec.driveState.value.totalPointCount == 1 })
+        h.join(rec.stopDrive())
+        assertEquals(68.0, h.vs.value.fuelLevelPct, 0.0)
+        assertEquals(70.0, h.dao.getPoints(id).single().fuelLevelPct, 0.0)
+    }
+
+    @Test fun `resume before the first fix cannot charge fuel used during a pause`() {
+        fun car(pct: Double) = VehicleState(isConnected = true, speedKph = 60.0, fuelLevelPct = pct)
+            .markFresh("speedKph", "fuelLevelPct", now = h.now)
+        h.vs.value = car(80.0)
+        val rec = with(h) { recorder().recording() }
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        val id = rec.driveState.value.driveId
+        rec.pauseDrive()
+        h.now += 500
+        rec.resumeDrive()
+        repeat(3) { i ->
+            h.now += 250
+            if (i > 0) h.vs.value = car(78.0)
+            h.gps.current!!.trySend(fix(i * 90))
+            check(h.waitUntil { rec.driveState.value.totalPointCount == i + 1 })
+        }
+        h.join(rec.stopDrive())
+        val drive = h.dao.getDrive(id)!!
+        assertEquals(listOf(-1.0, 78.0, 78.0), h.dao.getPoints(id).map { it.fuelLevelPct })
+        assertEquals(0.0, drive.fuelUsedL, 0.0)
+        assertEquals(0.0, drive.avgFuelL100km, 0.0)
+    }
+
+    @Test fun `a backward clock step after resume does not block fresh fuel`() {
+        h.now = 10_000_000
+        val rec = with(h) { recorder().recording() }
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        val id = rec.driveState.value.driveId
+        rec.pauseDrive()
+        rec.resumeDrive()
+        h.now -= 3_600_000L
+        h.vs.value = VehicleState(isConnected = true, fuelLevelPct = 78.0).markFresh("fuelLevelPct", now = h.now)
+        h.gps.current!!.trySend(fix(1))
+        check(h.waitUntil { rec.driveState.value.totalPointCount == 1 })
+        h.join(rec.stopDrive())
+        assertEquals(78.0, h.dao.getPoints(id).single().fuelLevelPct, 0.0)
+    }
+
+    @Test fun `STOP includes the final accepted fix when it invalidates fuel during a suspended insert`() {
+        val hold = RecorderHarness.Hold("insertKnockEvents")
+        fun car(pct: Double) = VehicleState(isConnected = true, speedKph = 60.0, fuelLevelPct = pct)
+            .markFresh("speedKph", "fuelLevelPct", now = h.now)
+        h.vs.value = car(80.0)
+        val rec = with(h) { recorder(hold).recording() }
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        val id = rec.driveState.value.driveId
+        repeat(3) { i ->
+            h.now += 500
+            h.vs.value = car(if (i == 0) 80.0 else 78.0)
+            h.gps.current!!.trySend(fix(i * 10))
+            check(h.waitUntil { rec.driveState.value.totalPointCount == i + 1 })
+        }
+        assertTrue(rec.driveState.value.avgFuelL100km > 0.0)
+        h.now += 500
+        h.vs.value = car(-1.0).copy(ignCorrCyl1 = 2.0).markFresh("ignCorrCyl1", now = h.now)
+        h.gps.current!!.trySend(fix(30))
+        val stop = try {
+            hold.awaitEntered()
+            rec.stopDrive()
+        } finally { hold.release.countDown() }
+        h.join(stop)
+        val points = h.dao.getPoints(id)
+        assertEquals(4, points.size)
+        assertEquals(-1.0, points.last().fuelLevelPct, 0.0)
+        val drive = h.dao.getDrive(id)!!
+        assertEquals(0.0, drive.fuelUsedL, 0.0)
+        assertEquals(0.0, drive.fuelSpanKm!!, 0.0)
+        assertEquals(0.0, drive.avgFuelL100km, 0.0)
+        assertTrue(drive.distanceKm > 0.3)
+    }
+
+    @Test fun `an in-flight point cannot restore the previous interval after resume`() {
+        val hold = RecorderHarness.Hold("insertKnockEvents")
+        fun car(pct: Double) = VehicleState(isConnected = true, speedKph = 60.0, fuelLevelPct = pct)
+            .markFresh("speedKph", "fuelLevelPct", now = h.now)
+        h.vs.value = car(80.0)
+        val rec = with(h) { recorder(hold).recording() }
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        h.now += 100
+        h.vs.value = car(80.0).copy(ignCorrCyl1 = 2.0).markFresh("ignCorrCyl1", now = h.now)
+        h.gps.current!!.trySend(fix(0))
+        try {
+            hold.awaitEntered()
+            rec.pauseDrive()
+            h.now += 500
+            rec.resumeDrive()
+        } finally { hold.release.countDown() }
+        check(h.waitUntil { rec.driveState.value.totalPointCount == 1 })
+        h.now += 250
+        h.vs.value = car(78.0)
+        h.gps.current!!.trySend(fix(90))
+        check(h.waitUntil { rec.driveState.value.totalPointCount == 2 })
+        val state = rec.driveState.value
+        h.join(rec.stopDrive())
+        assertEquals(0.0, state.cumulativeDistanceKm, 0.0)
+        assertEquals(0.0, state.fuelUsedL, 0.0)
+    }
+
+    @Test fun `a skipped disconnected fix breaks fuel continuity even on a quick return`() {
+        fun car(pct: Double) = VehicleState(isConnected = true, speedKph = 60.0, fuelLevelPct = pct)
+            .markFresh("speedKph", "fuelLevelPct", now = h.now)
+        h.vs.value = car(70.0)
+        val rec = with(h) { recorder().recording() }
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        val id = rec.driveState.value.driveId
+        for (i in 0..4) {
+            h.now += 250
+            h.vs.value = car(if (i < 2) 70.0 else 65.0).copy(isConnected = i != 2)
+            val loc = fix(i)
+            h.gps.current!!.trySend(loc)
+            check(h.waitUntil { rec.driveState.value.currentLocation === loc })
+            if (i != 2) check(h.waitUntil { rec.driveState.value.totalPointCount == (if (i < 2) i + 1 else i) })
+            else h.settle()
+        }
+        h.join(rec.stopDrive())
+        assertEquals(0.0, h.dao.getDrive(id)!!.fuelUsedL, 0.0)
+    }
+
+    @Test fun `a fuel gap between fixes still breaks the recorded span`() {
+        val base = h.now
+        var last = VehicleState()
+        val (drive, points) = record(6, framesUntil = 99, editEveryFrame = true) { i, s ->
+            val pct = if (i < 3) 70.0 else 68.0
+            if (i == 0 || i >= 3) {
+                val stamp = if (i == 3) base + 2500 else h.now
+                last = CanDecoder.stampFresh(0x380, last, last.copy(fuelLevelPct = pct), stamp)
+            }
+            s.copy(fuelLevelPct = pct, controlReceipts = last.controlReceipts)
+                .markFresh("fuelLevelPct", now = last.fieldLastUpdateMs.getValue("fuelLevelPct"))
+        }
+        assertEquals(listOf(70.0, 70.0, 70.0, 68.0, 68.0, 68.0), points.map { it.fuelLevelPct })
+        assertEquals(0.0, drive.fuelUsedL, 0.0)
+    }
+
+    @Test fun `STOP cannot charge a fuel drop across signal loss`() {
+        val (drive, points) = record(8, framesUntil = 99, editEveryFrame = true) { i, s ->
+            s.copy(fuelLevelPct = if (i < 5) 70.0 else 65.0)
+                .markFresh("fuelLevelPct", now = if (i in 2..4) h.now - 5000 else h.now)
+        }
+        assertEquals(-1.0, points[3].fuelLevelPct, 0.0)
+        assertEquals(65.0, points.last().fuelLevelPct, 0.0)
+        assertEquals(0.0, drive.fuelUsedL, 0.0)
+        assertEquals(0.0, drive.avgFuelL100km, 0.0)
+    }
+
+    @Test fun `held temperatures and fuel are absent from points and peaks while other frames continue`() {
+        val (drive, points) = record(6, framesUntil = 0) { _, s ->
+            s.copy(oilTempC = 165.0, coolantTempC = 120.0, ambientTempC = 25.0,
+                rduTempC = 110.0, ptuTempC = 105.0, fuelLevelPct = 70.0)
+                .markFresh("oilTempC", "coolantTempC", "ambientTempC", "rduTempC", "ptuTempC", "fuelLevelPct",
+                    now = h.now - 91_000L)
+                .markFresh(CanDecoder.RPM_TAG, now = h.now)
+        }
+        val p = points.last()
+        assertEquals(3000, p.rpm)
+        assertEquals(listOf(-99.0, -99.0, -99.0, -99.0, -99.0, -1.0),
+            listOf(p.oilTempC, p.coolantTempC, p.ambientTempC, p.rduTempC, p.ptuTempC, p.fuelLevelPct))
+        assertEquals(-99.0, drive.peakOilTempC, 0.0)
+        assertEquals(-99.0, drive.peakCoolantTempC, 0.0)
+        assertEquals(-99.0, drive.endOilTempC, 0.0)
+        assertEquals(-99.0, drive.endCoolantTempC, 0.0)
+    }
+
+    @Test fun `abrupt readings leave real Room gaps and independent PTU and intake stay usable`() {
+        val (drive, points) = record(7, 6, editEveryFrame = true) { i, s ->
+            fun frame(id: Int, prev: VehicleState, at: Long, c: Double): VehicleState {
+                val decoded = if (id == 0x0F8) prev.copy(oilTempC = c, ptuTempC = 42.0)
+                    else prev.copy(coolantTempC = c, intakeTempC = 23.0)
+                return CanDecoder.stampFresh(id, prev, decoded, at)
+            }
+            val oil = frame(0x0F8, s, h.now - 70, 80.0)
+            val both = frame(0x2F0, oil, h.now - 60, 90.0)
+            if (i == 4 || i == 6) frame(0x2F0, frame(0x0F8, both, h.now, 91.0), h.now, 118.0) else both
+        }
+        assertEquals(80.0, drive.peakOilTempC, 0.0)
+        assertEquals(90.0, drive.peakCoolantTempC, 0.0)
+        assertEquals(-99.0, drive.endOilTempC, 0.0)
+        assertEquals(-99.0, drive.endCoolantTempC, 0.0)
+        for (i in listOf(4, 6)) {
+            assertEquals(-99.0, points[i].oilTempC, 0.0)
+            assertEquals(-99.0, points[i].coolantTempC, 0.0)
+            assertEquals(42.0, points[i].ptuTempC, 0.0)
+        }
+        assertEquals(80.0, points[5].oilTempC, 0.0)
+    }
+
+    @Test fun `one extreme oil frame remains absent from history while PTU is still usable`() {
+        val (drive, points) = record(6, framesUntil = 0) { i, s ->
+            val oil = if (i == 4) 194.0 else 85.0
+            s.copy(oilTempC = oil, ptuTempC = 62.0).markFresh("oilTempC", "ptuTempC", now = h.now)
+        }
+        assertEquals(85.0, drive.peakOilTempC, 0.0)
+        assertEquals(-99.0, points[4].oilTempC, 0.0)
+        assertEquals(62.0, points[4].ptuTempC, 0.0)
+        assertEquals(85.0, points[5].oilTempC, 0.0)
     }
 
     private fun csvRows(points: List<DrivePointEntity>): List<Map<String, String>> {

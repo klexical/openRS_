@@ -30,10 +30,10 @@ paths:
   fills, the tyre tint, the AWD diagram, the G chart, a warming state) take the neutral `DataMark` / `DataMarkMid`, the
   paint accent marks brand and control elements only (wordmark, tab indicator, buttons, selected chips; owner, #781), and
   Warn / Orange appear only when a reading crosses
-  an existing limit (`tempLevel()` with the preset warn/crit, `isTireLow` / `tireWarnPsi`, fuel < 10 %, knock counter,
+  an existing limit (`tempLevel()` with the preset warn/crit, `isTireLow` / `tireWarnPsi`, fuel < 10 %,
   `isShiftPoint`). There is no battery-voltage limit — don't colour it. ThresholdBar's caution / redline zones are
   scale markings (like a tach redline), kept faint and always visible (owner wants them as reference points); the fill
-  and value carry the state. Warnings lead DRIVE via StatusLine — temperatures through the readiness verdict, then tyre → fuel → knock
+  and value carry the state. Warnings lead DRIVE via StatusLine — temperatures through the readiness verdict, then tyre → fuel
   (CRIT before WARN; the VEHICLE panel keeps the instant oil → coolant → PTU → RDU order)
 - **Nothing moves the page** — e-brake and launch control show as header chips in the wordmark's fixed slot and inside
   DRIVE's fixed-height gear module; RECONNECTING and the shared not-connected row (`ConnectRow`, #773) render inside DRIVE's fixed 48 dp

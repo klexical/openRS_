@@ -3,6 +3,7 @@ package com.openrs.dash
 import androidx.test.core.app.ApplicationProvider
 import com.openrs.dash.can.DriveCommandResult
 import com.openrs.dash.can.EscCommand
+import com.openrs.dash.can.FirmwareApi
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.can.FirmwareFailure
 import com.openrs.dash.can.WebSocketSlcanTransport
@@ -103,30 +104,24 @@ class FirmwareErrorTextTest {
         assertNoForeignText("DM_CMD", events("DM_CMD").joinToString("\n"), "127.0.0.1", "refused", "Exception")
     }
 
-    /**
-     * #694 — a connection that is never made is not "no answer": nothing was written, so the drive-mode flow must not
-     * watch the car for it. The listener's queue is filled and never served, so the next connect times out.
-     */
+    // #694: a full listen queue can reset instead of timing out on macOS. Inject only the
+    // socket so production connect, exception translation, drive-mode handling and logging run.
     @Test fun `a connect that times out reads not reached, and the car is not watched for it`() {
-        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
-        val held = ArrayList<java.net.Socket>()
-        try {
-            var full = false
-            for (i in 0 until 64) {   // fill the accept queue until a connect no longer completes
-                val s = java.net.Socket()
-                held += s
-                try { s.connect(java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), server.localPort), 300) }
-                catch (_: java.net.SocketTimeoutException) { full = true; break }
+        val socket = object : java.net.Socket() {
+            override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {
+                throw java.net.SocketTimeoutException(MARK)
             }
-            org.junit.Assume.assumeTrue("this host never fills a listener's queue", full)
-            val text = failedText(driveMode(wifi(server.localPort)))
-            assertEquals(FirmwareFailure.driveModeFailed(FirmwareFailure.NOT_REACHED), text)
-            assertTrue(events("DM_CMD").toString(), events("DM_CMD").any { it == "FAILED: ${FirmwareFailure.NOT_REACHED}" })
-            assertFalse(events("DM_CMD").toString(), events("DM_CMD").any { it.startsWith("NO ANSWER") })
-        } finally {
-            held.forEach { try { it.close() } catch (_: IOException) { } }
-            server.close()
+            override fun getOutputStream(): java.io.OutputStream = error("No write before connection")
         }
+        val sender = object : FirmwareCommandSender by wifi(0) {
+            override suspend fun setDriveMode(mode: Int) =
+                FirmwareApi.post(ApplicationProvider.getApplicationContext(), "127.0.0.1", "{}") { socket }
+        }
+        val text = failedText(driveMode(sender))
+        assertTrue(socket.isClosed)
+        assertEquals(FirmwareFailure.driveModeFailed(FirmwareFailure.NOT_REACHED), text)
+        assertTrue(events("DM_CMD").toString(), events("DM_CMD").any { it == "FAILED: ${FirmwareFailure.NOT_REACHED}" })
+        assertFalse(events("DM_CMD").toString(), events("DM_CMD").any { it.startsWith("NO ANSWER") })
     }
 
     @Test fun `a refused ESC request logs the status code only`() {
@@ -197,5 +192,77 @@ class FirmwareErrorTextTest {
     @Test fun `a 101 inside the reason text or a header is not an upgrade`() {
         assertEquals("Upgrade failed: HTTP 400", upgradeError("HTTP/1.1 400 x101\r\nX-Info: 101\r\n\r\n").message)
         assertEquals("Upgrade failed: no HTTP status code", upgradeError("$MARK 101\r\n\r\n").message)
+    }
+
+    @Test fun `a replaced connection cannot receive a queued Wi-Fi write`() {
+        var current = true
+        val socket = object : java.net.Socket() {
+            override fun connect(endpoint: java.net.SocketAddress, timeout: Int) { current = false }
+            override fun getOutputStream() = object : java.io.OutputStream() {
+                override fun write(b: Int) = error("Unexpected write to replacement")
+            }
+        }
+        val sender = object : FirmwareCommandSender by wifi(0) {
+            override suspend fun setDriveMode(mode: Int) =
+                FirmwareApi.post(ApplicationProvider.getApplicationContext(), "127.0.0.1", "{}") { socket }
+        }
+        val result = driveMode(com.openrs.dash.can.LoggedCommandSender(sender,
+            com.openrs.dash.can.CommandPermit { current }))
+        assertTrue(socket.isClosed)
+        assertEquals(FirmwareFailure.driveModeFailed(FirmwareFailure.NOT_CONNECTED), failedText(result))
+    }
+
+    @Test fun `an HTTP reset after the write leaves mode delivery uncertain`() = runBlocking {
+        val output = java.io.ByteArrayOutputStream()
+        val socket = object : java.net.Socket() {
+            override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {}
+            override fun getOutputStream() = output
+            override fun getInputStream(): java.io.InputStream = throw java.net.SocketException(MARK)
+        }
+        val reply = FirmwareApi.post(ApplicationProvider.getApplicationContext(), "127.0.0.1", "{}") { socket }
+        assertTrue(output.size() > 0)
+        assertEquals(FirmwareFailure.NO_REPLY, FirmwareFailure.textOf(reply.exceptionOrNull()))
+    }
+
+    @Test fun `cancelling during an HTTP connect prevents writing a control`() = runBlocking {
+        val job = kotlinx.coroutines.Job()
+        val output = java.io.ByteArrayOutputStream()
+        val socket = object : java.net.Socket() {
+            override fun connect(endpoint: java.net.SocketAddress, timeout: Int) { job.cancel() }
+            override fun getOutputStream() = output
+            override fun getInputStream(): java.io.InputStream = throw java.net.SocketException(MARK)
+        }
+        val call = runCatching { kotlinx.coroutines.withContext(job) {
+            FirmwareApi.post(ApplicationProvider.getApplicationContext(), "127.0.0.1", "{}") { socket }
+        } }
+        assertTrue(call.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(0, output.size())
+    }
+
+    @Test fun `the Wi-Fi socket takes the command before its send event is emitted`() = runBlocking {
+        val h = EventLogHarness()
+        h.start()
+        try {
+            val output = java.io.ByteArrayOutputStream()
+            var sentBeforeWrite = false
+            com.openrs.dash.diagnostics.EventLog.position = {
+                if (output.size() == 0) sentBeforeWrite = true
+                null
+            }
+            val socket = object : java.net.Socket() {
+                override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {}
+                override fun getOutputStream() = output
+                override fun getInputStream() = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".byteInputStream()
+            }
+            val sender = object : FirmwareCommandSender by wifi(0) {
+                override suspend fun setDriveMode(mode: Int) =
+                    FirmwareApi.post(ApplicationProvider.getApplicationContext(), "127.0.0.1", "{}") { socket }
+            }
+            val api = com.openrs.dash.can.LoggedCommandSender(sender, com.openrs.dash.can.CommandPermit { true })
+            assertTrue(api.setDriveMode(1).isSuccess)
+            assertTrue(output.size() > 0)
+            assertFalse(sentBeforeWrite)
+            assertEquals(listOf("cmd.sent", "cmd.reply"), h.events().map { it.getString("k") })
+        } finally { h.close() }
     }
 }

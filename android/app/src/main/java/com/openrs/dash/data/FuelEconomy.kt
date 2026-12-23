@@ -26,7 +26,12 @@ object FuelEconomy {
         val sessionDistanceKm: Double = 0.0,
         val idleFuelLPerHr: Double = 0.0,
         val isValid: Boolean = false
-    )
+    ) {
+        /** Also checked by the screen clock and STOP when neither source sends another frame. */
+        internal fun current(vs: VehicleState, now: Long): EconomyState =
+            if (!isValid || (vs.speedSupported && PointGap.liveSpeed(vs, now) != null && PointGap.liveFuel(vs, now) != null))
+                this else EconomyState()
+    }
 
     private val _state = MutableStateFlow(EconomyState())
     val state = _state.asStateFlow()
@@ -53,11 +58,45 @@ object FuelEconomy {
     private var lastSpeedKph: Double = 0.0
     private var lastUpdateMs: Long = 0L
 
+    private var lastSpeedAt: Long? = null
+    private var lastSpeedNanos: Long? = null
+    private var lastEpoch: Long? = null
+    private var lastFuelAt: Long? = null
+
+    // The live estimate covers one continuous span. Never integrate over a lost input or link.
+    internal fun onLiveUpdate(vs: VehicleState, now: Long, elapsedNow: Long? = null) = synchronized(lock) {
+        val speed = PointGap.liveSpeed(vs, now)?.takeIf {
+            vs.speedAgeMs(now, elapsedNow)?.let { age -> age in 0L..BoostRule.LINK_FRESH_MS } == true
+        }
+        val fuel = PointGap.liveFuel(vs, now)
+        val speedAt = vs.speedReceiptMs
+        val nanos = vs.controlReceipts.speedElapsedNanos ?: vs.controlReceipts.speedReceiptNanos
+        val oldNanos = lastSpeedNanos
+        val elapsedGap = nanos != null && oldNanos != null &&
+            nanos - oldNanos !in 0L..(BoostRule.LINK_FRESH_MS * 1_000_000L)
+        val fuelAt = vs.fieldLastUpdateMs["fuelLevelPct"]
+        fun gap(old: Long?, at: Long?) = old != null && (at == null || at - old !in 0L..BoostRule.LINK_FRESH_MS)
+        if (lastUpdateMs != 0L && (speed == null || fuel == null || gap(lastSpeedAt, speedAt) ||
+                gap(lastFuelAt, fuelAt) || elapsedGap || lastEpoch != vs.controlReceipts.fuelEpoch ||
+                now - lastUpdateMs !in 0L..BoostRule.LINK_FRESH_MS)) reset()
+        if (speed != null && fuel != null && vs.recordSpeed) {
+            lastSpeedAt = speedAt
+            lastSpeedNanos = nanos
+            lastEpoch = vs.controlReceipts.fuelEpoch
+            lastFuelAt = fuelAt
+            onUpdate(fuel, speed, now)
+        }
+    }
+
     fun reset() = synchronized(lock) {
         samples.clear()
         span = FuelSpan()
         sessionDistanceKm = 0.0
         lastSpeedKph = 0.0
+        lastSpeedAt = null
+        lastSpeedNanos = null
+        lastEpoch = null
+        lastFuelAt = null
         lastUpdateMs = 0L
         _state.value = EconomyState()
     }
@@ -114,7 +153,7 @@ object FuelEconomy {
 
         // ── Session average ──────────────────────────────────────────────
         // Only from a fuel-used figure (#336, owner Q165): under four gauge steps there is none, and no average either
-        // (0.0, the existing "no average"); the stored drive average and DRIVE's AVERAGE read this. The fuel and the
+        // (0.0, the existing "no average"); DRIVE reads this and TRIP uses its own recorded span. The fuel and the
         // distance cover one span, from the fuel start (#517): not the distance since the connection began
         val sessionFuelUsedL = span.litres(fuelPct, TANK_CAPACITY_L) ?: 0.0
         val spanDistanceKm = span.distanceKm(sessionDistanceKm)

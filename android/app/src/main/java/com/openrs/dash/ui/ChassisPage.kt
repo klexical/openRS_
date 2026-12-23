@@ -3,6 +3,7 @@ package com.openrs.dash.ui
 import com.openrs.dash.ui.units.speedUnitText
 import com.openrs.dash.ui.units.tyre
 import com.openrs.dash.ui.units.torque
+import com.openrs.dash.ui.units.tyreReading
 import com.openrs.dash.ui.units.torqueUnitText
 import com.openrs.dash.ui.units.torqueValue
 import com.openrs.dash.ui.units.speedDelta
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.data.tyreDifferencePsi
 import com.openrs.dash.ui.anim.CarDiagram
 import com.openrs.dash.ui.anim.GForcePlot
 import com.openrs.dash.ui.anim.RingBuffer
@@ -98,9 +100,9 @@ import kotlin.math.roundToInt
 // ═══════════════════════════════════════════════════════════════════════════
 @Composable fun UnifiedChassisSection(vs: VehicleState, p: UserPrefs) {
     // The user's TPMS thresholds (Settings → UNITS) — Low / Warn / High, all of them (Warn and High were 34 / 50 psi here).
-    val lowThreshold = p.tireLowPsi.toDouble()
-    val warnThreshold = p.tireWarnPsi.toDouble()
-    val highThreshold = p.tireHighPsi.toDouble()
+    val lowThreshold = p.tireLowPsi.asTyreLimit()
+    val warnThreshold = p.tireWarnPsi.asTyreLimit()
+    val highThreshold = p.tireHighPsi.asTyreLimit()
 
     // One view per wheel (FL, FR, RL, RR): the pressure state counts only while that wheel's own reading is current.
     // Cards, wheel tints, lead lines, the panel edge and the chips all read these; the 1 s clock ages a held reading
@@ -176,13 +178,15 @@ import kotlin.math.roundToInt
                             val r = it.positionInRoot()
                             flEdge = Offset(r.x - rowRoot.x + it.size.width, r.y - rowRoot.y + it.size.height / 2f)
                         }) {
-                            TyreCell("FL", tyreFL, p, vs.wheelSpeedFL, vs.tireTempLF, deltaLF, live = vs.isConnected)
+                            TyreCell("FL", tyreFL, p, panel.currentSpreadPsi, vs.wheelSpeedFL, vs.tireTempLF,
+                                vs.tempAvail(vs.tireTempLF, "tireTempLF", nowMs), deltaLF, live = vs.isConnected)
                         }
                         Box(Modifier.onGloballyPositioned {
                             val r = it.positionInRoot()
                             rlEdge = Offset(r.x - rowRoot.x + it.size.width, r.y - rowRoot.y + it.size.height / 2f)
                         }) {
-                            TyreCell("RL", tyreRL, p, vs.wheelSpeedRL, vs.tireTempLR, deltaLR, live = vs.isConnected)
+                            TyreCell("RL", tyreRL, p, panel.currentSpreadPsi, vs.wheelSpeedRL, vs.tireTempLR,
+                                vs.tempAvail(vs.tireTempLR, "tireTempLR", nowMs), deltaLR, live = vs.isConnected)
                         }
                     }
 
@@ -206,13 +210,15 @@ import kotlin.math.roundToInt
                             val r = it.positionInRoot()
                             frEdge = Offset(r.x - rowRoot.x, r.y - rowRoot.y + it.size.height / 2f)
                         }) {
-                            TyreCell("FR", tyreFR, p, vs.wheelSpeedFR, vs.tireTempRF, deltaRF, live = vs.isConnected)
+                            TyreCell("FR", tyreFR, p, panel.currentSpreadPsi, vs.wheelSpeedFR, vs.tireTempRF,
+                                vs.tempAvail(vs.tireTempRF, "tireTempRF", nowMs), deltaRF, live = vs.isConnected)
                         }
                         Box(Modifier.onGloballyPositioned {
                             val r = it.positionInRoot()
                             rrEdge = Offset(r.x - rowRoot.x, r.y - rowRoot.y + it.size.height / 2f)
                         }) {
-                            TyreCell("RR", tyreRR, p, vs.wheelSpeedRR, vs.tireTempRR, deltaRR, live = vs.isConnected)
+                            TyreCell("RR", tyreRR, p, panel.currentSpreadPsi, vs.wheelSpeedRR, vs.tireTempRR,
+                                vs.tempAvail(vs.tireTempRR, "tireTempRR", nowMs), deltaRR, live = vs.isConnected)
                         }
                     }
                 }
@@ -263,7 +269,7 @@ import kotlin.math.roundToInt
         Spacer(Modifier.height(10.dp))
         SplitRow(
             // This is the low-pressure alert (UserPrefs.tireLowPsi), not a recommended pressure.
-            start = { InstrumentMeta("LOW ALERT < ${p.displayTire(lowThreshold)} ${p.tireLabel}") },
+            start = { InstrumentMeta("LOW ALERT < ${p.tyreReading(lowThreshold)} ${p.tireLabel}") },
             end = { InstrumentMeta(tpmsFooterText(vs.tpmsLastUpdate, nowMs)) },
         )
 
@@ -288,13 +294,11 @@ import kotlin.math.roundToInt
     AwdMetrics(vs, p)
 }
 
-/** Pressure level from the tyre card's existing rule ([tireStatusColor] defaults: warn 34, high 50 psi). */
-
-/** TPMS sensor temperature colour from the existing [thermalBandForTire] bands; in-range reads in ink. */
-/** THERMAL's TPMS footer from the last tyre sample time (0 = none yet) — #232. */
+/** Time of the most recent pressure reply from the BCM, not the sensor's radio transmission (#232). */
 internal fun tpmsFooterText(lastUpdateMs: Long, nowMs: Long): String {
     if (lastUpdateMs <= 0L) return "TPMS awaiting data"
-    val ago = ((nowMs - lastUpdateMs) / 1000).coerceAtLeast(0L)
+    if (lastUpdateMs > nowMs) return "TPMS age unknown"
+    val ago = (nowMs - lastUpdateMs) / 1000
     return when {
         ago < 5    -> "TPMS just now"
         ago < 60   -> "TPMS ${ago}s ago"
@@ -318,8 +322,10 @@ private fun TyreCell(
     label: String,
     tyre: TyreView,
     p: UserPrefs,
+    currentSpreadPsi: Double,
     wheelSpeedKph: Double,
     tempC: Double,
+    tempAvail: TempAvail,
     deltaText: String,
     /** Adapter connected — wheel speed is a per-frame reading, so offline it shows "—" (pressure / temp go STALE). */
     live: Boolean = true,
@@ -327,7 +333,6 @@ private fun TyreCell(
     // The card's edge, fill, caption and value colour follow the CURRENT state only; a held value is muted
     val psi = tyre.psi
     val level = tyre.level
-    val hasTemp = tempC > -90
     val speedStr = if (live) com.openrs.dash.ui.anim.formatWheelSpeed(wheelSpeedKph, p)
                    else "— " + p.speedUnitText
     val animTireTemp by animateColorAsState(tyreTempColor(tempC), tween(400), label = "tireTC")
@@ -350,16 +355,29 @@ private fun TyreCell(
                 RoundedCornerShape(10.dp))
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
-        InstrumentLabel(positionName, color = if (level.isAlert) levelColor(level) else Dim)
+        InstrumentLabel(positionName, color = if (level.isAlert) levelColor(level) else Dim, fit = true)
         // The unit beside the pressure, or under it where both don't fit the card (at font 2.0 "psi" stacked one letter
         // per line)
         androidx.compose.foundation.layout.FlowRow(itemVerticalAlignment = Alignment.Bottom) {
-            DriveNum(if (psi < 0) "—" else p.displayTire(psi), 26.sp, if (stale) Dim else levelColor(level))
+            // At large font scales sp is non-linear. Fit the measured glyphs so a precise value keeps its last digits.
+            val pressure = if (psi < 0) "—" else p.tyreReading(psi, currentSpreadPsi = if (tyre.current) currentSpreadPsi else 0.0)
+            DriveNum(pressure, 26.sp, if (stale) Dim else levelColor(level),
+                Modifier.shrinkToFit(fitHeight = true), textAlign = TextAlign.Start)
             InstrumentMeta(p.tireLabel, Modifier.padding(start = 3.dp, bottom = 4.dp))
         }
-        // Always one status line (STALE / WARMING / pressure change / blank) so all four cards match in height.
-        InstrumentMeta(tyreStatusText(tyre, deltaText), color = if (stale) WarnInk else Dim)
-        if (hasTemp) DataNum(p.displayTemp(tempC) + p.tempLabel, 16.sp, if (stale) Dim else animTireTemp)
+        val statusInk = when {
+            stale -> WarnInk
+            level.isAlert -> levelColor(level)
+            else -> Dim
+        }
+        // Keep CAUTION intact at 360 dp and double font size. Give a non-empty delta its own line.
+        InstrumentMeta(tyreStatusText(tyre, deltaText), color = statusInk, fit = !stale)
+        if (level.isAlert && deltaText.isNotBlank()) InstrumentMeta(deltaText, fit = true)
+        // The last-sensor report and the wheel pressure can arrive minutes apart.
+        if (tempAvail == TempAvail.AVAILABLE || tempAvail == TempAvail.STALE) {
+            DataNum(p.displayTemp(tempC) + p.tempLabel, 16.sp, if (tempAvail == TempAvail.STALE) Dim else animTireTemp)
+            if (tempAvail == TempAvail.STALE) InstrumentMeta("TEMP STALE", color = WarnInk, fit = true)
+        }
         InstrumentMeta(speedStr)
     }
     }
@@ -814,7 +832,7 @@ internal fun gForceCorners(vs: VehicleState, review: Boolean): List<GForceCorner
  */
 internal fun tpmsDeltaText(currentPsi: Double, startPsi: Double, p: UserPrefs): String {
     if (startPsi < 0 || currentPsi <= 0) return ""
-    val delta = currentPsi - startPsi
+    val delta = tyreDifferencePsi(currentPsi, startPsi)
     if (abs(delta) <= 0.5) return ""
     val shown = p.tyre(delta).text
     return if (delta > 0) "\u25B2 +$shown" else "\u25BC $shown"

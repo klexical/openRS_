@@ -89,6 +89,7 @@ class LapHandoffTest {
 
     private fun send(x: Double) {
         val before = rec.driveState.value.totalPointCount
+        vs.value = vs.value.markFresh("speedKph")
         gps.current!!.trySend(at(Location("test"), x))
         check(waitUntil { rec.driveState.value.totalPointCount == before + 1 }) { "fix at $x not recorded" }
     }

@@ -39,7 +39,9 @@ internal const val BOOST_SWEEP_MIN_SAMPLES = 3
  * bin; the newest sample is marked so the sweep reads live.
  */
 @Composable
-fun BoostSweepChart(samples: List<BoostSessionLog.Sample>, p: UserPrefs, accent: Color) {
+fun BoostSweepChart(history: List<BoostSessionLog.Sample>, p: UserPrefs, accent: Color, nowMs: Long) {
+    val elapsed = remember(history, nowMs) { android.os.SystemClock.elapsedRealtimeNanos() }
+    val samples = remember(history, nowMs) { BoostSweepMath.window(history, nowMs, elapsed) }
     if (samples.size < BOOST_SWEEP_MIN_SAMPLES) {
         Text(
             "BOOST SWEEP — builds as you drive (fresh TIP only, last 90 s)",
@@ -49,18 +51,15 @@ fun BoostSweepChart(samples: List<BoostSessionLog.Sample>, p: UserPrefs, accent:
         return
     }
     val bins = remember(samples) { BoostSweepMath.bins(samples) }
-    val (kpaLo, kpaHi) = remember(bins) { BoostSweepMath.kpaRange(bins) }
-    val latest = samples.last()
+    val latest = BoostSweepMath.marker(samples, nowMs, elapsed)
+    val (kpaLo, kpaHi) = remember(bins, latest) { BoostSweepMath.kpaRange(bins, latest) }
     val textMeasurer = rememberTextMeasurer()
     // Ticks in the readable secondary colour (full Dim); frame + grid stay faint
     val axisStyle = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = Dim)
     val targetCol = Ok; val actualCol = accent; val wgdcCol = Mid; val brd = Brd; val dotCol = Frost
-    // Axis in gauge pressure against the measured baro — the TIP gauge's reference (#207); std atm only without baro
-    val ref = latest.baroKpa ?: com.openrs.dash.data.BoostReading.STD_ATM_KPA
-    val loLabel = p.displayGauge(kpaLo - ref).first
-    val hiLabel = p.displayGauge(kpaHi - ref).first
-    val unit = p.displayGauge(0.0).second + if (latest.baroKpa == null) " vs std atm" else ""
-
+    val loLabel = p.displayGauge(kpaLo).first
+    val hiLabel = p.displayGauge(kpaHi).first
+    val unit = p.displayGauge(0.0).second
     Column(Modifier.fillMaxWidth()) {
         Canvas(Modifier.fillMaxWidth().height(150.dp)) {
             // Gutters sized to the measured tick labels so none clip at the canvas edge
@@ -111,8 +110,8 @@ fun BoostSweepChart(samples: List<BoostSessionLog.Sample>, p: UserPrefs, accent:
             series({ it.actualKpa }, ::yKpa, actualCol, dashed = false, width = 2.5f)
 
             // Newest sample — where the engine is right now
-            if (latest.rpm >= BoostSweepMath.RPM_MIN) {
-                drawCircle(dotCol, radius = 4f, center = Offset(x(latest.rpm), yKpa(latest.actualKpa)))
+            if (latest != null) {
+                drawCircle(dotCol, radius = 4f, center = Offset(x(latest.rpm), yKpa(BoostSweepMath.actualGauge(latest))))
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -121,6 +120,9 @@ fun BoostSweepChart(samples: List<BoostSessionLog.Sample>, p: UserPrefs, accent:
             MonoLabel("┅ TARGET", 10.sp, targetCol, FontWeight.Medium)
             MonoLabel("━ WGDC %", 10.sp, wgdcCol, FontWeight.Medium)
             MonoLabel(unit, 10.sp, Dim)
+        }
+        if (samples.any { it.baroKpa == null }) {
+            MonoLabel("TIP uses standard atmosphere where baro is missing", 9.sp, Dim)
         }
     }
 }

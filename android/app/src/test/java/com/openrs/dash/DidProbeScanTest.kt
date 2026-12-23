@@ -1,6 +1,12 @@
 package com.openrs.dash
 
+import com.openrs.dash.can.ReceivedLine
 import com.openrs.dash.can.SlcanConnection
+import com.openrs.dash.can.SlcanTransport
+import com.openrs.dash.data.VehicleState
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.diagnostics.DiagnosticReportBuilder
 import com.openrs.dash.diagnostics.DidProbeEnd
@@ -123,5 +129,78 @@ class DidProbeScanTest {
         assertEquals(1, ps.results.size)
         assertFalse(DiagnosticLogger.sessionEvents.any { it.message.contains("scan stopped:") })   // one failure event only
         assertEquals(1, DiagnosticLogger.sessionEvents.count { it.type == "PROBE" })
+    }
+
+    @Test fun stopWinsWhenTheOutstandingWriteFails() = runTest {
+        var stop = false
+        val end = runDidProbeScan("PCM", 0x7E0, 0x7E8, listOf(1, 2, 3), { _, _, _ ->
+            if (stop) error("unexpected retry")
+            stop = true
+            throw com.openrs.dash.can.WriteFailure.uncertain("GATT 133")
+        }, { stop }) { error("no result") }
+        assertEquals(DidProbeEnd.Stopped, end)
+        assertTrue(DiagnosticLogger.probeSessions.isEmpty())
+        assertFalse(DiagnosticLogger.sessionEvents.any { it.type == "PROBE" && "failed" in it.message })
+    }
+
+    @Test fun closedWifiTransportsRefuseTheProbeInsteadOfClaimingItWasSent() = runTest {
+        for (t in listOf(com.openrs.dash.can.TcpSlcanTransport(), com.openrs.dash.can.WebSocketSlcanTransport())) {
+            t.close()
+            val failure = runCatching { t.write("t7E080322ABCD00000000\r") }.exceptionOrNull()
+            assertTrue(t.kind, failure != null && com.openrs.dash.can.WriteFailure.isNotSent(failure))
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun disconnectAfterSubmissionCannotFinishAsAnEcuTimeout() = runTest {
+        val lines = Channel<String>(Channel.UNLIMITED).apply { trySend("t09080000C1FF617D0000") }
+        val adapter = object : SlcanTransport {
+            override val label = "scripted"
+            override val stockFirmwareLabel = "scripted fw"
+            override suspend fun open() = Unit
+            override suspend fun readLine() = lines.receiveCatching().getOrNull()
+            override suspend fun writeLine(frame: String) {
+                if (frame.startsWith("t7E080322ABCD")) lines.close()
+            }
+            override fun close() { lines.close() }
+        }
+        val conn = SlcanConnection(transportFactory = { adapter }, maxRetries = 1,
+            ioDispatcher = StandardTestDispatcher(testScheduler), debugSink = {})
+        backgroundScope.launch { conn.connectHybrid({}, { VehicleState() }).collect {} }
+        advanceTimeBy(100L)
+        val shown = mutableListOf<DiagnosticLogger.ProbeResult>()
+        val end = runDidProbeScan("PCM", 0x7E0, 0x7E8, listOf(0xABCD), conn::sendRawQuery, { false }) { shown.add(it) }
+        assertTrue(end is DidProbeEnd.Failed && end.sent)
+        assertTrue(shown.isEmpty())
+        assertTrue(DiagnosticLogger.probeSessions.isEmpty())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun bufferedRejectionAndPositiveCannotAnswerANewProbe() = runTest {
+        val lines = Channel<ReceivedLine>(Channel.UNLIMITED).apply { trySend(ReceivedLine("t09080000C1FF617D0000")) }
+        val stale = System.nanoTime()
+        val adapter = object : SlcanTransport {
+            override val label = "buffered"
+            override val stockFirmwareLabel = "scripted fw"
+            override suspend fun open() = Unit
+            override suspend fun readLine() = readReceivedLine()?.text
+            override suspend fun readReceivedLine() = lines.receiveCatching().getOrNull()
+            override suspend fun writeLine(frame: String) {
+                if (frame.startsWith("t7E080322ABCD")) {
+                    lines.send(ReceivedLine("t7E88037F223100000000", nanos = stale))
+                    lines.send(ReceivedLine("t7E880462ABCD11000000", nanos = stale))
+                    lines.send(ReceivedLine("t7E880462ABCD22000000"))
+                }
+            }
+            override fun close() { lines.close() }
+        }
+        val conn = SlcanConnection(transportFactory = { adapter }, maxRetries = 1,
+            ioDispatcher = StandardTestDispatcher(testScheduler), debugSink = {})
+        backgroundScope.launch { conn.connectHybrid({}, { VehicleState() }).collect {} }
+        advanceTimeBy(100L)
+        val shown = mutableListOf<DiagnosticLogger.ProbeResult>()
+        val end = runDidProbeScan("PCM", 0x7E0, 0x7E8, listOf(0xABCD), conn::sendRawQuery, { false }) { shown.add(it) }
+        assertEquals(DidProbeEnd.Complete, end)
+        assertEquals(listOf(DiagnosticLogger.ProbeResult(0xABCD, "FOUND", "22 00 00 00")), shown)
     }
 }

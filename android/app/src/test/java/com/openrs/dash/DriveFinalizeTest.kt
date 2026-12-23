@@ -391,9 +391,9 @@ class DriveFinalizeTest {
             rowB?.let { it.startOilTempC to it.startCoolantTempC })
         c.check("B: thermal record peak oil 64", oilPeak(rowB?.thermalPeaksJson) == 64.0, oilPeak(rowB?.thermalPeaksJson))
         // The standalone drive columns + the profile export's drive block (TRIP compare, Sapphire) — not only the record
-        // A's live aggregates are its STOP snapshot (#236): the point held across STOP (oil 118) is stored and in the
-        // thermal record, but like every other aggregate it isn't in the snapshot — so 116 here
-        c.check("A: stored peaks (oil 116 / coolant 89)", rowA?.peakOilTempC == 116.0 && rowA.peakCoolantTempC == 89.0,
+        // The accepted twelfth fix belongs to A even when its insert finishes after B starts.
+        c.check("A: final point oil 118", dao.getPoints(a).last().oilTempC == 118.0)
+        c.check("A: stored peaks (oil 118 / coolant 89)", rowA?.peakOilTempC == 118.0 && rowA.peakCoolantTempC == 89.0,
             rowA?.let { it.peakOilTempC to it.peakCoolantTempC })
         c.check("B: stored peaks (oil 64 / coolant 54)", rowB?.peakOilTempC == 64.0 && rowB.peakCoolantTempC == 54.0,
             rowB?.let { it.peakOilTempC to it.peakCoolantTempC })

@@ -160,6 +160,7 @@ class RecorderProcessDeathTest {
                 elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() - f.ageMs * 1_000_000L
             }
             val before = rec.driveState.value.totalPointCount
+            h.vs.value = h.vs.value.markFresh("speedKph", now = h.now)
             h.gps.current!!.trySend(loc)
             check(h.waitUntil { rec.driveState.value.totalPointCount == before + 1 }) { "fix ${f.n} not recorded" }
         }

@@ -6,9 +6,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -28,8 +34,16 @@ import com.openrs.dash.ui.Bg
 import com.openrs.dash.ui.BottomNavBar
 import com.openrs.dash.ui.Surf
 import com.openrs.dash.ui.DrivePage
+import com.openrs.dash.ui.Level
 import com.openrs.dash.ui.LinkUi
+import com.openrs.dash.ui.LocalWallClock
+import com.openrs.dash.ui.StatusLine
+import com.openrs.dash.ui.ThermalLimits
+import com.openrs.dash.ui.ThermalReadinessEngine
+import com.openrs.dash.ui.Tokens.PagePad
 import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.VehicleAlert
+import com.openrs.dash.ui.shortReason
 import dev.chrisbanes.haze.HazeState
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -52,7 +66,7 @@ import java.time.Duration
  * The production [DrivePage] and [BottomNavBar], at 360 and 411 dp, font 1.0 / 1.3 / 2.0, in every speed and boost
  * unit, read by what they place:
  * - each hero's caption and unit are one line each, side by side on one row, at least 4 dp apart;
- * - each hero's PEAK line and the gear module's BRAKE / THROTTLE captions are one line, not cut;
+ * - each hero's PEAK line and the gear and VEHICLE captions are one line, not cut;
  * - each tab label is one line, inside its tab's width and inside the bar's height (not clipped).
  * Values are a demo frame (DRIVING, mid-pull), synthetic.
  */
@@ -89,7 +103,7 @@ class DriveLargeFontFitTest {
 
     /** Composes [content] at [qualifiers] and [fontScale], then [read]s every placed node (and the density) while shown. */
     private fun <T> render(qualifiers: String, fontScale: Float, content: @androidx.compose.runtime.Composable () -> Unit,
-                           read: (List<SemanticsNode>, Float) -> T): T {
+                           read: (() -> List<SemanticsNode>, Float) -> T): T {
         RuntimeEnvironment.setQualifiers(qualifiers)
         RuntimeEnvironment.setFontScale(fontScale)
         ShadowChoreographer.setPaused(true)
@@ -101,8 +115,12 @@ class DriveLargeFontFitTest {
             activity.setContent { MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Surf)) { content() } }
             idle(30)
             val compose = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
-            val root = (compose.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode
-            return read(nodes(root), activity.resources.displayMetrics.density)
+            val owner = (compose.getChildAt(0) as ViewRootForTest).semanticsOwner
+            return read({
+                // Flush subcomposition layout after a gear transition before inspecting the new digit.
+                (compose.getChildAt(0) as ViewRootForTest).measureAndLayoutForTest()
+                nodes(owner.unmergedRootSemanticsNode)
+            }, activity.resources.displayMetrics.density)
         } finally {
             controller.pause().stop().destroy()
             idle(8)
@@ -112,10 +130,107 @@ class DriveLargeFontFitTest {
     private val widths = listOf("w360dp-h720dp-xxhdpi", "w411dp-h914dp-xxhdpi")
     private val fonts = listOf(1.0f, 1.3f, 2.0f)
 
+    @Test fun gearAndHapticsWaitForBothInputsWhenOnlySpeedContinues() {
+        val t = 1_000_000L
+        val time = mutableStateOf(t)
+        val state = mutableStateOf(frame().copy(rpm = 6800.0, speedKph = 100.0, gear = 0,
+            fieldLastUpdateMs = mapOf("rpm" to t, "speedKph" to t)))
+        var ticks = 0
+        val haptics = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) { ticks++ }
+        }
+        render(widths.last(), 1f, {
+            CompositionLocalProvider(LocalWallClock provides { time.value }, LocalHapticFeedback provides haptics) {
+                DrivePage(vs = state.value, p = UserPrefs(), link = LinkUi.LIVE)
+            }
+        }) { all, _ ->
+            fun labels() = all().mapNotNull { shown(it)?.text }
+            fun gears() = labels().filter { it in setOf("2", "3") }
+            assertEquals(listOf("2"), gears())
+            time.value = t + 2001
+            state.value = state.value.copy(speedKph = 130.0, lastUpdate = time.value,
+                fieldLastUpdateMs = mapOf("rpm" to t, "speedKph" to time.value))
+            idle(40)
+            assertEquals(labels().toString(), emptyList<String>(), gears())
+            assertEquals(0, ticks)
+            state.value = state.value.markFresh("rpm", now = time.value)
+            idle(40)
+            assertEquals(labels().toString(), listOf("3"), gears())
+            assertEquals(0, ticks)
+            state.value = state.value.copy(speedKph = 100.0)
+            idle(40)
+            assertEquals(listOf("2"), gears())
+            assertEquals(1, ticks)
+
+            // Recovery can precede the next clock tick. Compose never sees the unavailable frame.
+            fun update(delta: Long, kph: Double) {
+                time.value += delta
+                state.value = state.value.copy(speedKph = kph, lastUpdate = time.value)
+                    .markFresh("rpm", "speedKph", now = time.value)
+                idle(40)
+            }
+            update(2100, 130.0)
+            assertEquals(listOf("3"), gears())
+            assertEquals(1, ticks)
+            update(1500, 130.0) // Same digit, new receipts keep the comparison live.
+            update(1500, 100.0)
+            assertEquals(listOf("2"), gears())
+            assertEquals(2, ticks)
+        }
+    }
+
+    @Test fun `coolant forecast keeps its minutes and the extra alert count inside the DRIVE row`() {
+        val prefs = UserPrefs(tempPreset = "street")
+        val limits = ThermalLimits.from(prefs)
+        val engine = ThermalReadinessEngine()
+        val verdict = (0..82).asSequence().map { sec ->
+            val now = 1_700_000_000_000L + sec * 1000L
+            val vs = VehicleState(
+                isConnected = true, oilTempC = 90.0, coolantTempC = 92.0 + sec / 9, ptuTempC = 60.0,
+                fieldLastUpdateMs = listOf("oilTempC", "coolantTempC", "ptuTempC").associateWith { now - 100 },
+            )
+            engine.evaluate(vs, limits, now, sec * 1000L)
+        }.last()
+        val reason = verdict.shortReason(prefs)
+        assertEquals("Coolant crit ETA ~2 min", reason)
+        val fuel = VehicleAlert("FUEL LOW", "8%", Level.WARN, R.drawable.ic_tt_fuel)
+        val out = mutableListOf<String>()
+        for (q in widths) for (f in fonts) for (extra in listOf(false, true)) {
+            render(q, f, {
+                Box(Modifier.padding(horizontal = PagePad)) {
+                    StatusLine(if (extra) listOf(fuel) else emptyList(), verdict, prefs, LinkUi.LIVE, {}, {}, {}, false)
+                }
+            }) { all, density ->
+                val nodes = all()
+                val case = "$q font $f extra=$extra"
+                val labels = listOf("HEAT RISING", reason, "›") + if (extra) listOf("+1") else emptyList()
+                val bounds = labels.map { label ->
+                    val node = nodes.single { shown(it)?.text == label }
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+                    val line = layouts.single()
+                    // The semantics string includes "min" even when an ellipsis replaces it on screen.
+                    if (line.lineCount != 1 || line.multiParagraph.didExceedMaxLines || line.isLineEllipsized(0) ||
+                        line.getLineEnd(0, visibleEnd = true) != label.length || line.getLineRight(0) > line.size.width + 0.5f ||
+                        shown(node)!!.cut
+                    ) {
+                        out += "$case incomplete '$label'"
+                    }
+                    node.boundsInRoot
+                }
+                for ((i, b) in bounds.withIndex()) {
+                    if (b.isEmpty || b.bottom > 48 * density + 0.5f || bounds.take(i).any { it.overlaps(b) })
+                        out += "$case clipped or overlapping '${labels[i]}' $b"
+                }
+            }
+        }
+        assertEquals(emptyList<String>(), out)
+    }
+
     private fun driveProblems(qualifiers: String, fontScale: Float, prefs: UserPrefs): List<String> {
         val (texts, density) = render(qualifiers, fontScale, {
             Box(Modifier.fillMaxSize()) { DrivePage(vs = frame(), p = prefs, link = LinkUi.LIVE) }
-        }) { all, d -> all.mapNotNull { shown(it) } to d }
+        }) { all, d -> all().mapNotNull { shown(it) } to d }
         val case = "$qualifiers font $fontScale ${prefs.speedUnit}/${prefs.boostUnit}"
         val out = mutableListOf<String>()
         fun one(t: Shown) { if (t.lines != 1 || t.cut) out += "$case: \"${t.text}\" ${t.lines} lines${if (t.cut) ", cut" else ""}" }
@@ -133,9 +248,9 @@ class DriveLargeFontFitTest {
         val peaks = texts.filter { it.text.startsWith("PEAK") }
         if (peaks.size != 3) out += "$case: ${peaks.size} PEAK lines"
         peaks.forEach { one(it) }
-        for (pedal in listOf("BRAKE", "THROTTLE")) {
-            val t = texts.firstOrNull { it.text == pedal }
-            if (t == null) out += "$case: $pedal not found" else one(t)
+        for (label in listOf("BRAKE", "THROTTLE", "OIL", "COOLANT", "FUEL", "CHG")) {
+            val t = texts.firstOrNull { it.text == label }
+            if (t == null) out += "$case: $label not found" else one(t)
         }
         return out
     }
@@ -148,7 +263,7 @@ class DriveLargeFontFitTest {
                     modifier = Modifier.align(Alignment.BottomCenter))
             }
         }) { all, d ->
-            all.filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Tab }
+            all().filter { it.config.getOrNull(SemanticsProperties.Role) == Role.Tab }
                 .map { tab -> tab.boundsInRoot to nodes(tab).drop(1).firstNotNullOfOrNull { shown(it) } } to d
         }
         val case = "$qualifiers font $fontScale"
@@ -165,7 +280,7 @@ class DriveLargeFontFitTest {
         return out
     }
 
-    @Test fun `DRIVE heroes, PEAK lines and pedal captions stay whole at 360 and 411 dp, font 1-0 to 2-0, every unit`() {
+    @Test fun `DRIVE heroes, PEAK lines, pedal and VEHICLE captions stay whole at 360 and 411 dp, font 1-0 to 2-0, every unit`() {
         val out = mutableListOf<String>()
         for (q in widths) for (f in fonts) {
             for (speed in listOf("MPH", "KPH")) out += driveProblems(q, f, UserPrefs(speedUnit = speed))

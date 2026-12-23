@@ -79,8 +79,8 @@ import com.openrs.dash.ui.anim.StaggeredColumn
         val now = vs.lastUpdate
         if (now - lastTempSample.longValue >= 1000L) {
             lastTempSample.longValue = now
-            if (vs.oilTempC > -90) oilSpark.push(vs.oilTempC.toFloat())
-            if (vs.coolantTempC > -90) coolSpark.push(vs.coolantTempC.toFloat())
+            if (vs.recordOil && vs.tempAvail(vs.oilTempC, "oilTempC") == TempAvail.AVAILABLE) oilSpark.push(vs.oilTempC.toFloat())
+            if (vs.recordCoolant && vs.tempAvail(vs.coolantTempC, "coolantTempC") == TempAvail.AVAILABLE) coolSpark.push(vs.coolantTempC.toFloat())
         }
     }
     // Readiness, trends and forecasts come from the session-level evaluator (fed whichever tab is open).
@@ -105,7 +105,8 @@ import com.openrs.dash.ui.anim.StaggeredColumn
         // ── Predictive thermal alerts (DISMISS snoozes the banner 2 min — never the verdict) ──
         // One banner: the soonest forecast, naming the others — four stacked banners pushed oil and
         // coolant off a 360 dp screen.
-        val wallNow = System.currentTimeMillis()
+        // A single PCM reply can expire while both the vehicle state and readiness verdict stay unchanged.
+        val wallNow = if (vs.isConnected) wallClockMs() else System.currentTimeMillis()
         val shownForecasts = verdict.banners.filter { (snoozed[it.sensorLabel] ?: 0L) <= wallNow }
         forecastBanner(shownForecasts)?.let { b ->
             ThermalAlertBanner(b.lead, p, alsoReached = b.alsoReached, alsoForecast = b.alsoForecast) {
@@ -114,7 +115,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
         }
 
         fun peakStr(peakC: Double) = if (peakC > -90) "PEAK ${p.displayTemp(peakC)}${p.tempLabel}" else ""
-        fun avail(valueC: Double, tag: String) = vs.tempAvail(valueC, tag)
+        fun avail(valueC: Double, tag: String) = vs.tempAvail(valueC, tag, wallNow)
         // Suppress WARMING on offline — the whole bus is silent, shouting
         // "WARMING" on ten cells at once is noise, not information. Stale/
         // unavailable are retained since those describe real decode history.
@@ -130,15 +131,18 @@ import com.openrs.dash.ui.anim.StaggeredColumn
         val ptuA     = avail(vs.ptuTempC,            "ptuTempC")
         val rduA     = avail(vs.rduTempC,            "rduTempC")
         val ambA     = avail(vs.ambientTempC,        "ambientTempC")
-        val chargeA  = avail(vs.chargeAirTempC,      "chargeAirTempC")
-        val manifA   = avail(vs.manifoldChargeTempC, "manifoldChargeTempC")
+        // #270: the legacy cooler DID is no longer polled. Do not promise a reading is warming up.
+        val chargeA  = avail(vs.chargeAirTempC, "chargeAirTempC").let {
+            if (it == TempAvail.WARMING && vs.isConnected) TempAvail.UNAVAILABLE else it
+        }
+        val iat2A    = avail(vs.manifoldChargeTempC, "manifoldChargeTempC")
         val catA     = avail(vs.catalyticTempC,      "catalyticTempC")
         val cabinA   = avail(vs.cabinTempC,          "cabinTempC")
         val battA    = avail(vs.batteryTempC,        "batteryTempC")
         val clutchLA = avail(vs.awdClutchTempL,      "awdClutchTempL")
         val clutchRA = avail(vs.awdClutchTempR,      "awdClutchTempR")
         val transA   = avail(vs.transOilTempC,       "transOilTempC")
-        // Arrows only for fresh readings with a judged trend (the verdict's predictor, 10-sample minimum).
+        // Arrows only for fresh readings with enough independent observations to judge a trend.
         val oilTrend     = verdict.reading(ThermalSensor.OIL)?.trend
         val coolTrend    = verdict.reading(ThermalSensor.COOLANT)?.trend
         val ptuTrend     = verdict.reading(ThermalSensor.PTU)?.trend
@@ -147,7 +151,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
             TempSpec("ENGINE OIL",
                 if (vs.oilTempC > -90) p.displayTemp(vs.oilTempC) else "— —", p.tempLabel,
                 vs.oilTempC.takeIf { it > -90 } ?: 0.0,
-                p.oilWarnC, p.oilCritC, subFor(oilA, "INFERRED"),
+                p.oilWarnC, p.oilCritC, subFor(oilA, "PCM GAUGE"),
                 peakStr(vs.session.peakOilTempC), oilA, peakC = vs.session.peakOilTempC,
                 sparklineData = oilSnap.takeIf { it.size >= 2 },
                 climbTrend = oilTrend),
@@ -203,10 +207,9 @@ import com.openrs.dash.ui.anim.StaggeredColumn
                 if (vs.chargeAirTempC > -90) p.displayTemp(vs.chargeAirTempC) else "— —", p.tempLabel,
                 vs.chargeAirTempC, 60.0, 80.0, subFor(chargeA, ""),
                 peakStr(vs.session.peakChargeAirTempC), chargeA, peakC = vs.session.peakChargeAirTempC),
-            TempSpec("MANIFOLD",
+            TempSpec("IAT2",
                 if (vs.manifoldChargeTempC > -90) p.displayTemp(vs.manifoldChargeTempC) else "— —", p.tempLabel,
-                vs.manifoldChargeTempC, 60.0, 90.0, subFor(manifA, ""),
-                avail = manifA),
+                vs.manifoldChargeTempC, sub = subFor(iat2A, "TRIAL"), avail = iat2A),
             TempSpec("CATALYTIC",
                 if (vs.catalyticTempC > -90) p.displayTemp(vs.catalyticTempC) else "— —", p.tempLabel,
                 vs.catalyticTempC, 700.0, 800.0, subFor(catA, ""),
@@ -310,7 +313,7 @@ fun scalarAvailFor(
     now: Long = System.currentTimeMillis(),
 ): TempAvail {
     val seen = (lastUpdateMs ?: 0L) > 0L
-    val fresh = seen && (now - (lastUpdateMs ?: 0L) <= staleAfterMs)
+    val fresh = seen && (now - (lastUpdateMs ?: 0L) in 0L..staleAfterMs)
     return when {
         hasReading && fresh -> TempAvail.AVAILABLE
         hasReading          -> TempAvail.STALE
@@ -321,7 +324,8 @@ fun scalarAvailFor(
 
 data class TempSpec(
     val label: String, val value: String, val unit: String,
-    val tempC: Double, val warnC: Double, val critC: Double, val sub: String,
+    // Compact informational readings such as IAT2 have no warning thresholds.
+    val tempC: Double, val warnC: Double = Double.NaN, val critC: Double = Double.NaN, val sub: String,
     val peakDisplay: String = "",
     val avail: TempAvail = TempAvail.AVAILABLE,
     /** Session peak in °C (sentinel ≤ -90 = none) — drawn as a tick on the threshold bar. */
@@ -399,7 +403,8 @@ fun thermalStateColor(state: ThermalState): Color = when (state) {
                 )
                 androidx.compose.material3.Text(
                     verdict.reason(p), color = textColor(if (level.isAlert) Frost else Mid), fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 0.2.sp, maxLines = 3,
+                    // At 360 dp and 2× text the rate and its unit need a fourth line. Keep the card bounded (#592).
+                    fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 0.2.sp, maxLines = if (state.isHeat) 4 else 3,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
         }
@@ -495,8 +500,11 @@ fun thermalStateColor(state: ThermalState): Color = when (state) {
     }
 }
 
-private fun TempSpec.level(): Level =
-    if (value == "— —") Level.NONE else tempLevel(tempC, warnC, critC, avail)
+internal fun TempSpec.level(): Level = when {
+    value == "— —" -> Level.NONE
+    avail == TempAvail.AVAILABLE && warnC.isNaN() && critC.isNaN() -> Level.NORMAL
+    else -> tempLevel(tempC, warnC, critC, avail)
+}
 
 /** Trend arrow — only coloured when the reading is already warm / critical. */
 @Composable private fun TrendArrow(trend: ClimbTrend?, level: Level) {
@@ -639,14 +647,11 @@ private fun ThermalAlertBanner(
     onDismiss: () -> Unit
 ) {
     val ttc = pred.timeToCriticalMin ?: return
-    fun t(c: Double) = "${p.displayTemp(c)}${p.tempLabel}"
-    // At/over the limit it's a current warning, not a forecast — no "will reach … in <1 min".
+    val limit = p.lim(pred.critThresholdC)
     val message = if (pred.reached)
-        "${pred.sensorLabel} ${t(pred.currentC)} — at/above critical ${t(pred.critThresholdC)}"
-    else {
-        val timeStr = if (ttc < 1.0) "<1 min" else "~${ttc.toInt()} min"
-        "${pred.sensorLabel} will reach ${t(pred.critThresholdC)} in $timeStr at current rate"
-    }
+        "${pred.sensorLabel} reported ${p.tVs(pred.currentC, pred.critThresholdC)} · critical limit $limit"
+    else
+        "${pred.sensorLabel} could reach $limit in ${forecastMinutes(ttc)} at this rate"
 
     val dotAlpha by rememberInfiniteTransition(label = "alert").animateFloat(
         initialValue = 1f, targetValue = 0.3f,

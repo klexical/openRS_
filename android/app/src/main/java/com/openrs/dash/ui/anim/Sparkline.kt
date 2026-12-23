@@ -38,7 +38,7 @@ class SparklineData(capacity: Int = 60) {
  */
 @Composable
 fun Sparkline(
-    data: List<Float>,
+    data: List<Float?>,
     lineColor: Color,
     modifier: Modifier = Modifier,
     strokeWidth: Dp = 1.5.dp,
@@ -53,14 +53,16 @@ fun Sparkline(
     )
 
     if (data.size < 2) return
+    val readings = remember(data) { data.filterNotNull() }
+    if (readings.isEmpty()) return
     val linePath = remember { Path() }
     val fillPath = remember { Path() }
     Canvas(modifier) {
         clipRect(right = size.width * drawFraction) {
             val w = size.width
             val h = size.height
-            val minVal = data.min()
-            val maxVal = data.max()
+            val minVal = readings.min()
+            val maxVal = readings.max()
             val range = (maxVal - minVal).coerceAtLeast(0.01f)
             val step = w / (data.size - 1)
 
@@ -70,10 +72,27 @@ fun Sparkline(
             var lastX = 0f
             var lastY = 0f
 
+            // Null occupies its own time slot. Close each fill at the last measured position.
+            var startX: Float? = null
+            fun closeSegment() {
+                val start = startX ?: return
+                fillPath.lineTo(lastX, h)
+                fillPath.lineTo(start, h)
+                fillPath.close()
+                startX = null
+            }
             data.forEachIndexed { i, v ->
+                if (v == null) {
+                    closeSegment()
+                    return@forEachIndexed
+                }
                 val x = i * step
                 val y = h - ((v - minVal) / range) * h * 0.85f - h * 0.05f
-                if (i == 0) {
+                if (startX == null && i < data.lastIndex && data[i + 1] == null) {
+                    drawCircle(lineColor, radius = 2.dp.toPx(), center = Offset(x, y))
+                }
+                if (startX == null) {
+                    startX = x
                     linePath.moveTo(x, y)
                     fillPath.moveTo(x, y)
                 } else {
@@ -85,9 +104,7 @@ fun Sparkline(
             }
 
             // Gradient fill below the line
-            fillPath.lineTo(w, h)
-            fillPath.lineTo(0f, h)
-            fillPath.close()
+            closeSegment()
             drawPath(
                 fillPath,
                 brush = Brush.verticalGradient(
@@ -110,6 +127,7 @@ fun Sparkline(
             )
 
             // Live endpoint dot with bloom
+            if (data.last() == null) return@clipRect
             val dotRadius = 2.5.dp.toPx()
             val bloomRadius = 7.dp.toPx()
             drawCircle(

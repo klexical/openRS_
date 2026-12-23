@@ -76,8 +76,8 @@ class IsoTpAndLimitsPinTest {
         return c
     }
     private val pcm = DtcScanner.MODULES.first { it.name == "PCM" }
-    private fun snapshotReply(n: Int) = (0 until n).fold(bytes(0x59, 0x04)) { a, i -> a + bytes(0x01, i and 0xFF, 0x00, 0x01) }
-    private fun freezeBus(s: CoroutineScope, l: List<String>) = Bus(s) { b, f -> if (f.length >= 13 && f.substring(5, 13) == "031904FF") b.paced(l) }
+    private fun snapshotReply(n: Int) = (0 until n).fold(bytes(0x59, 0x03)) { a, i -> a + bytes(0x01, i and 0xFF, 0x00, 0x01) }
+    private fun freezeBus(s: CoroutineScope, l: List<String>) = Bus(s) { b, f -> if (f.length >= 13 && f.substring(5, 13) == "02190300") b.paced(l) }
     private fun clearBus(s: CoroutineScope, l: List<String>) = Bus(s) { b, f -> if (f.length >= 15 && f.substring(5, 15) == "0414FFFFFF") b.paced(l) }
 
     // C4: seq check in assembleIsotpResponse. All frames arrive, so the byte count completes; only the sequence check can refuse.
@@ -95,7 +95,7 @@ class IsoTpAndLimitsPinTest {
 
     // C12: truncated SF on the assemble path
     @Test fun `P2 freeze id - a truncated SF returns nothing`() = runTest {
-        val out = conn(freezeBus(backgroundScope, listOf(line(0x7E8, bytes(0x07, 0x59, 0x04, 0x01))))).performFreezeFrameIdentification(pcm)
+        val out = conn(freezeBus(backgroundScope, listOf(line(0x7E8, bytes(0x07, 0x59, 0x03, 0x01))))).performFreezeFrameIdentification(pcm)
         assertNull(out?.let { "${it.size} bytes" }, out)
     }
     @Test fun `P2b DTC clear - a truncated SF is not an acknowledged clear`() = runTest {
@@ -153,7 +153,7 @@ class IsoTpAndLimitsPinTest {
         val block = DiagnosticReportBuilder.buildSummaryText("t").lines().dropWhile { !it.startsWith("─── LOG LIMITS") }.drop(1).takeWhile { it.isNotBlank() }
         val text = block.joinToString("\n")
         for (s in listOf("decode trace entries rolled off", "FPS sample(s) rolled off", "DID probe session(s) rolled off",
-            "frame(s) of IDs past the inventory limit", "SLCAN log size cap reached", "session knock event(s) rolled off")) assertTrue("$s\n$text", text.contains(s))
+            "frame(s) of IDs past the inventory limit", "SLCAN log size cap reached", "unverified ignition sample(s) rolled off")) assertTrue("$s\n$text", text.contains(s))
         assertFalse(text, text.contains("no limit reached"))
     }
 

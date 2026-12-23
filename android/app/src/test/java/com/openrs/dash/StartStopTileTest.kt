@@ -245,4 +245,15 @@ class StartStopTileTest {
         assertEquals("off", events[0].getString("target")); assertEquals("already", events[3].getString("outcome"))
         assertEquals(events[1].getLong("id"), events[3].getLong("id"))
     }
+
+    @Test fun `two same-frame start-stop taps share one pending attempt`() = withEventLog { h ->
+        val r = Recorder()
+        val a = open(withStartStop(latched = false), com.openrs.dash.can.LoggedCommandSender(r))
+        val click = node(a, "startStopButton_OFF").config[SemanticsActions.OnClick].action!!
+        click.invoke(); click.invoke()
+        idleFrames(200)
+        assertEquals(listOf(false), r.startStop)
+        assertEquals(1, h.events().count { it.getString("k") == "ui" })
+        assertEquals(0, h.events().count { it.getString("k") == "cmd.result" })
+    }
 }

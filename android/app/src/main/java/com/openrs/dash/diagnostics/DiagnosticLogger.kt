@@ -181,6 +181,19 @@ object DiagnosticLogger {
 
     @Volatile var sessionStartMs: Long = 0L; private set
     @Volatile var lastVehicleState: VehicleState? = null
+    /** A handshake may reconnect before any CAN frame. The old snapshot stays disconnected
+     * until a new frame replaces it, even when the most recent wheel reply is under a minute old. */
+    internal var linkDown = false
+        set(down) = synchronized(lock) {
+            field = down
+            if (down) invalidateLastConnection()
+        }
+
+    internal fun invalidateLastConnection() = synchronized(lock) {
+        val last = lastVehicleState
+        if (last?.isConnected == true) lastVehicleState = last.copy(isConnected = false)
+    }
+
     @Volatile var isOpenRsFirmware: Boolean = false
     @Volatile var firmwareVersion: String = "WiCAN stock"
     @Volatile var sessionHost: String = ""
@@ -373,6 +386,8 @@ object DiagnosticLogger {
     /** Consecutive VIN bytes that make a frame count as holding it, once the VIN is known. Cheap to tune. */
     internal const val VIN_RUN_MIN = 4
     @Volatile private var knownVin: ByteArray? = null
+    // An opaque snapshot may itself contain identifiers, including before the VIN is known.
+    private val snapshotResponses = mutableSetOf<Int>()
     private val f190CfBytesLeft = HashMap<Int, Int>()
     private var vinFramesMaskedPage = 0L
     private var vinFramesMaskedContent = 0L
@@ -558,6 +573,7 @@ object DiagnosticLogger {
             rawLog?.close(relativeMs())
             rawLog = null
             knownVin = null
+            snapshotResponses.clear()
             f190CfBytesLeft.clear()
             vinFramesMaskedPage = 0L
             vinFramesMaskedContent = 0L
@@ -579,6 +595,7 @@ object DiagnosticLogger {
             token = ++sessionToken
             adapterStatus = AdapterStatusRecord.NotRequested(adapterStatusReason)
             lastVehicleState = null
+            linkDown = false
             frameInventory.clear()
             decodeTraceDeque.clear()
             sessionEventsDeque.clear()
@@ -613,6 +630,7 @@ object DiagnosticLogger {
                         "# Lines are in the order they were logged, not in time order: order by the time",
                         "# A frame refused as shorter than its ID's decoder reads: # RX (relative_seconds) can0 ID#DATA $RX_REFUSED_SHORT",
                         "# Read by can-utils' canplayer and log2asc, which skip the # lines",
+                        "# Snapshot (59 04) consecutive frame data bytes read 00",
                         "# VIN-bearing frames keep ID, length, time and mux; their data bytes read 00",
                         "# TPMS sensor IDs (BCM DIDs 0x280B, 0x280F-0x2812, and a known ID in any frame) and 0x398's last six bytes read 00 too",
                     ),
@@ -633,8 +651,9 @@ object DiagnosticLogger {
     }
 
     fun sessionEnd() {
+        linkDown = true
         event("SESSION", "Ended after ${formatDuration(sessionDurationMs)}")
-        EventLog.sessionEnd()
+        CommandLog.closeSession()
         synchronized(lock) {
             rawLog?.close(relativeMs())
             uiTimingCounting = false   // #421: no frames counted between sessions; the counts stay for the export
@@ -721,6 +740,17 @@ object DiagnosticLogger {
     private fun vinBytes(canId: Int, d: ByteArray): Int {
         if (d.isEmpty()) return 0
         val b0 = d[0].toInt() and 0xFF
+        // A 59 04 first frame holds only service, DTC and status. Keep PCI and timing on every
+        // continuation until a new first frame, even after a timeout or a broken sequence.
+        if (canId in 0x700..0x7FF) synchronized(lock) {
+            when (b0 and 0xF0) {
+                0x10 -> if (d.size >= 4 && d[2].toInt() == 0x59 && d[3].toInt() == 4) {
+                    snapshotResponses.add(canId)
+                } else snapshotResponses.remove(canId)
+                0x20 -> if (canId in snapshotResponses) return fromByte(1, d.size)
+                else -> Unit
+            }
+        }
         val page = when {
             canId == CanDecoder.ID_VIN_MUX && b0 == 0xC1 -> fromByte(2, d.size)
             canId == ID_VIN_MUX_2 && b0 == 0x10 -> fromByte(5, d.size)
@@ -913,7 +943,7 @@ object DiagnosticLogger {
                 traceDropped++
             }
 
-            lastVehicleState = newState
+            lastVehicleState = if (linkDown && newState.isConnected) newState.copy(isConnected = false) else newState
 
             // ── Option C: SLCAN raw log ──────────────────────────────────────
             writePreformattedSlcanLine(relMs, slcanLine, received = true)

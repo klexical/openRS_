@@ -18,7 +18,7 @@ object PolledFreshness {
     /** Fields refreshed by the fast group while the engine runs. */
     val FAST_TAGS = setOf(
         "tipActualKpa", "tipDesiredKpa", "wgdcDesired",
-        "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "ignCorrCyl4",
+        "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "pcm03EfRaw",
     )
 
     /**
@@ -34,9 +34,14 @@ object PolledFreshness {
     /** [fieldState] of [value] under this rule: NotPolled (never decoded), Available, or Stale (with its age). */
     fun <T> state(vs: VehicleState, tag: String, value: T, nowMs: Long = System.currentTimeMillis()): FieldState<T> =
         fieldState(value, vs.fieldLastUpdateMs[tag], nowMs,
-            pollIntervalMs = refreshMs(tag, vs.rpm > ObdConstants.FAST_POLL_MIN_RPM))
+            pollIntervalMs = refreshMs(tag, vs.rpm > ObdConstants.FAST_POLL_MIN_RPM),
+            receiptAgeMs = vs.fieldAgeMs(tag, nowMs))
 
     /** True only while the reading is current under this rule. */
     fun isFresh(vs: VehicleState, tag: String, nowMs: Long = System.currentTimeMillis()): Boolean =
         state(vs, tag, Unit, nowMs) is FieldState.Available
+
+    /** A current display also requires a live link, even if the last reply is recent. */
+    fun isLive(vs: VehicleState, tag: String, nowMs: Long): Boolean =
+        vs.isConnected && isFresh(vs, tag, nowMs)
 }

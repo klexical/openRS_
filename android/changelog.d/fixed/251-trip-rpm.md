@@ -1,0 +1,1 @@
+- **TRIP retains peak RPM between GPS fixes** — New drive summaries and exports include accepted engine readings throughout active recording. Map markers still show the highest RPM sampled at a recorded location. ([#251](https://github.com/klexical/openRS_/issues/251))

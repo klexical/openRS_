@@ -428,4 +428,29 @@ class BleWriteOutcomeTest {
         val i = tipIntervalAroundOneMiss(gatt13 = true)
         assertTrue("interval $i ms, limit ${BoostRule.TIP_FRESH_MS} ms", i <= BoostRule.TIP_FRESH_MS)
     }
+
+    @Test fun refusedFirstOrLaterProbeCanRecoverOnANewExplicitScan() = runTest {
+        val link = connected(rpm = 0.0) {
+            it.reply = { did -> probeReply(did) }
+        }
+        advanceTimeBy(25_000L)
+        val shown = mutableListOf<Int>()
+        suspend fun scan() = runDidProbeScan("PCM", 0x7E0, 0x7E8, probeDids, link.conn::sendRawQuery, { false }) {
+            assertEquals("FOUND", it.status)
+            shown += it.did
+        }
+        for (at in listOf(0, 1)) {
+            shown.clear()
+            link.first.refuse = { line -> line == lineOf(probeDids[at]) }
+            val end = scan()
+            assertTrue("$end", end is DidProbeEnd.Failed && !end.sent && end.did == probeDids[at] && "IOException" in end.reason)
+            assertEquals(probeDids.take(at), shown)
+        }
+        link.first.refuse = { false }
+        shown.clear()
+        assertEquals(DidProbeEnd.Complete, scan())
+        assertEquals(probeDids, shown)
+        assertEquals((listOf(probeDids.first()) + probeDids).map(::lineOf),
+            link.first.chunks.filter { chunk -> probeDids.any { lineOf(it) == chunk } })
+    }
 }

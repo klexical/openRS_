@@ -22,8 +22,8 @@ class BatteryFreshnessTest {
     // and the reply was received while it ran, with CAN frames current (#365)
     private fun vs(volts: Double, stampAgeMs: Long?, connected: Boolean = true) = VehicleState(
         isConnected = connected, batteryVoltage = volts, rpm = 850.0, lastUpdate = now,
-        fieldLastUpdateMs = stampAgeMs?.let { mapOf("batteryVoltage" to now - it, ChargeTarget.RUNNING_TAG to now - it) }
-            ?: emptyMap(),
+        fieldLastUpdateMs = mapOf(com.openrs.dash.can.CanDecoder.RPM_TAG to now) +
+            (stampAgeMs?.let { mapOf("batteryVoltage" to now - it, ChargeTarget.RUNNING_TAG to now - it) } ?: emptyMap()),
     )
     private val cell = DashCell("batteryVoltage", "number", "CHG")
 

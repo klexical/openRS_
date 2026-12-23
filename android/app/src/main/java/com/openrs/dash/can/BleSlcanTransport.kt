@@ -126,10 +126,13 @@ class BleSlcanTransport(
     }
 
     override suspend fun readLine(): String? = core.readLine()
+    override suspend fun readReceivedLine() = core.readReceivedLine()
 
     override suspend fun writeLine(frame: String) = core.writeLine(frame)
 
     override suspend fun write(frame: String): WriteOutcome = core.write(frame)
+    override suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit): WriteOutcome =
+        core.write(frame, beforeSubmit)
 
     override fun close() {
         core.close()                                            // closes the GATT once connected (via the link)

@@ -112,6 +112,7 @@ class SlcanFramingTest {
                 for ((at, text) in notifications) backgroundScope.launch { delay(at); core.onNotify(pro.notify, text.toByteArray()) }
             }
             override suspend fun readLine() = core.readLine()
+            override suspend fun readReceivedLine() = core.readReceivedLine()
             override suspend fun writeLine(frame: String) = core.writeLine(frame)
             override fun close() = core.close()
             override val label = "BLE fake"
@@ -123,7 +124,9 @@ class SlcanFramingTest {
         )
         backgroundScope.launch {
             conn.connectHybrid({ obd -> state.value = ObdMerge.merge(state.value, obd) }, { state.value })
-                .collect { (id, data) -> session.onCanFrame(id, data, 0.0) }
+                .collect { frame ->
+                    session.onCanFrame(frame.id, frame.data, 0.0, frame.atRelMs, frame.receivedMs, frame.receivedNanos)
+                }
         }
         advanceTimeBy(5_000L)
         return state
@@ -141,7 +144,7 @@ class SlcanFramingTest {
     @Test fun `control - two lines in one notification both decode`() = runTest {
         val vs = run(100L to "t09080000C1FF617D0000\r", 1_500L to oil70 + oil80).value
         assertEquals(80.0, vs.oilTempC, 0.0)
-        assertEquals(80.0, vs.session.peakOilTempC, 0.0)
+        assertEquals("#251 first line sets peak, jump on second line only updates live", 70.0, vs.session.peakOilTempC, 0.0)
     }
 
     @Test fun `two lines spliced without a CR never reach the decoder`() = runTest {

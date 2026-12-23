@@ -8,6 +8,14 @@ package com.openrs.dash.can
  */
 internal const val MAX_SLCAN_LINE_CHARS = 256
 
+/** Time at the first app-owned buffer. Wall time dates samples, nanos orders commands and elapsedNanos includes sleep. */
+class ReceivedLine(
+    val text: String,
+    val wallMs: Long = com.openrs.dash.diagnostics.DiagnosticLogger.sessionClock(),
+    val nanos: Long = System.nanoTime(),
+    val elapsedNanos: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+)
+
 /**
  * Abstraction over the physical transport used to exchange SLCAN frames
  * with a WiCAN / MeatPi adapter.
@@ -20,6 +28,8 @@ internal const val MAX_SLCAN_LINE_CHARS = 256
  * transparently.
  */
 interface SlcanTransport {
+    /** Wi-Fi controls use this attempt's endpoint, including a probe hand-over or a retry after settings changed. */
+    val commandHost: String? get() = null
 
     /** Open the underlying connection. Throws on failure. */
     suspend fun open()
@@ -29,6 +39,9 @@ interface SlcanTransport {
      * Returns `null` on EOF / disconnect.
      */
     suspend fun readLine(): String?
+
+    /** Buffered transports capture this before enqueueing, rather than when the consumer resumes. */
+    suspend fun readReceivedLine(): ReceivedLine? = readLine()?.let { ReceivedLine(it) }
 
     /**
      * Write a raw SLCAN frame string.
@@ -42,6 +55,12 @@ interface SlcanTransport {
      * default; a failure is still thrown (see [WriteFailure] for the not-sent / uncertain prefixes).
      */
     suspend fun write(frame: String): WriteOutcome { writeLine(frame); return WriteOutcome.SENT }
+
+    /** Register reply ownership after any wait for the writer, immediately before submitting the bytes that complete the line. */
+    suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit): WriteOutcome {
+        beforeSubmit()
+        return write(frame)
+    }
 
     /** Close the connection and release resources. */
     fun close()

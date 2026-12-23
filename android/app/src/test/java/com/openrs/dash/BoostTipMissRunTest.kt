@@ -42,7 +42,7 @@ class BoostTipMissRunTest {
     private fun vs(tipAt: Long, now: Long) = VehicleState(
         isConnected = true, rpm = 900.0, barometricPressure = 96.5, tipActualKpa = 158.2, boostKpa = 101.325,
         lastUpdate = now,
-        fieldLastUpdateMs = mapOf(BoostRule.TIP_TAG to tipAt, BoostRule.CAN_TAG to now),
+        fieldLastUpdateMs = mapOf(BoostRule.TIP_TAG to tipAt, BoostRule.CAN_TAG to now, "rpm" to now),
     )
 
     /** Whether TIP's reading is fresh at every 50 ms between the answered replies around a run of [misses] lost TIP replies. */

@@ -1,0 +1,1 @@
+- **GARAGE waits for a charging target** — The CAR card and detail sheet only show a voltage for CHG (PCM) once the PCM reports its target. A reported zero still appears as 0.00 V. (addresses [#770](https://github.com/klexical/openRS_/issues/770))

@@ -1,0 +1,1 @@
+- **DRIVE keeps VEHICLE labels together at large text sizes** — The panel switches to two columns when larger text needs more room for COOLANT and FUEL. (addresses [#810](https://github.com/klexical/openRS_/issues/810))

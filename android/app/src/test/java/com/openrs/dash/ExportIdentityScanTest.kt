@@ -76,23 +76,26 @@ class ExportIdentityScanTest {
 
     /**
      * #252: the event log of a session the real service started. Its header names the adapter's kind and the link's kind
-     * and no more of the adapter, and a command sent through the service's own sender is in it: the service wraps
-     * every sender it builds.
+     * and no more of the adapter. A locally refused attempt has a verdict but never a fabricated adapter exchange.
      */
-    @Test fun `a Bluetooth session's event log names kind and link only, and holds a command sent through the service`() = runBlocking {
+    @Test fun `a Bluetooth session's event log names kind and link only, and records a refused tap without a write`() = runBlocking {
         settings("BLUETOOTH")
         val service = TestServices.create()
         service.startConnection()
+        val tap = com.openrs.dash.diagnostics.CommandLog.tap(com.openrs.dash.diagnostics.CarControl.DRIVE_MODE, "Sport")
         val answer = service.firmwareApi!!.setDriveMode(1)             // no link is up: a failure with its fixed text
         assertTrue(answer.isFailure)
+        assertEquals(com.openrs.dash.can.FirmwareFailure.NOT_CONNECTED,
+            com.openrs.dash.can.FirmwareFailure.textOf(answer.exceptionOrNull()))
+        com.openrs.dash.diagnostics.CommandLog.result(tap, com.openrs.dash.can.DriveCommandResult.ConnectionLost)
         DiagnosticExporter.export(ctx)
         val texts = zipText()
         val index = org.json.JSONObject(texts.entries.single { it.key.startsWith("events_index_") }.value).getJSONArray("sessions")
         val current = (0 until index.length()).map { index.getJSONObject(it) }.single { it.getBoolean("current") }
         assertEquals("MeatPi Pro", current.getString("adapter")); assertEquals("Bluetooth", current.getString("link"))
         val lines = texts.getValue(current.getString("file")).lines().filter { it.isNotEmpty() }.map { org.json.JSONObject(it) }
-        assertEquals(listOf("session", "cmd.sent", "cmd.reply"), lines.map { it.getString("k") })
-        assertEquals("Sport", lines[1].getString("target")); assertFalse(lines[2].getBoolean("ok"))
+        assertEquals(listOf("session", "ui", "cmd.result"), lines.map { it.getString("k") })
+        assertEquals("Sport", lines[1].getString("target")); assertEquals("connection-lost", lines[2].getString("outcome"))
         assertClean(texts)
         service.stopConnection(com.openrs.dash.service.LinkStopReason.USER_DISCONNECT)
     }

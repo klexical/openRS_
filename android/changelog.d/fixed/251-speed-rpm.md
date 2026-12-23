@@ -1,0 +1,1 @@
+- **Single speed and RPM jumps stay out of recorded results** — A sudden rise from rest or idle needs a second similar reading before it counts in new history, peaks and PERF. Live gauges and warnings still respond immediately. ([#251](https://github.com/klexical/openRS_/issues/251))

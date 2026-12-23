@@ -248,7 +248,9 @@ class MainActivity : ComponentActivity() {
             var settingsOpen    by remember { mutableStateOf(false) }
             var settingsAtConnection by remember { mutableStateOf(false) }
             var showCustomDash  by remember { mutableStateOf(false) }
-            var stageOpen       by remember { mutableStateOf(false) }
+            val stageParent = rememberCoroutineScope()
+            val stage = remember(stageParent) { ModeStageSession(stageParent) }
+            val stageOpen = stage.open
             // The Mode stage's first-use hint: the closed header control breathes until the stage has been opened twice
             val appCtx = androidx.compose.ui.platform.LocalContext.current
             var stageOpens      by remember { mutableIntStateOf(ModeStageHints.opens(appCtx)) }
@@ -418,8 +420,8 @@ class MainActivity : ComponentActivity() {
                                         link         = link,
                                         cancelable   = cancelable,
                                         driveState   = headerDriveState,
-                                        onModeClick  = { stageOpen = !stageOpen },
-                                        onPullDown   = { stageOpen = true },
+                                        onModeClick  = { if (stage.open) stage.close() else stage.show() },
+                                        onPullDown   = { stage.show() },
                                         demoActive   = demo.active,
                                         stageOpen    = stageOpen,
                                         stageHint    = stageOpens < ModeStageHints.LEARNED,
@@ -446,14 +448,14 @@ class MainActivity : ComponentActivity() {
 
                                     // Back closes the Mode stage and stays on this screen; the mode is untouched.
                                     // Disabled while closed, so Back works as usual again.
-                                    BackHandler(enabled = stageOpen) { stageOpen = false }
+                                    BackHandler(enabled = stageOpen) { stage.close() }
 
                                     // The Mode stage drops over the page (nothing under it moves); the header control closes it
                                     Box(Modifier.weight(1f)) {
                                     Column(Modifier.fillMaxSize()) {
                                     WifiCoexistenceBanner()
                                     // Auto-dismiss dock on tab change
-                                    LaunchedEffect(selectedTab) { stageOpen = false }
+                                    LaunchedEffect(selectedTab) { stage.close() }
 
                                     // TRIP on screen at all (settled or mid-swipe) — pinned off-screen pages don't count
                                     val tripVisible by remember {
@@ -514,11 +516,6 @@ class MainActivity : ComponentActivity() {
                                                             { moduleName -> svc.retryScanModule(moduleName) }
                                                         fn
                                                     },
-                                                    onFetchFreezeFrames = service?.let { svc ->
-                                                        val fn: suspend (List<com.openrs.dash.data.DtcResult>) -> List<com.openrs.dash.data.DtcResult> =
-                                                            { codes -> svc.fetchFreezeFrames(codes) }
-                                                        fn
-                                                    },
                                                     onSendRawQuery = service?.let { svc ->
                                                         val q: suspend (Int, String, Long) -> com.openrs.dash.can.RawReply? =
                                                             { r, f, t -> svc.sendRawQuery(r, f, t) }
@@ -538,13 +535,16 @@ class MainActivity : ComponentActivity() {
                                         enter = slideInVertically(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)) { -it } + fadeIn(tween(180)),
                                         exit = slideOutVertically(tween(220)) { -it } + fadeOut(tween(200)),
                                     ) {
-                                        ModeStage(
-                                            vs = vs,
-                                            canControl = isFw && vs.isConnected,
-                                            firmwareApi = service?.firmwareApi,
-                                            snackbarHostState = snackbarHostState,
-                                            onClose = { stageOpen = false },
-                                        )
+                                        androidx.compose.runtime.key(stage.scope) {
+                                            ModeStage(
+                                                scope = stage.scope,
+                                                vs = vs,
+                                                canControl = isFw && vs.isConnected,
+                                                firmwareApi = service?.firmwareApi,
+                                                snackbarHostState = snackbarHostState,
+                                                onClose = { stage.close() },
+                                            )
+                                        }
                                     }
                                     ModeStageTip(visible = stageTip && !stageOpen)
                                     }
@@ -583,8 +583,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         EdgeShiftLight(
-                            // Last RPM freezes on an adapter drop — don't keep flashing on it.
-                            rpm       = if (vs.isConnected) vs.rpm.toFloat() else 0f,
+                            vs        = vs,
                             shiftRpm  = prefs.edgeShiftRpm.toFloat(),
                             enabled   = prefs.edgeShiftLight,
                             colorMode = prefs.edgeShiftColor,

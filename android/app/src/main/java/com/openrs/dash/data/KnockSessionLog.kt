@@ -34,8 +34,8 @@ object KnockSessionLog {
 
     /** Start a new session at [nowMs] — drops events and rejects stamps older than it. */
     @Synchronized
-    fun reset(nowMs: Long = System.currentTimeMillis()) {
-        gate = FreshnessGate(nowMs)
+    fun reset(nowMs: Long = System.currentTimeMillis(), elapsedNanos: Long? = null) {
+        gate = FreshnessGate(nowMs, elapsedNanos)
         tracker = PullTracker()
         _events.value = emptyList()
         _pulls.value = Pulls()
@@ -44,9 +44,9 @@ object KnockSessionLog {
 
     /** Feed the merged live state after an OBD merge. */
     @Synchronized
-    fun onState(vs: VehicleState, nowMs: Long, lat: Double? = null, lng: Double? = null) {
-        tracker.update(nowMs, vs.rpm, vs.throttleOrPedalPct)
-        val captured = KnockCapture.eventsFrom(vs, gate, driveId = 0L, now = nowMs, lat = lat, lng = lng)
+    fun onState(vs: VehicleState, nowMs: Long, lat: Double? = null, lng: Double? = null, elapsedNow: Long? = null) {
+        vs.rpmForHistory(nowMs, elapsedNow)?.let { tracker.update(nowMs, it, vs.throttleOrPedalPct) }
+        val captured = KnockCapture.eventsFrom(vs, gate, driveId = 0L, now = nowMs, lat = lat, lng = lng, elapsedNow = elapsedNow)
         if (captured.isNotEmpty()) {
             tracker.markKnock(nowMs)
             val merged = _events.value + captured

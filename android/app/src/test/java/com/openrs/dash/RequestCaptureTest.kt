@@ -50,6 +50,18 @@ class RequestCaptureTest {
         val writes: MutableList<Pair<String, Long>> = java.util.Collections.synchronizedList(mutableListOf())
         override suspend fun open() = Unit
         override suspend fun readLine(): String? = lines.receiveCatching().getOrNull()
+        var queuedMs = 0L
+        var beforeFirstPoll: suspend () -> Unit = {}
+        override suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit): WriteOutcome {
+            if (frame.startsWith("t7E080322A101")) delay(queuedMs)
+            else if (frame.startsWith("t7E080322")) {
+                val action = beforeFirstPoll
+                beforeFirstPoll = {}
+                action()
+            }
+            beforeSubmit()
+            return write(frame)
+        }
         override suspend fun write(frame: String): WriteOutcome {
             val f = frame.trimEnd('\r')
             writes += f to now()
@@ -503,5 +515,69 @@ class RequestCaptureTest {
         assertEquals("Request capture", com.openrs.dash.ui.REQUEST_CAPTURE_LABEL)
         assertEquals("Capture requests one at a time (this connection only): PCM readings update more slowly while it is on.",
             com.openrs.dash.ui.REQUEST_CAPTURE_TEXT)
+    }
+
+    @Test fun `queued time does not shorten capture quarantine`() = runTest {
+        session()
+        val p = pcm({ did -> if (did == "A101") emptyList() else listOf(positive(did)) })
+        val conn = connect(p, rpm = 0.0); advanceTimeBy(1_000L); capture.set(true)
+        advanceTimeBy(34_000L)                                      // the engine-off sweep is done; the poller idles 30 s
+        p.queuedMs = 1_500L
+        backgroundScope.launch {
+            conn.sendRawQuery(0x7E8, "t7E080322A10100000000\r", 1_000L)
+            conn.sendRawQuery(0x7E8, "t7E080322A10200000000\r", 1_000L)
+        }
+        advanceTimeBy(9_000L)
+        val first = p.pcmReads().first { it.first == "A101" }.second
+        val second = p.pcmReads().first { it.first == "A102" }.second
+        assertTrue("premise: no poll in between", p.pcmReads().none { it.second in (first + 1) until second })
+        assertTrue("the second probe went out ${second - first} ms after the first", second - first >= RequestCapture.LATE_WINDOW_MS)
+    }
+
+    @Test fun captureSwitchCannotOvertakeAPollWaitingForTheWriter() = runTest {
+        session()
+        val p = pcm({ did -> listOf(positive(did, afterMs = 500L)) }, outcome = { WriteOutcome.POSSIBLY_DELIVERED })
+        val conn = connect(p)
+        p.beforeFirstPoll = {
+            capture.set(true)
+            backgroundScope.launch { conn.sendRawQuery(0x7E8, "t7E080322A10100000000\r", 1_000L) }
+            delay(200L)
+        }
+        advanceTimeBy(25_000L)
+        val reads = p.pcmReads()
+        assertTrue("queued poll must go first", reads.first().first != "A101")
+        val probeAt = reads.first { it.first == "A101" }.second
+        assertTrue("probe waited for poll's reply", probeAt - reads.first().second >= 500L)
+    }
+
+    @Test fun capturePollCannotOvertakeAProbeWaitingForTheWriter() = runTest {
+        session()
+        val p = pcm({ did -> listOf(positive(did, afterMs = 500L)) }, outcome = { WriteOutcome.POSSIBLY_DELIVERED })
+        val conn = connect(p)
+        advanceTimeBy(22_000L)
+        p.queuedMs = 1_500L
+        val before = p.pcmReads().size
+        backgroundScope.launch { conn.sendRawQuery(0x7E8, "t7E080322A10100000000\r", 1_000L) }
+        advanceTimeBy(10L)
+        capture.set(true)
+        advanceTimeBy(8_000L)
+        val reads = p.pcmReads().drop(before)
+        assertEquals("A101", reads.first().first)
+        assertTrue("poll waited for the probe", reads[1].second - reads.first().second >= 500L)
+    }
+
+    @Test fun captureSwitchWhileProbeWaitsForPollReservesTheWholeTurn() = runTest {
+        session()
+        val p = pcm({ did -> listOf(positive(did, afterMs = 500L)) }, outcome = { WriteOutcome.POSSIBLY_DELIVERED })
+        val conn = connect(p)
+        p.beforeFirstPoll = {
+            backgroundScope.launch { conn.sendRawQuery(0x7E8, "t7E080322A10100000000\r", 1_000L) }
+            delay(10L)
+            capture.set(true)
+            delay(200L)
+        }
+        advanceTimeBy(25_000L)
+        val (probe, next) = p.readAndNext("A101")
+        assertTrue("next poll after ${next - probe} ms", next - probe >= 500L)
     }
 }

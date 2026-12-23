@@ -467,6 +467,8 @@ class BleWriteBoundaryTest {
                     }
                 }
                 override suspend fun readLine() = core.readLine()
+                override suspend fun readReceivedLine() = core.readReceivedLine()
+                override suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit) = core.write(frame, beforeSubmit)
                 override suspend fun writeLine(frame: String) = core.writeLine(frame)
                 override suspend fun write(frame: String) = core.write(frame)          // as BleSlcanTransport does
                 override fun close() = core.close()
@@ -659,5 +661,51 @@ class BleWriteBoundaryTest {
             assertEquals(1, link.first.attempts.count { it.line == lineOf(did).substring(0, 20) })
             assertEquals(1, link.first.attempts.count { it.line == lineOf(did) })
         }
+    }
+
+    @Test fun cancelledProbeCallbackCannotAnswerTheNextWrite() = runTest {
+        val g = rig(mtu = 247) { if (it.index == 0) Act.Silent else e133 }
+        val job = launch { g.core.write(l22) }
+        runCurrent()
+        job.cancelAndJoin()
+        backgroundScope.launch { delay(5); g.core.onWrite(BleSetupPolicy.GATT_SUCCESS) }
+        assertUncertain("second write has its own error", runCatching { g.core.write(l19) }.exceptionOrNull())
+        assertEquals(listOf(l22, l19), g.parts)
+    }
+
+    @Test fun missingCallbackAfterCancellationDoesNotAllowAnotherSubmission() = runTest {
+        val g = rig(mtu = 247) { if (it.index == 0) Act.Silent else ok }
+        val job = launch { g.core.write(l22) }
+        runCurrent()
+        job.cancelAndJoin()
+        assertNotSent("missing callback", runCatching { g.core.write(l19) }.exceptionOrNull())
+        assertTrue(g.closed)
+        assertEquals(listOf(l22), g.parts)
+    }
+
+    @Test fun repliesBetweenAttChunksCannotFinishARead() = runTest {
+        val link = connected(23) { g ->
+            g.act = { part ->
+                val early = when (part.line) {
+                    "t7E08031902FF0000000" -> "t7E88035902FF00000000"
+                    lineOf(0xABCD).take(20) -> "t7E880462ABCD11000000"
+                    else -> null
+                }
+                if (early != null) g.core.onNotify(pro.notify, "$early\r".toByteArray())
+                ok
+            }
+            g.onLine = { line ->
+                val reply = when (line) {
+                    "t7E08031902FF00000000\r" -> "t7E88075902FF01231C09"
+                    lineOf(0xABCD) -> "t7E880462ABCD22000000"
+                    else -> null
+                }
+                if (reply != null) g.core.onNotify(pro.notify, "$reply\r".toByteArray())
+            }
+        }
+        val scan = link.conn.performDtcScan(DtcScanner.MODULES.take(1))
+        val probe = link.conn.sendRawQuery(0x7E8, lineOf(0xABCD)) as com.openrs.dash.can.RawReply.Frame
+        assertEquals(7, scan.payloads.getValue("PCM").size)
+        assertEquals(0x22, probe.data[4].toInt())
     }
 }

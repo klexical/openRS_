@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
@@ -21,6 +22,7 @@ import com.openrs.dash.ui.AppHeader
 import com.openrs.dash.ui.DrivePage
 import com.openrs.dash.ui.LinkUi
 import com.openrs.dash.ui.GaragePage
+import com.openrs.dash.ui.LocalWallClock
 import com.openrs.dash.ui.UserPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -174,32 +176,47 @@ class LaunchControlDisplayTest {
     }
 
     /**
-     * QA F3: GARAGE's "LC" goes away by itself. A fresh 0x420 shows "LC"; then real time passes with the looper idling and
-     * nothing else (no new frame, no state write: the composition holds a plain value), and once the stamp is older than
-     * the window the row reads "—". On GARAGE only the 0.5 s wall-clock tick (`wallClockMs(500L)`) re-reads the time:
-     * without it the row keeps "LC" until some other state changes.
+     * GARAGE must drop LC on its own 500 ms clock tick, with no new frame or state write.
+     * A slow first render can take longer than the 1.5 s freshness window. Give that render
+     * a fixed time and advance an ordinary variable, which cannot trigger recomposition.
      */
     @Test fun `GARAGE's LC goes away by itself after the window - no new frame, no state write`() {
-        garage { live }                                   // warm-up: a JVM's first composition can take over 1.5 s
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-        val activity = controller.get()
-        val stampedAt = now
-        val vs = feed(live, CanDecoder.ID_DRIVE_MODE_EXT, f420(lc = true), stampedAt)
-        activity.setContent {
-            Box(Modifier.fillMaxSize()) { GaragePage(debugLines = emptyList(), vs = vs, p = UserPrefs(), snackbarHostState = SnackbarHostState()) }
+        try {
+            val activity = controller.get()
+            val stampedAt = now
+            var clock = stampedAt
+            fun advanceTo(ageMs: Long) {
+                clock = stampedAt + ageMs
+                // Compose delay can use real time under Robolectric. Allow two 500 ms ticks
+                // and a frame to recompose. Other tiles on the page have their own clocks.
+                val until = System.nanoTime() + Duration.ofMillis(1_100).toNanos()
+                while (System.nanoTime() < until) {
+                    Thread.sleep(50)
+                    idleFrames(3)
+                }
+            }
+            val vs = feed(live, CanDecoder.ID_DRIVE_MODE_EXT, f420(lc = true), stampedAt)
+            activity.setContent {
+                CompositionLocalProvider(LocalWallClock provides { clock }) {
+                    Box(Modifier.fillMaxSize()) {
+                        GaragePage(debugLines = emptyList(), vs = vs, p = UserPrefs(), snackbarHostState = SnackbarHostState())
+                    }
+                }
+            }
+            idleFrames(4)
+            assertTrue("LC at receipt", "LC" in texts(activity))
+            advanceTo(LaunchControl.FRESH_MS)
+            assertTrue("LC at the inclusive freshness boundary", "LC" in texts(activity))
+            advanceTo(LaunchControl.FRESH_MS + 1L)
+            val later = texts(activity)
+            assertTrue("GARAGE's Launch Control row is on screen: $later", "Launch Control" in later)
+            assertTrue("no LC just after the last 0x420 expires: $later", "LC" !in later)
+        } finally {
+            close(controller)
         }
-        idleFrames(4)
-        val fresh = texts(activity)
-        assertTrue("LC while the 0x420 is fresh (read ${now - stampedAt} ms after it): $fresh", "LC" in fresh)
-        while (now - stampedAt < LaunchControl.FRESH_MS + 1_000L) { Thread.sleep(50); idleFrames(3) }
-        val later = texts(activity)
-        close(controller)
-        assertTrue("GARAGE's Launch Control row is on screen: $later", "Launch Control" in later)
-        assertTrue("no LC ${now - stampedAt} ms after the last 0x420, with no new frame (failing only in a full run? A Compose " +
-            "test earlier in this JVM left an activity alive or work queued at exit: destroy it and drain the looper there): " +
-            "$later", "LC" !in later)
     }
 
     /**

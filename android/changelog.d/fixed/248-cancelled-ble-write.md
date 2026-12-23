@@ -1,0 +1,1 @@
+- **Bluetooth writes** — After a cancelled diagnostic write the app waits for its callback before sending another line. If the callback never arrives the connection closes. Time spent queued no longer shortens the wait for late adapter or capture replies. (addresses [#248](https://github.com/klexical/openRS_/issues/248))

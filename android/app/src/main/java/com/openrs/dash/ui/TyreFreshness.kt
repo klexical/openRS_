@@ -1,6 +1,7 @@
 package com.openrs.dash.ui
 
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.data.tyreDifferencePsi
 
 /**
  * One wheel as THERMAL's TYRES panel shows it. The pressure classification ([level]) counts only while the reading is
@@ -15,7 +16,7 @@ internal data class TyreView(
     val avail: TempAvail,
     /** [tireLevel] of the held pressure, whatever its age. */
     val heldLevel: Level,
-    /** Time since this wheel's own last reading; null when it has no stamp. */
+    /** Time since this wheel's own last reading; null for a missing or future stamp. */
     val ageMs: Long?,
     /** The held pressure is under the Low threshold / over the High threshold, whatever its age. */
     val underLow: Boolean,
@@ -48,25 +49,22 @@ internal fun tyreView(
     return TyreView(
         position = position, psi = psi, avail = avail,
         heldLevel = tireLevel(psi, low, warn, high),
-        ageMs = lastUpdateMs?.takeIf { it > 0L }?.let { (nowMs - it).coerceAtLeast(0L) },
+        ageMs = lastUpdateMs?.takeIf { it in 1L..nowMs }?.let { nowMs - it },
         underLow = psi >= 0 && psi < low,
         overHigh = psi > high,
     )
 }
 
 /**
- * DRIVE's tyre alert input (#307): the pressures of the wheels whose reading is current by [tyreView]'s rule, labelled
- * FL / FR / RL / RR for [tyreIssues]. A held pressure is left out, so it raises no live LOW / PRESSURE / HIGH alert on
- * DRIVE; a current wheel beside it still does.
+ * DRIVE uses the same per-wheel ages as THERMAL (#307). Only current readings can raise alerts.
+ * Keep held pressures here so the VEHICLE summary can avoid an all-clear until they recover.
  */
-internal fun currentTyrePressures(
+internal fun driveTyreViews(
     vs: VehicleState, low: Double, warn: Double, high: Double, nowMs: Long,
-): List<Pair<String, Double>> = listOf(
+): List<TyreView> = listOf(
     Triple("FL", vs.tirePressLF, "tirePressLF"), Triple("FR", vs.tirePressRF, "tirePressRF"),
     Triple("RL", vs.tirePressLR, "tirePressLR"), Triple("RR", vs.tirePressRR, "tirePressRR"),
 ).map { (pos, psi, tag) -> tyreView(pos, psi, vs.fieldLastUpdateMs[tag], vs.isConnected, low, warn, high, nowMs) }
-    .filter { it.current }
-    .map { it.position to it.psi }
 
 /** "45s" / "3m" / "2h" — the same steps as the TPMS footer. */
 internal fun tyreAgeText(ageMs: Long): String {
@@ -79,13 +77,18 @@ internal fun tyreAgeText(ageMs: Long): String {
 }
 
 /**
- * The card's one status line. A held value says so with its age ("STALE 3m"); a held value that was under Low or over
- * High keeps that fact ("WAS LOW 3m" / "WAS HIGH 3m"). A current reading shows its pressure change ([deltaText]).
+ * The card's status line. A held value says so with its age ("STALE 3m"); a held value that was under Low or over
+ * High keeps that fact ("WAS LOW 3m" / "WAS HIGH 3m"). A current warning names its band before the pressure change (#809).
  */
 internal fun tyreStatusText(t: TyreView, deltaText: String): String = when (t.avail) {
     TempAvail.WARMING     -> "WARMING"
     TempAvail.UNAVAILABLE -> "N/A"
-    TempAvail.AVAILABLE   -> deltaText
+    TempAvail.AVAILABLE   -> when {
+        t.underLow -> "LOW"
+        t.overHigh -> "HIGH"
+        t.level == Level.WARN -> "CAUTION"
+        else -> deltaText
+    }
     TempAvail.STALE       -> {
         val word = when { t.wasLow -> "WAS LOW"; t.wasHigh -> "WAS HIGH"; else -> "STALE" }
         t.ageMs?.let { "$word ${tyreAgeText(it)}" } ?: word
@@ -110,6 +113,17 @@ internal data class TyrePanel(
         staleLow.joinToString(", ").uppercase() + " WAS LOW" + (staleLowAgeMs?.let { " · ${tyreAgeText(it)} AGO" } ?: "")
 }
 
+/** Both pages compare only the current wheels, including on a partial set. */
+internal fun currentTyreSpreadPsi(tyres: List<TyreView>): Double {
+    var low = Double.POSITIVE_INFINITY
+    var high = Double.NEGATIVE_INFINITY
+    for (wheel in tyres) if (wheel.current) {
+        low = minOf(low, wheel.psi)
+        high = maxOf(high, wheel.psi)
+    }
+    return if (low < high) tyreDifferencePsi(high, low) else 0.0
+}
+
 internal fun tyrePanel(tyres: List<TyreView>): TyrePanel {
     val current = tyres.filter { it.current }
     val wasLow = tyres.filter { it.wasLow }
@@ -117,7 +131,7 @@ internal fun tyrePanel(tyres: List<TyreView>): TyrePanel {
         level = worstLevel(tyres.map { it.level }),
         liveLow = current.filter { it.underLow }.map { it.position },
         staleLow = wasLow.map { it.position },
-        staleLowAgeMs = wasLow.mapNotNull { it.ageMs }.maxOrNull(),
-        currentSpreadPsi = if (current.size < 2) 0.0 else current.maxOf { it.psi } - current.minOf { it.psi },
+        staleLowAgeMs = if (wasLow.any { it.ageMs == null }) null else wasLow.maxOfOrNull { requireNotNull(it.ageMs) },
+        currentSpreadPsi = currentTyreSpreadPsi(tyres),
     )
 }

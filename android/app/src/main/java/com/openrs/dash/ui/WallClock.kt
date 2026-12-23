@@ -3,7 +3,11 @@ package com.openrs.dash.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.delay
+
+/** A frozen demo frame can supply its own time for the whole composition, including scrolled pages. */
+internal val LocalWallClock = staticCompositionLocalOf<() -> Long> { System::currentTimeMillis }
 
 /**
  * Wall-clock time for freshness decisions, re-read at least every [periodMs] even when no new VehicleState arrives —
@@ -12,7 +16,7 @@ import kotlinx.coroutines.delay
  * clock; tests replace it.
  */
 @Composable
-fun wallClockMs(periodMs: Long = 1_000L, clock: () -> Long = System::currentTimeMillis): Long {
+fun wallClockMs(periodMs: Long = 1_000L, clock: () -> Long = LocalWallClock.current): Long {
     val tick by produceState(clock()) {
         while (true) { delay(periodMs); value = clock() }
     }

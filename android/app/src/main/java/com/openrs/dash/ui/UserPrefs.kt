@@ -116,7 +116,7 @@ data class UserPrefs(
     val tireLabel: String get() = tyreUnitText
 
     /** Whether a raw PSI value is below the warning threshold. */
-    fun isTireLow(psi: Double): Boolean = psi in 0.01..tireLowPsi.toDouble()
+    fun isTireLow(psi: Double): Boolean = psi >= 0.01 && psi < tireLowPsi.asTyreLimit()
 
     // ── Theme system ────────────────────────────────────────────────────────
 

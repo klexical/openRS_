@@ -34,12 +34,10 @@ import com.openrs.dash.can.WebSocketSlcanTransport
 import com.openrs.dash.can.WicanApi
 import com.openrs.dash.can.WiFiFirmwareApi
 import com.openrs.dash.data.DriveDatabase
-import com.openrs.dash.data.DtcResult
 import com.openrs.dash.data.DtcScanRecord
 import com.openrs.dash.data.DtcScanResult
 import com.openrs.dash.data.LiveTelemetry
 import com.openrs.dash.data.SessionEntity
-import com.openrs.dash.data.SnapshotEntity
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.demo.DemoFirmwareApi
 import com.openrs.dash.demo.DemoMode
@@ -93,11 +91,11 @@ class CanDataService : Service() {
     private val sessionFrameCount = java.util.concurrent.atomic.AtomicLong()
 
     /** Adapter firmware command sender — WiFi REST or BLE AT+FRS. */
-    private var adapterFirmwareApi: FirmwareCommandSender? = null
+    @Volatile private var adapterFirmwareApi: (() -> FirmwareCommandSender)? = null
 
     /** The active firmware command sender. Demo mode routes every command to simulated state. */
     val firmwareApi: FirmwareCommandSender?
-        get() = if (DemoMode.isActive) DemoFirmwareApi else adapterFirmwareApi
+        get() = if (DemoMode.isActive) DemoFirmwareApi else adapterFirmwareApi?.invoke()
 
     /** Started / foreground state — promoted only while a connection runs (see [ForegroundController]). */
     private val foreground = ForegroundController(object : ForegroundController.Host {
@@ -119,8 +117,6 @@ class CanDataService : Service() {
     ): SlcanConnection {
         // The probe's open transport is the first attempt's (#324); later attempts open their own
         val s = AppSettings
-        val host = s.getHost(this)
-        val port = s.getPort(this)
         val autoReconnect = s.getAutoReconnect(this)
         val maxRetries = if (autoReconnect) 3 else 1
         val reconnectDelayMs = s.getReconnectInterval(this) * 1_000L
@@ -149,10 +145,19 @@ class CanDataService : Service() {
             heldDropAtMs     = heldDropAtMs,
         )
 
-        // Create the appropriate firmware command sender
-        // Every command goes through the event log's wrapper (#252): no caller reaches the adapter around it
-        adapterFirmwareApi = com.openrs.dash.can.LoggedCommandSender(
-            if (connMethod == "BLUETOOTH") BleFirmwareApi(conn) else WiFiFirmwareApi(this, host))
+        // Share the BLE queue and its late-answer window, but bind each UI sender to the verified attempt it saw.
+        val ble = if (connMethod == "BLUETOOTH") BleFirmwareApi(conn) else null
+        adapterFirmwareApi = {
+            val epoch = link.connectionEpoch
+            val owner = conn.commandTransport
+            val host = owner?.commandHost
+            val sender = ble ?: WiFiFirmwareApi(this, host.orEmpty())
+            com.openrs.dash.can.LoggedCommandSender(sender, com.openrs.dash.can.CommandPermit {
+                owner != null && connection === conn && conn.commandTransport === owner &&
+                    (ble != null || (!host.isNullOrBlank() && network != null && network == boundNetwork)) &&
+                    link.phase == LinkPhase.CONNECTED && link.connectionEpoch == epoch
+            })
+        }
 
         return conn
     }
@@ -163,7 +168,7 @@ class CanDataService : Service() {
 
     /**
      * Performs a full DTC scan across all Focus RS ECUs.
-     * Suspends for up to ~15 seconds while querying all modules.
+     * The optional snapshot pass adds at most 12 seconds after the main scan.
      * Returns an empty [DtcScanResult] if the adapter is not connected.
      *
      * [onModuleProgress] is called on each module state change for live UI updates.
@@ -176,7 +181,15 @@ class CanDataService : Service() {
         val conn = connection
             ?: return DtcScanResult(emptyList(), emptyMap())
         return try {
-            DtcScanner(this).scan(conn, onModuleProgress)
+            // Keep the optional snapshot pass on this scan's connection, even across an automatic reconnect.
+            val attempt = conn.frameAttempt
+            val result = DtcScanner(this).scan(conn, onModuleProgress)
+            if (result.codes.isEmpty() || connection !== conn || conn.frameAttempt != attempt) return result
+            val codes = try {
+                DtcScanner.fetchFreezeFrames(conn, result.codes, attempt)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { return result }
+            if (connection === conn && conn.isCurrentAttempt(attempt)) result.copy(codes = codes) else result
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -193,18 +206,6 @@ class CanDataService : Service() {
         val conn = connection ?: return com.openrs.dash.data.DtcModuleRetry(moduleName, emptyList(),
             com.openrs.dash.data.ModuleScanStatus.ERROR, "no adapter connection")
         return DtcScanner(this).scanSingleModule(conn, moduleName)
-    }
-
-    /**
-     * Fetch freeze frame data for DTCs that have snapshot records.
-     */
-    suspend fun fetchFreezeFrames(codes: List<DtcResult>): List<DtcResult> {
-        if (DemoMode.isActive) return codes
-        val conn = connection ?: return codes
-        return try {
-            DtcScanner(this).fetchFreezeFrames(conn, codes)
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { codes }
     }
 
     /**
@@ -641,18 +642,8 @@ class CanDataService : Service() {
         snapshot = { sid ->
             val vs = OpenRSDashApp.instance.vehicleState.value
             if (vs.isConnected) try {
-                sessionDb.driveDao().insertSnapshot(
-                    SnapshotEntity(
-                        sessionId  = sid,
-                        timestamp  = System.currentTimeMillis(),
-                        rpm        = vs.rpm,
-                        speedKph   = vs.speedKph,
-                        boostKpa   = vs.boostKpa,
-                        oilTempC   = vs.oilTempC,
-                        coolantTempC = vs.coolantTempC,
-                        throttlePct = vs.throttleOrPedalPct
-                    )
-                )
+                vs.sessionSnapshot(sid, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos())
+                    ?.let { sessionDb.driveDao().insertSnapshot(it) }
             } catch (e: Exception) {
                 android.util.Log.w("CAN", "Snapshot insert failed", e)
             }
@@ -899,6 +890,7 @@ class CanDataService : Service() {
             }
 
             conn.connectHybrid(
+                onHandshake = session::onHandshake,
                 onObdUpdate = { obdState ->
                     // Hop OBD state merges to Main.immediate: inline when already on
                     // Main, otherwise posts — keeps Compose collectors off the IO
@@ -916,7 +908,10 @@ class CanDataService : Service() {
                 },
                 getCurrentState = { OpenRSDashApp.instance.vehicleState.value }
             ).collect { frame ->
-                session.onCanFrame(frame.id, frame.data, conn.fps, frame.atRelMs)
+                session.onCanFrame(frame.id, frame.data, conn.fps, frame.atRelMs, frame.receivedMs,
+                    frame.receivedNanos, frame.elapsedNanos) {
+                    frame.attempt == conn.frameAttempt
+                }
             }
         }
         true
@@ -931,13 +926,16 @@ class CanDataService : Service() {
     }
 
     /** The live-data work of connection job [gen] — frames, derived values, auto-record (see [LinkSession]). */
-    private fun newLinkSession(gen: Int) = LinkSession(
+    @androidx.annotation.VisibleForTesting
+    internal fun newLinkSession(gen: Int) = LinkSession(
         link = link,
         gen = gen,
         telemetry = OpenRSDashApp.instance.liveTelemetry,
         recorder = object : LinkSession.Recorder {
             private val r get() = recorder()
             override val activeDriveId get() = r.driveState.value.let { if (it.isRecording) it.driveId else null }
+            override fun rpmAdmission() = r.rpmAdmission()
+            override fun onRpmFrame(frame: VehicleState) = r.onRpmFrame(frame)
             override fun onEngineRunning(sessionId: Long) { r.onEngineRunning(sessionId) }
             override fun onConnectionLost(atMs: Long) { r.onConnectionLost(atMs) }
             override fun onConnectionBack() { r.onConnectionBack() }
@@ -1032,6 +1030,7 @@ class CanDataService : Service() {
 
     /** Publish a live phase (the job is current — called inside the ownership lock): link phase, VehicleState flags, notification. */
     private fun applyPhase(phase: LinkPhase) {
+        DiagnosticLogger.linkDown = phase != LinkPhase.CONNECTED
         OpenRSDashApp.instance.linkPhase.value = phase
         OpenRSDashApp.instance.liveTelemetry.setLink(
             connected = phase == LinkPhase.CONNECTED, reconnecting = phase == LinkPhase.RECONNECTING)

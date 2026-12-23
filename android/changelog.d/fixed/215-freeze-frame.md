@@ -1,0 +1,1 @@
+- **Fault scans** — Freeze frames now match the module, full fault code and snapshot number. Readings stay hidden while the module’s data format is unverified. (addresses [#215](https://github.com/klexical/openRS_/issues/215))

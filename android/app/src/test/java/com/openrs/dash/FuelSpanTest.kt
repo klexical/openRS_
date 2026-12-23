@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * one full-tank drive stored 8.24 L/100 km against 12.66 over the span measured. The average now divides by the distance
  * since the fuel start. Separately, a drop faster than [com.openrs.dash.data.FuelUsed.MAX_STANDSTILL_L_PER_HR] (after one
  * gauge step) while the car stands still is taken for the level settling, not fuel (a cold start fell 7 steps in 48 s, standing
- * still), and is not counted. DRIVE's session (FuelEconomy, which the drive stores as its average) and the drive's own
+ * still), and is not counted. DRIVE's session (FuelEconomy) and the drive's own
  * figures through the real recorder (in-memory Room, a fake location source).
  */
 @RunWith(RobolectricTestRunner::class)
@@ -95,7 +95,7 @@ class FuelSpanTest {
     /** The 1 ms repeats add up to 0.1 m at 100 km/h. */
     private val tol = 1e-5
 
-    // ── DRIVE's session average (and the drive's stored average, which is this figure) ────────────────────────────────
+    // ── DRIVE's session average (independent of the recorded drive) ────────────────────────────────
 
     @Test fun `a start on the 100 % clamp - the average is over the distance since the fuel start`() {
         // 100 km on the clamp, then 99.6 → 89.6 % (10 % of 52 L = 5.2 L) over the next 100 km. Before: 5.2 / 200 km
@@ -118,10 +118,13 @@ class FuelSpanTest {
     }
 
     @Test fun `the drive stores the average over the distance since the fuel start`() {
-        session(100.0, 0.0 to 100.0, 1.0 to 99.6, 2.0 to 89.6)       // what STOP reads, as at the car
-        val d = storedDrive(levels = listOf(80.0, 79.6))
-        assertEquals("average", 5.2, d.avgFuelL100km, tol)
-        assertEquals("mpg", 282.48 / 5.2, d.avgFuelMpg, 1e-3)
+        // Seed a different connection-wide average. Only this recording's measured distance counts.
+        session(100.0, 0.0 to 100.0, 1.0 to 99.6, 2.0 to 89.6)
+        val d = storedDrive(levels = listOf(100.0, 100.0, 99.6, 99.2, 98.8, 98.4, 98.0, 97.6))
+        val average = 1.04 / DriveState.haversineKm(51.52, -0.1, 51.57, -0.1) * 100.0
+        assertEquals("fuel used", 1.04, d.fuelUsedL, tol)
+        assertEquals("average", average, d.avgFuelL100km, tol)
+        assertEquals("mpg", 282.48 / average, d.avgFuelMpg, 1e-3)
     }
 
     // ── A drop at a standstill faster than the car can burn ───────────────────────────────────────────────────────────
@@ -205,7 +208,7 @@ class FuelSpanTest {
         val rec = DriveRecorder(app, vs, WeatherRepository(""), db, dao, { _, _ -> null }, gps, { }).also { recorders += it }
         fun state(pct: Double) = VehicleState(isConnected = true, rpm = 850.0, fuelLevelPct = pct,
             speedKph = if (parked) 0.0 else 60.0,
-            fieldLastUpdateMs = mapOf(CanDecoder.SPEED_TAG to System.currentTimeMillis()))
+            fieldLastUpdateMs = mapOf(CanDecoder.SPEED_TAG to System.currentTimeMillis(), "fuelLevelPct" to System.currentTimeMillis()))
         vs.value = state(levels[0])
         val openedBefore = gps.opened.get()
         rec.startDrive()

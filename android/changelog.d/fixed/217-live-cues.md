@@ -1,0 +1,1 @@
+- **Live gauges and shift cues stop using expired readings** — DRIVE and TRIP clear a gear estimate when RPM or speed stops updating. Shift lights, pedal gauges and Custom Dashboard readings also follow their individual signals, and the mixture display distinguishes a reported zero from a missing reply. (addresses [#217](https://github.com/klexical/openRS_/issues/217))

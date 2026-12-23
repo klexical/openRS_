@@ -52,9 +52,16 @@ class MapF40bReplayTest {
         assertTrue("stamped", (vs.fieldLastUpdateMs[TAG] ?: 0L) > 0L)
     }
 
-    @Test fun `the PCI 07 form with padding decodes the first data byte only`() = runTest {
-        val vs = after("t7E880762F40B6E000000")                     // 07 62 F4 0B 6E 00 00 00 → A = 0x6E
+    @Test fun `only bytes outside the declared one-byte MAP are padding`() = runTest {
+        val vs = after("t7E880462F40B6EAABBCC")
         assertEquals(110.0, vs.genericValues[TAG] ?: Double.NaN, 0.0)
+        assertTrue(TAG in vs.fieldLastUpdateMs)
+    }
+
+    @Test fun `PCI 07 declares four MAP data bytes even when the last three are zero`() = runTest {
+        val vs = after("t7E880762F40B6E000000")
+        assertNull(vs.genericValues[TAG])
+        assertNull(vs.fieldLastUpdateMs[TAG])
     }
 
     @Test fun `a reply with no data byte (PCI 03) decodes nothing and stamps nothing`() = runTest {

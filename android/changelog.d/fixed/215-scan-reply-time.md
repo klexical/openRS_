@@ -1,0 +1,1 @@
+- **Fault code scans** — An early reply from a module can no longer mark it clean or hide a code that arrives after its request. On Bluetooth the request must reach its last packet before a reply counts. (addresses [#215](https://github.com/klexical/openRS_/issues/215))

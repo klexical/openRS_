@@ -77,7 +77,6 @@ import kotlin.math.roundToInt
     onScanDtcs: (suspend (DtcProgressCallback?) -> DtcScanResult)?,
     onClearDtcs: (suspend () -> Map<String, Boolean>)? = null,
     onRetryScanModule: (suspend (String) -> com.openrs.dash.data.DtcModuleRetry)? = null,
-    onFetchFreezeFrames: (suspend (List<DtcResult>) -> List<DtcResult>)? = null,
     onSendRawQuery: (suspend (responseId: Int, frame: String, timeoutMs: Long) -> com.openrs.dash.can.RawReply?)? = null,
     requestCaptureOn: Boolean = false,
     /** Request capture (#209 Step B): null hides the switch (no service); returns false when the change was refused. */
@@ -206,7 +205,7 @@ import kotlin.math.roundToInt
                                         val prev = com.openrs.dash.diagnostics.DtcScanner(ctx).getPreviousScan()
                                         withContext(Dispatchers.Main) { previousScan = prev }
 
-                                        var result = try {
+                                        val result = try {
                                             onScanDtcs?.invoke { name, status ->
                                                 DiagnosticLogger.dtcScans.progress(ticket, name, status)
                                                 // Update progress on Main thread
@@ -217,13 +216,6 @@ import kotlin.math.roundToInt
                                         } catch (e: kotlinx.coroutines.CancellationException) {
                                             throw e
                                         } catch (_: Exception) { null }
-                                        // Fetch freeze frames if codes were found
-                                        if (result != null && result.codes.isNotEmpty() && onFetchFreezeFrames != null) {
-                                            try {
-                                                val updatedCodes = onFetchFreezeFrames.invoke(result.codes)
-                                                result = result.copy(codes = updatedCodes)
-                                            } catch (_: Exception) { /* freeze frame fetch is best-effort */ }
-                                        }
                                         withContext(Dispatchers.Main) {
                                             if (dtcScanning) {
                                                 dtcScanning = false
@@ -286,7 +278,7 @@ import kotlin.math.roundToInt
 
         // ── CAR: the fault-code result is the headline; the card opens the Car sheet ──
         run {
-            val chgAvail = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
+            val chgAvail = chargeTargetAvail(vs, wallClockMs())
             val chgShown = chgAvail == TempAvail.AVAILABLE || chgAvail == TempAvail.STALE
             val socAvail = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
             val socShown = socAvail == TempAvail.AVAILABLE || socAvail == TempAvail.STALE
@@ -788,7 +780,7 @@ import kotlin.math.roundToInt
                     TempAvail.AVAILABLE   -> null
                 }
                 fun shown(a: TempAvail) = a == TempAvail.AVAILABLE || a == TempAvail.STALE
-                val battVAvail    = scalarAvailFor(vs.batteryVoltage >= 0, vs.fieldLastUpdateMs["batteryVoltage"]).whenDisconnected(vs.isConnected)
+                val battVAvail    = chargeTargetAvail(vs, wallClockMs())
                 val battAAvail    = scalarAvailFor(vs.batteryCurrentA > -900, vs.fieldLastUpdateMs["batteryCurrentA"]).whenDisconnected(vs.isConnected)
                 val battSocAvail  = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
                 val prefs by UserPrefsStore.prefs.collectAsState()
@@ -1315,4 +1307,10 @@ internal fun startStopLatchText(latched: Boolean?): String = when (latched) {
     true -> "SET"
     false -> "CLEAR"
     null -> "UNKNOWN"
+}
+
+/** GARAGE shows the raw PCM 0x0304 target in volts. Only a stamped reply distinguishes zero from startup (#770). */
+internal fun chargeTargetAvail(vs: VehicleState, now: Long): TempAvail {
+    val stamp = vs.fieldLastUpdateMs[ChargeTarget.TAG]
+    return scalarAvailFor(vs.batteryVoltage >= 0 && (stamp ?: 0L) > 0L, stamp, now = now).whenDisconnected(vs.isConnected)
 }

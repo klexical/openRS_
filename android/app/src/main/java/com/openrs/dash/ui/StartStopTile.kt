@@ -126,7 +126,7 @@ internal fun StartStopTile(
     startStopSupported: Boolean,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
-    wallClock: () -> Long = System::currentTimeMillis,   // the clock 0x2D8's receipt is stamped by; tests replace it
+    wallClock: (() -> Long)? = null,   // the clock 0x2D8's receipt is stamped by; tests replace it
 ) {
     val accent = LocalThemeAccent.current
     val haptic = LocalHapticFeedback.current
@@ -135,29 +135,32 @@ internal fun StartStopTile(
     var pending by remember { mutableStateOf<Boolean?>(null) }   // asked on (true) / off (false), waiting for the car
 
     // The car's report while 0x2D8 keeps arriving; a held value reads as unknown (#748)
-    val latched = if (vs.isConnected) StartStop.reported(vs, wallClockMs(500L, wallClock)) else null
+    val latched = if (vs.isConnected) StartStop.reported(vs, wallClockMs(500L, wallClock ?: System::currentTimeMillis)) else null
     val on = StartStopRules.switchOn(latched)
     val enabled = pending == null && StartStopRules.optionEnabled(latched, canControl, firmwareApi != null && startStopSupported)
 
     fun request(target: Boolean) {
+        if (pending != null) return
+        val tap = CommandLog.tryTap(CarControl.START_STOP, CarControl.startStopTarget(target)) ?: return
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         pending = target
-        val tap = CommandLog.tap(CarControl.START_STOP, CarControl.startStopTarget(target))
-        scope.launch {
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             var verdict = false
+            val message: String?
             try {
+                kotlinx.coroutines.yield()
                 DiagnosticLogger.event("SS_CMD", "Sending startStop=${if (target) "on" else "off"}")
                 // The adapter's OK is acceptance only: the car confirms on CAN 0x2D8 (#642)
                 val outcome = StartStopCommand.execute(firmwareApi, target, { OpenRSDashApp.instance.vehicleState.value },
                     clock = wallClock, supported = { startStopSupported })
                 DiagnosticLogger.event("SS_CMD", StartStopCommand.describe(target, outcome))
                 CommandLog.result(tap, outcome); verdict = true
-                pending = null                        // before the message, which suspends until it ends
-                StartStopRules.outcomeMessage(target, outcome)?.let { snackbarHostState.showSnackbar(it) }
+                message = StartStopRules.outcomeMessage(target, outcome)
             } finally {
                 if (!verdict) CommandLog.result(CarControl.START_STOP, tap, CommandLog.ABANDONED)
                 pending = null
             }
+            message?.let { snackbarHostState.showSnackbar(it) }
         }
     }
 

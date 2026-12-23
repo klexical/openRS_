@@ -1,0 +1,1 @@
+- **Speed and oil peaks** — An isolated extreme speed or oil reading stays visible live. Recording needs a second similar frame before using it for history or peaks. ([#251](https://github.com/klexical/openRS_/issues/251))

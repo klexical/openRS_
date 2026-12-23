@@ -1,0 +1,1 @@
+- **Unverified knock readings are hidden** — DRIVE, PERF and Custom Dashboard hide these readings until a reference confirms the signal. Saved gauges show WITHDRAWN. Polling, research logs and diagnostic exports continue. ([#824](https://github.com/klexical/openRS_/issues/824))

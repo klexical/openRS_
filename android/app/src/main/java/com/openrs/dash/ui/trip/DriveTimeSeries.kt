@@ -36,9 +36,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openrs.dash.data.BoostReading
+import com.openrs.dash.data.BoostSource
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.speedReadingKph
 import com.openrs.dash.data.rpmReading
+import com.openrs.dash.data.hasWgdcSeries
+import com.openrs.dash.data.wgdcReading
 import com.openrs.dash.data.lateralGReading
 import com.openrs.dash.data.throttleReading
 import com.openrs.dash.ui.Accent
@@ -66,7 +70,7 @@ import com.openrs.dash.ui.textMutedAlpha
  * @param dashed draw as a dashed line (used for a target overlaid on its actual)
  * @param valid  false for absent / sentinel samples — skipped, not plotted as values
  * @param sparse polled channel: no area fill, chip hidden when the drive has no valid data
- * @param breakOnInvalid pressure channels (#207): never bridge an unavailable / other-source sample, through downsampling
+ * @param breakOnInvalid pressure and duty channels (#207, #528): never bridge an unavailable / other-source sample, through downsampling
  */
 private data class Channel(
     val label: String,
@@ -79,32 +83,47 @@ private data class Channel(
     val extract: (DrivePointEntity) -> Double
 )
 
+// Keep current and historical policies separate even in a mixed recording.
+internal fun pressureSeries(source: String?): String? = when (source) {
+    null -> "BOOST LEGACY"
+    BoostSource.MANIFOLD.name -> "BOOST"
+    BoostSource.CAN_0F8.name -> "BOOST CAN"
+    BoostSource.TIP_033E.name -> "TIP"
+    else -> null
+}
+
+private fun pressureChannel(label: String, color: @Composable () -> Color) =
+    Channel(label, color, axis = "boost", breakOnInvalid = true,
+        valid = { pressureSeries(it.boostSource) == label }) { it.boostPsi }
+
+private val DUTY_CHANNEL = Channel("WGDC", { Mid }, sparse = true, breakOnInvalid = true,
+    valid = { it.wgdcReading() != null }) { it.wgdcPct }
+
 private val CHANNELS = listOf(
     Channel("SPD",    { Accent }, valid = { it.speedReadingKph() != null }) { it.speedKph },  // none = no current speed (#515)
     Channel("RPM",    { Warn }, valid = { it.rpmReading() != null }) { it.rpm.toDouble() },   // none = no current reading (#722)
-    // #207: one line per measurement — CAN 0x0F8 (BOOST; also points recorded before sources were stored, as
-    // recorded) and TIP − baro (TIP). A point with no reading, or another source's, is a gap — never 0, never joined.
-    Channel("BOOST",  { Ok }, axis = "boost", breakOnInvalid = true,
-        valid = { it.boostSource == null || it.boostSource == "CAN_0F8" }) { it.boostPsi },
-    Channel("TIP",    { Accent }, axis = "boost", breakOnInvalid = true, valid = { it.boostSource == "TIP_033E" }) { it.boostPsi },
+    pressureChannel("BOOST") { Ok },
+    pressureChannel("BOOST CAN") { Warn },
+    pressureChannel("BOOST LEGACY") { Mid },
+    pressureChannel("TIP") { Accent },
     Channel("OIL",    { Orange }, valid = { it.oilTempC > -90.0 }) { it.oilTempC },  // -99 = not yet received
     Channel("G-LAT",  { Frost }, valid = { it.lateralGReading() != null }) { it.lateralG },
     Channel("THRTL",  { Dim }, valid = { it.throttleReading() != null }) { it.throttlePct },
-    // Boost sweep (#175/#188): TARGET shares BOOST's axis + colour, dashed. Recorder writes
-    // 0 kPa target / −1 % WGDC when the DID wasn't freshly polled (#184) — those are gaps.
-    Channel("TARGET", { Ok }, axis = "boost", dashed = true, sparse = true,
-        // Against the point's measured baro when recorded (#207), like the TIP gauge; std atm for older points
-        valid = { it.boostTargetKpa > 0.0 }) { (it.boostTargetKpa - (it.baroKpa ?: 101.325)) * 0.14503773 },
-    Channel("WGDC",   { Mid }, sparse = true,
-        valid = { it.wgdcPct >= 0.0 }) { it.wgdcPct },
+    // Desired inlet pressure, never a manifold target. 0 kPa absolute means unpolled.
+    Channel("TIP TARGET", { Accent }, axis = "boost", dashed = true, sparse = true, breakOnInvalid = true,
+        valid = { it.boostTargetKpa > 0.0 }) {
+        (it.boostTargetKpa - (it.baroKpa ?: BoostReading.STD_ATM_KPA)) * BoostReading.KPA_TO_PSI
+    },
+    DUTY_CHANNEL,
 )
 
-private val DEFAULT_ACTIVE = setOf(0, 2, 3) // SPD + BOOST + TIP
+private val DEFAULT_ACTIVE = CHANNELS.indices.filter { it == 0 || (CHANNELS[it].axis == "boost" && !CHANNELS[it].dashed) }
 
 /** Pre-computed per-channel draw inputs. [range] is shared across an axis group. */
 private data class ChannelData(
     val idx: Int,
     val values: List<Float>,
+    val xFrac: List<Float>,
     val runs: List<List<Int>>,
     val range: Pair<Float, Float>
 )
@@ -125,11 +144,10 @@ fun DriveTimeSeries(
     // Resolve channel colors in composable context
     val channelColors = CHANNELS.map { it.color() }
 
-    // Channels with nothing to show in this drive (pre-v10 drives, PCM silent, a WGDC series that's all zero, a boost
-    // source the drive never recorded) get no chip at all. A genuine 0 reading counts for BOOST / TIP.
+    val targetUsesStandard = remember(points) { points.any { it.boostTargetKpa > 0 && it.baroKpa == null } }
     val available = remember(points) {
         CHANNELS.map { ch ->
-            points.any { ch.valid(it) && (!ch.sparse || ch.extract(it) != 0.0) }
+            if (ch === DUTY_CHANNEL) points.hasWgdcSeries() else points.any(ch.valid)
         }
     }
 
@@ -166,14 +184,18 @@ fun DriveTimeSeries(
                             .border(Tokens.CardBorder, border, RoundedCornerShape(6.dp))
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
-                        MonoLabel(if (channel.label == "OIL" && !oilMapped) "OIL·N/R" else channel.label, 10.sp, textColor, FontWeight.Medium)
+                        MonoLabel(when {
+                            channel.label == "OIL" && !oilMapped -> "OIL·N/R"
+                            channel.label == "TIP TARGET" && targetUsesStandard -> "TIP TARGET · INCL STD ATM"
+                            else -> channel.label
+                        }, 10.sp, textColor, FontWeight.Medium)
                     }
                 }
             }
         }
 
         // ── Chart area ──────────────────────────────────────────────────
-        // Buckets of at most 360 drawn samples; pressure channels judge validity over the whole bucket (#207).
+        // Buckets of at most 360 drawn samples; pressure and duty judge validity over the whole bucket.
         // Each drawn sample sits at its elapsed time, so a tick is under the sample recorded then (#285).
         val axis = remember(points) { TimeSeriesMath.timeAxis(points.map { it.timestamp }, 360) }
         val sampled = remember(points) { axis.buckets.map { points[it.first] } }
@@ -192,21 +214,32 @@ fun DriveTimeSeries(
 
         // Pre-extract active channel data: values, validity, runs, and an axis range shared
         // by channels in the same axis group (BOOST + TARGET).
-        val activeChannelData = remember(sampled, activeIndices.toList(), available) {
+        val activeChannelData = remember(points, activeIndices.toList(), available) {
             val visible = activeIndices.filter { available[it] }
+            val elapsed = TimeSeriesMath.elapsedMs(points.map { it.timestamp })
+            val validity = visible.associateWith { idx -> points.map(CHANNELS[idx].valid) }
+            val fullResolution = visible.filter { CHANNELS[it].breakOnInvalid }.associateWith { idx ->
+                TimeSeriesMath.pressureSamples(axis, elapsed, validity.getValue(idx))
+            }
             val extracted = visible.associateWith { idx ->
                 val ch = CHANNELS[idx]
-                sampled.map { ch.extract(it).toFloat() } to
-                    TimeSeriesMath.bucketValidity(axis.buckets, points.map { ch.valid(it) }, ch.breakOnInvalid)
+                val series = fullResolution[idx]
+                if (series != null) {
+                    series.indices.map { ch.extract(points[it]).toFloat() } to List(series.indices.size) { true }
+                } else {
+                    sampled.map { ch.extract(it).toFloat() } to
+                        TimeSeriesMath.bucketValidity(axis.buckets, validity.getValue(idx), false)
+                }
             }
             visible.mapNotNull { idx ->
                 val ch = CHANNELS[idx]
-                val (values, valid) = extracted.getValue(idx)
                 val group = if (ch.axis == null) listOf(idx)
                             else visible.filter { CHANNELS[it].axis == ch.axis }
                 val range = TimeSeriesMath.sharedRange(group.map { extracted.getValue(it) })
                     ?: return@mapNotNull null
-                ChannelData(idx, values, axis.runs(points.map { ch.valid(it) }, ch.breakOnInvalid), range)
+                val series = fullResolution[idx]
+                ChannelData(idx, extracted.getValue(idx).first, series?.xFrac ?: axis.xFrac,
+                    series?.runs ?: axis.runs(validity.getValue(idx), false), range)
             }
         }
 
@@ -217,6 +250,10 @@ fun DriveTimeSeries(
         // only where a whole label fits inside the viewport, so none is ever shown partly clipped.
         BoxWithConstraints(Modifier.fillMaxWidth()) {
         val chartWidth = maxOf(maxWidth, dataWidthDp)
+        // Leave room for an isolated reading at either end, including zero on the baseline.
+        // The scrolling plot and fixed labels must use the same horizontal inset.
+        val markerRadius = 1.dp
+        val plotInset = Tokens.CardBorder + markerRadius * 2
         val scroll = rememberScrollState()
         Box(
             Modifier
@@ -231,13 +268,14 @@ fun DriveTimeSeries(
                     .width(chartWidth)
                     .height(200.dp)
                     .background(surfColor)
+                    .padding(horizontal = plotInset)
                     .drawWithCache {
                         val w = size.width
                         val h = size.height
                         // Bottom strip sized to the measured label (was a fixed 18 px — labels were clipped)
                         val sampleLabel = textMeasurer.measure("00:00", axisStyle)
                         val padBottom = sampleLabel.size.height + 8.dp.toPx()
-                        val padTop = 6f
+                        val padTop = Tokens.CardRadius.toPx()  // keep the peak clear of the rounded corners
                         val drawH = h - padBottom - padTop
 
                         // Build paths for each active channel
@@ -253,7 +291,7 @@ fun DriveTimeSeries(
                             val ch = CHANNELS[cd.idx]
                             val (minV, maxV) = cd.range
                             val span = (maxV - minV).coerceAtLeast(0.01f)
-                            fun xAt(i: Int) = axis.xFrac[i] * w
+                            fun xAt(i: Int) = cd.xFrac[i] * w
                             fun yAt(i: Int) = padTop + drawH * (1f - (cd.values[i] - minV) / span)
 
                             val linePath = Path()
@@ -358,15 +396,15 @@ fun DriveTimeSeries(
                                         pathEffect = if (d.dashed) dash else null
                                     )
                                 )
-                                d.dots.forEach { drawCircle(d.color.copy(alpha = 0.85f), radius = 2f, center = it) }
+                                d.dots.forEach { drawCircle(d.color.copy(alpha = 0.85f), radius = markerRadius.toPx(), center = it) }
                             }
                         }
                     }
             )
             }
             // Time labels — fixed to the viewport, positioned from the scroll offset.
-            androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
-                val chartW = chartWidth.toPx()
+            androidx.compose.foundation.Canvas(Modifier.matchParentSize().padding(horizontal = plotInset)) {
+                val chartW = (chartWidth.roundToPx() - 2 * plotInset.roundToPx()).coerceAtLeast(1).toFloat()
                 val sample = textMeasurer.measure("00:00", axisStyle)
                 val y = size.height - sample.size.height - 4.dp.toPx()
                 // Centred under its tick; a tick on screen whose label would cross the edge (0:00 at the start,

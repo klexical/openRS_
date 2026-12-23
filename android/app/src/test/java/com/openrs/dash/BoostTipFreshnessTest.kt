@@ -32,7 +32,7 @@ class BoostTipFreshnessTest {
     private fun vs(tipAt: Long, now: Long) = VehicleState(
         isConnected = true, rpm = 900.0, barometricPressure = 96.5, tipActualKpa = 158.2, boostKpa = 0.0,
         lastUpdate = now,
-        fieldLastUpdateMs = mapOf(BoostRule.TIP_TAG to tipAt, BoostRule.CAN_TAG to now),
+        fieldLastUpdateMs = mapOf(BoostRule.TIP_TAG to tipAt, BoostRule.CAN_TAG to now, "rpm" to now),
     )
     /** The recording batch from the schedule itself: the fast group with MAP, then one slow DID, at the batch's gap. */
     private val batch = PcmPollSchedule.nextBatch(slowIndex = 0, engineRunning = true, mapPoll = true)

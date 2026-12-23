@@ -95,6 +95,7 @@ class LapFeedTest {
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() - f.ageMs * 1_000_000L
         }
         val points = rec.driveState.value.totalPointCount
+        vs.value = vs.value.markFresh("speedKph")
         gps.current!!.trySend(loc)
         if (!expectRecorded) {
             check(waitUntil { rec.driveState.value.currentLocation?.time == loc.time }) { "fix ${f.n} not seen" }

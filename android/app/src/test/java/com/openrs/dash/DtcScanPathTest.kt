@@ -175,6 +175,9 @@ class DtcScanPathTest {
         ))
         assertEquals(ModuleScanStatus.TIMEOUT, r.moduleStatuses["PCM"])
         assertEquals(ModuleScanStatus.MALFORMED, r.moduleStatuses["BCM"])
+        assertTrue(com.openrs.dash.diagnostics.DiagnosticLogger.sessionEvents.any {
+            it.message == "BCM malformed reply: 59 04 (snapshot omitted)"
+        })
         assertEquals(ModuleScanStatus.TIMEOUT, r.moduleStatuses["ABS"])
         assertTrue(r.codes.isEmpty())
     }
@@ -215,5 +218,24 @@ class DtcScanPathTest {
         assertEquals(ModuleScanStatus.OK, r.moduleStatuses["BCM"])
         assertEquals(listOf("P0123"), r.codes.map { it.code })
         assertEquals(com.openrs.dash.data.DtcStatus.ACTIVE, r.codes.single().status)
+    }
+
+    @Test fun cleanBcmReplyBeforeItsRequestCannotCompleteTheScan() = runTest {
+        val (result, progress) = scan(listOf(spec("PCM"), spec("BCM")), mapOf(
+            0x7E0 to listOf(Reply(sf(0x72E, 0x59, 0x02, 0xFF), 5L), Reply(sf(0x7E8, 0x59, 0x02, 0xFF), 5L))
+        ))
+        assertEquals(ModuleScanStatus.OK, result.moduleStatuses["PCM"])
+        assertEquals(ModuleScanStatus.TIMEOUT, result.moduleStatuses["BCM"])
+        assertEquals(result.moduleStatuses, progress)
+        assertEquals(DtcScanStatus.PARTIAL, DtcScanRecord.from(result, 1L, "manual", listOf("PCM","BCM")).status)
+    }
+
+    @Test fun earlyCleanReplyCannotHideTheRealBcmCode() = runTest {
+        val (result, _) = scan(listOf(spec("PCM"), spec("BCM")), mapOf(
+            0x7E0 to listOf(Reply(sf(0x72E, 0x59, 0x02, 0xFF), 5L), Reply(sf(0x7E8, 0x59, 0x02, 0xFF), 5L)),
+            0x726 to listOf(Reply(sf(0x72E, 0x59, 0x02, 0xFF, 0x01, 0x23, 0x1C, 0x09)))
+        ))
+        assertEquals(ModuleScanStatus.OK, result.moduleStatuses["BCM"])
+        assertEquals(listOf("P0123"), result.codes.map { it.code })
     }
 }

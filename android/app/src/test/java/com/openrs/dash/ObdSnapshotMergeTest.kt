@@ -1,8 +1,12 @@
 package com.openrs.dash
 
 import com.openrs.dash.can.ObdResponseParser
+import com.openrs.dash.data.ControlReceipts
 import com.openrs.dash.data.ObdMerge
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.data.PolledFreshness
+import com.openrs.dash.ui.TempAvail
+import com.openrs.dash.ui.tempAvail
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -17,6 +21,27 @@ class ObdSnapshotMergeTest {
     private fun tip(kpa: Int) = (kpa * 128).let { reply(0x05, 0x62, 0x03, 0x3E, it shr 8, it and 0xFF) }
     private fun kr1(raw: Int) = reply(0x05, 0x62, 0x03, 0xEC, (raw shr 8) and 0xFF, raw and 0xFF)
     private val rduTemp = reply(0x04, 0x62, 0x1E, 0x8A, 0x5A)
+
+    @Test fun `only a winning RDU reply replaces the stored transport arrival`() {
+        val live = VehicleState(isConnected = true, controlReceipts = ControlReceipts(mode = 70L))
+        fun parse(time: Long?, stamp: Long, data: ByteArray): VehicleState {
+            val snapshot = live.copy(controlReceipts = ControlReceipts(obdNanos = time))
+            lateinit var result: VehicleState
+            ObdResponseParser.parseAwdResponseAt(data, snapshot, stamp) { result = it }
+            return result
+        }
+        val first = parse(100L, 9_000L, rduTemp)
+        val newer = parse(200L, 1_000L, reply(4, 0x62, 0x1E, 0x8A, 0x78))
+        val clutch = parse(300L, 1_100L, reply(4, 0x62, 0x1E, 0x8B, 0x59))
+        val merged = listOf(newer, first, clutch).fold(live, ObdMerge::merge)
+        assertEquals(80.0, merged.rduTempC, 0.0)
+        assertEquals(1_000L, merged.fieldLastUpdateMs["rduTempC"])
+        assertEquals(49.0, merged.awdClutchTempL, 0.0)
+        assertEquals(ControlReceipts(mode = 70L, rduReceiptNanos = 200L), merged.controlReceipts)
+        val untimed = ObdMerge.merge(merged, parse(null, 1_200L, rduTemp))
+        assertEquals(50.0, untimed.rduTempC, 0.0)
+        assertEquals(live.controlReceipts, untimed.controlReceipts)
+    }
 
     /** Parses each frame against [snapshot] first, then merges the results into [live] in order. */
     private fun parsedTogether(live: VehicleState, snapshot: VehicleState, vararg parse: (VehicleState, (VehicleState) -> Unit) -> Unit): VehicleState {
@@ -69,6 +94,32 @@ class ObdSnapshotMergeTest {
         live = live.copy(fieldLastUpdateMs = live.fieldLastUpdateMs.mapValues { it.value + 60_000L })
         ObdResponseParser.parsePcmResponse(tip(220), live) { live = ObdMerge.merge(live, it) }
         assertEquals(220.0, live.tipActualKpa, 0.01)
+    }
+
+    @Test fun `new PCM and AWD replies recover immediately after rollback even across a delayed snapshot`() {
+        val future = System.currentTimeMillis() + 120_000L
+        val held = VehicleState(isConnected = true, afrActual = 12.0, rduTempC = 60.0)
+            .markFresh("afrActual", "rduTempC", "rpm", now = future)
+        var live = held.markFresh("rpm", now = future - 120_000L)
+        val rpmAt = live.fieldLastUpdateMs.getValue("rpm")
+        var pcm = held
+        var awd = held
+        var delayed = held
+        ObdResponseParser.parsePcmResponse(tip(150), held) { delayed = it }
+        ObdResponseParser.parsePcmResponse(reply(0x05, 0x62, 0xF4, 0x34, 0x80, 0), held) { pcm = it }
+        ObdResponseParser.parseAwdResponse(reply(0x04, 0x62, 0x1E, 0x8A, 0x96), held) { awd = it }
+        val now = System.currentTimeMillis()
+        assertEquals(TempAvail.STALE, held.tempAvail(held.rduTempC, "rduTempC", now))
+        assertEquals(false, PolledFreshness.isFresh(held, "afrActual", now))
+        for (snapshot in listOf(pcm, awd, delayed)) live = ObdMerge.merge(live, snapshot)
+        assertEquals(110.0, live.rduTempC, 0.01)
+        assertEquals(TempAvail.AVAILABLE, live.tempAvail(live.rduTempC, "rduTempC", now))
+        assertEquals(14.7, live.afrActual, 0.01)
+        assertEquals(true, PolledFreshness.isFresh(live, "afrActual", now))
+        assertEquals(false, PolledFreshness.isFresh(live, "afrActual", future))
+        assertEquals(awd.fieldLastUpdateMs["rduTempC"], live.fieldLastUpdateMs["rduTempC"])
+        assertEquals(pcm.fieldLastUpdateMs["afrActual"], live.fieldLastUpdateMs["afrActual"])
+        assertEquals(rpmAt, live.fieldLastUpdateMs["rpm"])
     }
 
     @Test fun `an unrelated reply does not put back a value written without a stamp since its snapshot`() {

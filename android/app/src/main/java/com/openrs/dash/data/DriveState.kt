@@ -6,7 +6,8 @@ import kotlin.math.*
 /**
  * Live observable state of the active (or most recently completed) drive.
  *
- * Running totals are accumulated by [DriveRecorder] one GPS sample at a time.
+ * [DriveRecorder] updates the trip RPM peak on accepted engine frames. Averages, points
+ * and map markers follow GPS fixes, so a peak between fixes has no recorded location.
  * Fuel economy uses the Focus RS MK3 tank capacity, [TANK_L] ([FuelUsed.TANK_CAPACITY_L], which names its source).
  *
  * Unlike [TripState] (which this replaces), the full point list is persisted to
@@ -20,6 +21,12 @@ data class DriveState(
     val driveId: Long = 0,
     val recentPoints: List<DrivePointEntity> = emptyList(),
     val totalPointCount: Int = 0,
+    /** A GPS fix carries the interval in which the loop accepted it, even across a suspended database write. */
+    val recordingInterval: Long = 0,
+    val resumedAtMs: Long? = null,
+    val resumedNanos: Long? = null,
+    val resumedElapsedNanos: Long? = null,
+    val fuelSeqAtResume: Long = 0,
     val startFuelPct: Double = 0.0,
     /** The span fuel used and the average are measured over (#336, #517; [fuelAfter]): null = from [startFuelPct] at
      *  distance 0; moved by the recording loop to the first reading below the 100 % clamp, with the distance at it, when
@@ -48,7 +55,9 @@ data class DriveState(
     val rtrAchievedPoint: DrivePointEntity? = null,
     // ── Knock pulls (rc.6, #174) ─────────────────────────────
     val pullCount: Int = 0,
-    val knockPullCount: Int = 0
+    val knockPullCount: Int = 0,
+    /** Identifies STARTING across a STOP and another START in the same millisecond. Never persisted. */
+    internal val startAttempt: Long = 0L
 ) {
     /**
      * True while a drive is open: recording or paused (#316). False while idle and during a start, as before the phase
@@ -72,8 +81,9 @@ data class DriveState(
      * [fuelSpan] after a recorded reading of [readingPct] with [distanceKm] driven (this point's
      * [cumulativeDistanceKm]) at [nowMs], the car [parked] or not ([carParked]): the recording loop's one fuel step.
      */
-    fun fuelAfter(readingPct: Double, distanceKm: Double, nowMs: Long, parked: Boolean): FuelSpan =
-        fuelSpan.next(readingPct, distanceKm, nowMs, standing = parked, tankL = TANK_L)
+    fun fuelAfter(readingPct: Double, distanceKm: Double, nowMs: Long, parked: Boolean, restart: Boolean = false): FuelSpan =
+        if (readingPct <= 0) FuelSpan()
+        else (if (restart) FuelSpan() else fuelSpan).next(readingPct, distanceKm, nowMs, standing = parked, tankL = TANK_L)
 
     /** Fuel used by the drive (#336, [FuelUsed]): 0.0 until the level has dropped by enough gauge steps to be fuel. */
     val fuelUsedL: Double
@@ -131,21 +141,21 @@ data class DriveState(
             if (parked) 0.0 else haversineKm(lat1, lon1, lat2, lon2)
 
         /**
-         * The car is known to stand still at [nowMs] (#335): its speed (CAN 0x130) was received on this connection, its
-         * stamp is at most [BoostRule.LINK_FRESH_MS] old, and it reads 0. A speed never received, or older than that, is
-         * not known, and the GPS step counts as before: a car that does not send 0x130 never loses its distance.
+         * Use the speed accepted by [freshSpeedKph] at the fix (#335). A missing speed cannot
+         * establish standstill, so GPS distance still counts for a car without 0x130.
          */
-        fun carParked(vs: VehicleState, nowMs: Long): Boolean = freshSpeedKph(vs, nowMs)?.let { it <= 0.0 } ?: false
+        fun carParked(speedKph: Double?): Boolean = speedKph == 0.0
 
         /**
-         * The car's speed at [nowMs] when it is current (#515): CAN 0x130 was received on this connection and its stamp is
+         * Speed eligible for recording and PERF at [nowMs] (#251, #515): CAN 0x130 was received on this connection and its stamp is
          * at most [BoostRule.LINK_FRESH_MS] old; null otherwise. VehicleState holds the last decoded speed for as long as no
          * new 0x130 frame arrives, so a held value is not a reading: a drive point records it as absent
          * ([DrivePointEntity.NO_SPEED]), and the drive's average and top speed leave it out.
          */
-        fun freshSpeedKph(vs: VehicleState, nowMs: Long): Double? {
-            val at = vs.fieldLastUpdateMs[com.openrs.dash.can.CanDecoder.SPEED_TAG] ?: return null
-            return vs.speedKph.takeIf { nowMs - at in 0L..BoostRule.LINK_FRESH_MS }
+        fun freshSpeedKph(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Double? {
+            if (!vs.isConnected) return null
+            val age = vs.speedAgeMs(nowMs, elapsedNow) ?: return null
+            return vs.speedKph.takeIf { vs.recordSpeed && age in 0L..BoostRule.LINK_FRESH_MS }
         }
 
         fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

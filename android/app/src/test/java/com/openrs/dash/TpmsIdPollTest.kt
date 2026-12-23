@@ -142,6 +142,9 @@ class TpmsIdPollTest {
         l.bus.rx(lastReport(3, pressure = 700, tempRaw = 70)); runCurrent()
         assertEquals(25.0, l.state.tireTempRF, 0.0)
         assertEquals(30.0, l.state.tireTempLR, 0.0)
+        assertEquals(-1.0, l.state.tirePressRF, 0.0)
+        assertEquals(-1.0, l.state.tirePressLR, 0.0)
+        assertEquals(0L, l.state.tpmsLastUpdate)
 
         advanceTimeBy(5 * cycleMs)
         assertEquals("a mapped position is never read again", listOf(1, 2, 1, 2), reads.indices.map { l.bus.sends(it) })

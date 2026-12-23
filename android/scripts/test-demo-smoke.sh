@@ -40,7 +40,7 @@ printf 'a\n' > "$WORK/two/a.apk"; printf 'b\n' > "$WORK/two/b.apk"
 #    the app's texts over each other, and a hero caption run into its unit, in every dump; FAKE_OPENING_ON_RESUME=1
 #    adds an opening to the startup trace when the same task is launched again; FAKE_NO_NEW_TASK_OPENING=1 adds none
 #    for a new task; FAKE_NEW_TASK_RESTARTS=1 answers another process once a new task was started; FAKE_TRACE_EMPTY=1
-#    drops the cold start's opening from the trace (a log that rolled over). ──
+#    drops the cold start's opening from the trace (a log that rolled over); FAKE_TRIP_FAULT changes the preview buttons. ──
 cat > "$WORK/bin/adb" <<'STUB'
 #!/usr/bin/env bash
 S="$FAKE_DIR/state"
@@ -49,7 +49,7 @@ count() { local n; n=$(cat "$S/$1" 2>/dev/null || echo 0); n=$((n + 1)); echo "$
 hang() { [ "${FAKE_HANG-}" = "$1" ] && exec sleep 30; return 0; }
 TABS=(DRIVE PERF THERMAL TRIP GARAGE)
 dump() {
-  local tab demo i l r sel
+  local tab demo i l r sel preview action top label_top
   tab=$(cat "$S/tab"); demo=${FAKE_DEMO_LABEL-DEMO}
   # the shape of `uiautomator dump --windows`: displays, windows (one per app or system window), each with its hierarchy
   echo "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><displays><display id=\"0\">"
@@ -59,6 +59,18 @@ dump() {
   echo "<node index=\"0\" text=\"\" package=\"com.openrs.dash.debug\" content-desc=\"\" selected=\"false\" bounds=\"[0,0][1080,2400]\">"
   [ -z "${FAKE_OVERLAP-}" ] || echo "<node index=\"0\" text=\"ENGINE\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[40,300][300,360]\" /><node index=\"0\" text=\"RPM\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[250,320][400,380]\" /><node index=\"0\" text=\"SPEED\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[600,300][760,360]\" /><node index=\"0\" text=\"km/h\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[762,300][900,360]\" />"
   [ -n "${FAKE_NO_DEMO-}" ] || echo "<node index=\"0\" text=\"$demo\" package=\"com.openrs.dash.debug\" content-desc=\"\" selected=\"false\" bounds=\"[800,70][960,170]\" />"
+  preview=$(tail -1 "$S/extras" 2>/dev/null)
+  if [ "$tab" = TRIP ] && { [ "$preview" = recording ] || [ "$preview" = paused ]; }; then
+    action=PAUSE; top=1580; label_top=1582
+    [ "$preview" != paused ] || action=RESUME
+    case "${FAKE_TRIP_FAULT-}" in
+      label) label_top=1685 ;;                    # 21 px left, even though the whole string is present
+      target) top=1607; label_top=1620 ;;        # 101 px target at 427 dpi
+      state) action=PAUSE ;;
+    esac
+    echo "<node package='com.openrs.dash.debug' clickable='true' enabled='true' bounds='[32,$top][615,1708]'><node package='com.openrs.dash.debug' enabled='true' text='$action' bounds='[218,$label_top][430,1706]'/></node>"
+    echo "<node package='com.openrs.dash.debug' clickable='true' enabled='true' text='STOP' bounds='[636,1580][928,1708]'/>"
+  fi
   for i in 0 1 2 3 4; do
     l=$((i * 216)); r=$((l + 216)); sel=false; clk=true; [ "${TABS[$i]}" = "$tab" ] && { sel=true; clk=false; }
     # FAKE_SELECT_BY=clickable: no tab node says selected (as on the API 36 image); the selected one is not clickable
@@ -176,10 +188,11 @@ run_case() {
   local name="$1" want="$2" arg="$3"; shift 3
   rm -rf "$WORK/state" "$WORK/calls" "$WORK/summary" "$WORK/tmp"; mkdir -p "$WORK/state" "$WORK/tmp"
   echo DRIVE > "$WORK/state/tab"; : > "$WORK/calls"
+  # macOS Bash 3.2 treats an empty array as unbound under nounset.
   local args=(); [ "$arg" = - ] || args=("$arg")
   env -i PATH="$WORK/bin:$PATH" HOME="$HOME" FAKE_DIR="$WORK" TMPDIR="$WORK/tmp" FAKE_APK="$APK" GITHUB_STEP_SUMMARY="$WORK/summary" \
     FAKE_MAPS_VALUE="$MAPS_VALUE" FAKE_HEX_VALUE="$HEX_VALUE" \
-    SMOKE_FONT_PASSES= SMOKE_SETTLE_S=0 SMOKE_STEP_S=0 SMOKE_FRAME_S=0 SMOKE_FRAMES_S=0 SMOKE_RETRY_S=0 SMOKE_ADB_LIMIT_S=5 "$@" bash "$SCRIPT" "${args[@]}" > "$WORK/out" 2>&1
+    SMOKE_FONT_PASSES= SMOKE_SETTLE_S=0 SMOKE_STEP_S=0 SMOKE_FRAME_S=0 SMOKE_FRAMES_S=0 SMOKE_RETRY_S=0 SMOKE_ADB_LIMIT_S=5 "$@" bash "$SCRIPT" ${args[@]+"${args[@]}"} > "$WORK/out" 2>&1
   GOT=$?
   ran=$((ran + 1)); CASE="$name"
   if [ "$GOT" -ne "$want" ]; then
@@ -210,7 +223,7 @@ if run_case "a clean run passes: every tab, scenario and trip preview, one proce
   [ -n "$c" ] && [ -n "$s" ] && [ -n "$i" ] && [ "$i" -lt "$c" ] && [ "$c" -lt "$s" ] || why+="install ($i), log clear ($c), cold start ($s) out of order; "
   grep -q -F -- "--es demo driving" "$WORK/calls" || why+="the cold start does not enter demo; "
   [ ! -f "$WORK/state/started-before-clear" ] || why+="started before the log clear; "
-  want="at:2.5 idle driving warning loss cooldown launch history selected recording paused summary compare replay export off driving recording:3600 off at:2.5"
+  want="at:2.5 idle driving warning loss cooldown launch history off selected off recording off paused off summary off compare off replay off export off driving recording:3600 off at:2.5"
   [ "$(tr '\n' ' ' < "$WORK/state/extras" | sed 's/ $//')" = "$want" ] || why+="extras sent: $(tr '\n' ' ' < "$WORK/state/extras"); "
   # the five tab centres, then DRIVE and TRIP again from the same dump, then DRIVE and TRIP for the frame timing
   [ "$(tr '\n' ' ' < "$WORK/state/taps" | sed 's/ $//')" = "108 2300 324 2300 540 2300 756 2300 972 2300 108 2300 756 2300 108 2300 756 2300" ] \
@@ -291,8 +304,8 @@ if run_case "large fonts: each pass sets the screen and the font, reads and phot
   why=""
   want="wm size 864x1920|wm density 336|wm dismiss-keyguard|wm size 960x1920|wm density 427|font 2.0|wm size 864x1920|wm density 336|font 1.3|wm size 864x1920|wm density 336|font 1.0"
   [ "$(tr '\n' '|' < "$WORK/state/screen" | sed 's/|$//')" = "$want" ] || why+="screen and font calls: $(tr '\n' '|' < "$WORK/state/screen"); "
-  # after the frame timing: per pass driving, the mid-pull pause, three samples, off; then the end's pause
-  want="off driving at:9.5 recording paused replay off driving at:9.5 recording paused replay off at:2.5"
+  # after the frame timing: per pass driving, the mid-pull pause, three samples each followed by off; then the end's pause
+  want="off driving at:9.5 recording off paused off replay off driving at:9.5 recording off paused off replay off at:2.5"
   got=$(tr '\n' ' ' < "$WORK/state/extras" | sed 's/ $//'); got=${got#*recording:3600 }
   [ "$got" = "$want" ] || why+="extras after the frame timing: $got; "
   n=$(find "$WORK/shots" -name '*.png' | wc -l | tr -d ' ')
@@ -305,6 +318,7 @@ if run_case "large fonts: each pass sets the screen and the font, reads and phot
     || why+="taps: $(tr '\n' ' ' < "$WORK/state/taps"); "
   has "Large font at font 2.0, 360 dp, THERMAL: read, 0 text faults" || why+="no per-tab line; "
   has "Large font at font 1.3, 411 dp, TRIP paused: read, 0 text faults" || why+="no per-sample line; "
+  has "TRIP preview controls: 0 faults" || why+="no TRIP control check; "
   has "Large fonts: 2 passes, 16 screens read, 0 text faults" || why+="no large-font count; "
   grep -q -F "Large fonts: 2 passes (360:2.0 411:1.3), 16 screens read" "$WORK/summary" || why+="no large-font summary; "
   has "Emulator smoke OK" || why+="no OK line; "
@@ -324,6 +338,12 @@ if run_case "large fonts: texts over each other or run together fail the run at 
   ! has "ENGINE" || why+="a text from the screen reached the output; "
   [ -z "$why" ] && pass || bad "$why"
 fi
+run_case "large fonts: a clipped label in a full button fails even when the text is present" 1 "$APK" "SMOKE_FONT_PASSES=360:2.0" FAKE_TRIP_FAULT=label \
+  && expect "::error::large fonts: 2 TRIP previews with missing or clipped controls"
+run_case "large fonts: an undersized TRIP target fails even with a visible label" 1 "$APK" "SMOKE_FONT_PASSES=360:2.0" FAKE_TRIP_FAULT=target \
+  && expect "::warning::TRIP recording at font 2.0, 360 dp needs PAUSE,STOP"
+run_case "large fonts: the paused preview needs its own action" 1 "$APK" "SMOKE_FONT_PASSES=360:2.0" FAKE_TRIP_FAULT=state \
+  && expect "::warning::TRIP paused at font 2.0, 360 dp needs RESUME,STOP"
 run_case "large fonts: without passes, the default run checks no text" 0 "$APK" FAKE_OVERLAP=1 \
   && { ! grep -q -F "font_scale" "$WORK/calls" && ! has "text faults" && pass || bad "a font pass ran"; }
 run_case "a screen size the device does not apply fails, naming it" 1 "$APK" FAKE_SIZE_STUCK=1 \
@@ -583,6 +603,7 @@ tabtree=none'
 ui_case "ui: with a density, texts over each other or run together are counted by bounds; units, gaps, other scrollers and parents are not" \
 '<hierarchy><node package="com.openrs.dash.debug" text="" scrollable="true" bounds="[0,0][1080,2400]"><node package="com.openrs.dash.debug" text="ENGINE" bounds="[0,100][300,160]"/><node package="com.openrs.dash.debug" text="RPM" bounds="[290,110][400,170]"/><node package="com.openrs.dash.debug" text="SPEED" bounds="[500,100][600,160]"/><node package="com.openrs.dash.debug" text="km/h" bounds="[603,100][700,160]"/><node package="com.openrs.dash.debug" text="234" bounds="[0,300][100,360]"/><node package="com.openrs.dash.debug" text="°F" bounds="[100,300][150,360]"/><node package="com.openrs.dash.debug" text="OIL" bounds="[300,300][400,360]"/><node package="com.openrs.dash.debug" text="TEMP" bounds="[408,300][500,360]"/><node package="com.openrs.dash.debug" text="PAGE" bounds="[0,2252][300,2348]"/></node><node package="com.openrs.dash.debug" text="DRIVE" bounds="[0,2252][216,2348]"/><node package="com.android.systemui" text="12:00" bounds="[0,100][300,160]"/></hierarchy>' \
 "$F_HEAD
+tripcontrols=none
 textfaults=2
 textfaultat=overlap@0,100,300,160+290,110,400,170 together@500,100,600,160+603,100,700,160" 420
 ui_case "ui: with a density, a text inside another and texts in two windows are not faults; without one, no text facts" \
@@ -596,6 +617,7 @@ selected=none
 selectedby=none
 tabflags=none
 tabtree=none
+tripcontrols=none
 textfaults=0
 textfaultat=none' 420
 ui_case "ui: with a density, a text cut with an ellipsis or a lone symbol touching a label is not run together" \
@@ -609,6 +631,7 @@ selected=none
 selectedby=none
 tabflags=none
 tabtree=none
+tripcontrols=none
 textfaults=1
 textfaultat=together@0,500,100,560+100,500,160,560' 420
 ui_case "ui: a density that is not a number is refused" '<hierarchy/>' 'usage: the density is a whole number of dpi' x

@@ -1,0 +1,2 @@
+- **Oil and coolant** — Sudden changes need a second similar reading for new history, peaks and forecasts. Live readings and heat alerts stay immediate. Thermal identifies the oil gauge source and diagnostic summaries show the age of oil, PTU and coolant readings. ([#251](https://github.com/klexical/openRS_/issues/251))
+- **Heat forecasts** — A countdown needs at least two increases from separate readings. Forecasts stop projecting the previous climb when temperatures level off or cool. ([#251](https://github.com/klexical/openRS_/issues/251))

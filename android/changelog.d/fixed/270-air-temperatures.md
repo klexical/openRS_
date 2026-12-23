@@ -1,0 +1,1 @@
+- **IAT2 on THERMAL and the custom dashboard** — IAT2 appears separately from intake and charge air. This trial reading has no warnings or peaks. Diagnostic summaries distinguish missing and stale air readings from measured zero. ([#270](https://github.com/klexical/openRS_/issues/270))

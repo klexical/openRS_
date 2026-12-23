@@ -20,5 +20,5 @@ paths:
 - **UI-held histories must key on `telemetrySessionKey()`** — `remember { SparklineData(..) }` / `RingBuffer` in
   composables outlive VehicleState resets, so simulated traces would survive demo exit. DrivePage / TempsPage / PowerPage /
   ChassisPage buffers (+ their last-sample stamps, ThermalPredictor) use `remember(telemetrySessionKey())`
-- **Demo simulates only fields a real decoder writes** — `manifoldChargeTempC` and the IPC `warn*` lamps have no decoder,
-  so they stay at their sentinels (DemoSimulatorTest guards this). Add a field to the simulator only with its decoder
+- **Demo simulates only fields a real decoder writes** — the IPC `warn*` lamps have no decoder. Demo leaves IAT2
+  (`manifoldChargeTempC`, #270) missing and never substitutes the simulated cooler value. DemoSimulatorTest guards both.

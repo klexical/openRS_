@@ -91,6 +91,14 @@ class RecorderStaleSpeedTest {
         assertTrue("distance still counts (absent is not parked): ${drive.distanceKm}", drive.distanceKm > 0.1)
     }
 
+    @Test fun `an isolated high speed cannot enter the drive mean max or CSV`() {
+        val (drive, points) = record(5, speed = { if (it == 2) 470.94 else 40.0 }) { _, t -> t }
+        assertEquals(NO_SPEED, points[2].speedKph, 0.0)
+        assertEquals(40.0, drive.maxSpeedKph, 0.0)
+        assertEquals(40.0, drive.avgSpeedKph, 0.0)
+        assertEquals("", DriveExportBuilder.buildCsv(points).lines()[4].split(',')[3])
+    }
+
     @Test fun `control - a fresh speed frame at every fix stores every speed as before`() {
         val (drive, points) = record(11, speed = { i -> 40.0 + i }) { _, t -> t - 20 }
         assertEquals((0 until 11).map { 40.0 + it }, points.map { it.speedKph })

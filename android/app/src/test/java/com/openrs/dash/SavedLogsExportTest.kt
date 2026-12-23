@@ -41,7 +41,8 @@ class SavedLogsExportTest {
     @Before fun setUp() {
         root = File(app.cacheDir, "savedlogs-${System.nanoTime()}").also { it.mkdirs() }
         DiagnosticLogger.rawLogFreeBytes = { Long.MAX_VALUE }
-        h = EventLogHarness(File(root, "diagnostics"))
+        // Several tests write a saved ZIP before any frames arrive. The event writer starts asynchronously.
+        h = EventLogHarness(File(root, "diagnostics").also { check(it.mkdirs() || it.isDirectory) })
         h.start()
         DiagnosticExporter.clearExportError()
     }
@@ -69,6 +70,8 @@ class SavedLogsExportTest {
     @Test fun `an export marks the raw log and the event log it holds, and a session written to afterwards is unexported again`() {
         frames(5)
         EventLog.emit("ui") { put("what", "x") }
+        // emit queues the write. Wait for the writer before inspecting the directory.
+        assertTrue("event log writer did not flush", EventLog.flush())
         assertFalse(item(LogStorage.Kind.RAW_LOG).exported)
         assertFalse(item(LogStorage.Kind.EVENT_LOG).exported)
 

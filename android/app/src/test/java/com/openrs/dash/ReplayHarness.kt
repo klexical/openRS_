@@ -79,7 +79,10 @@ internal class ReplayRun(
     init {
         scope.backgroundScope.launch {
             connection.connectHybrid({ obd -> state.value = ObdMerge.merge(state.value, obd) }, { state.value })
-                .collect { frame -> session.onCanFrame(frame.id, frame.data, 0.0, frame.atRelMs) }
+                .collect { frame ->
+                    // Like CanDataService, keep transport ordering even within a single wall-clock millisecond.
+                    session.onCanFrame(frame.id, frame.data, 0.0, frame.atRelMs, frame.receivedMs, frame.receivedNanos)
+                }
         }
     }
 

@@ -250,4 +250,43 @@ class ProberAttributionTest {
         assertEquals(listOf(DiagnosticLogger.ProbeResult(0xABCD, "NRC", "NRC 0x31 — request out of range")),
             probe(conn, req = 0x726, resp = 0x72E))
     }
+
+    @Test fun queuedPollAnswerSettlesOnlyTheEarlierRead() {
+        val ledger = com.openrs.dash.can.PcmRequestLedger()
+        val poll = ledger.sent(0x033E, 1L)
+        // Two nanoTime reads can share a clock tick. The queued answer must follow submission.
+        fun after(request: com.openrs.dash.can.PcmRequestLedger.Request): Long {
+            var at = System.nanoTime()
+            while (at == request.submittedNanos) at = System.nanoTime()
+            return at
+        }
+        val replyAt = after(poll)
+        val probe = ledger.sent(0xABCD, 2L)
+        assertEquals(0x033E, ledger.negative(3L, replyAt))
+        assertTrue(poll.reply.isCompleted)
+        assertFalse(probe.reply.isCompleted)
+        assertEquals(0xABCD, ledger.negative(4L))
+        val earlier = ledger.sent(0x033E, 5L)
+        val queued = after(earlier)
+        val later = ledger.sent(0x033E, 6L)
+        assertTrue(ledger.positive(0x033E, queued))
+        assertTrue(earlier.reply.isCompleted)
+        assertFalse(later.paced.isCompleted)
+        assertFalse(ledger.positive(0x033E, queued))
+        assertTrue(ledger.positive(0x033E))
+    }
+
+    @Test fun bufferedReplyCannotRetireAPollThatLapsedAfterItWasBuffered() {
+        val ledger = com.openrs.dash.can.PcmRequestLedger()
+        val bufferedAt = System.nanoTime()
+        ledger.sent(0x033E, 0L)
+        ledger.pending(2_001L, bufferedAt)
+        assertFalse(ledger.unresolved(2_001L, bufferedAt))
+        assertTrue(ledger.waiting(2_001L, bufferedAt).isEmpty())
+        assertFalse(ledger.positive(0x033E, bufferedAt))
+        ledger.sent(0xABCD, 2_002L)
+        assertEquals(null, ledger.negative(2_003L))
+        assertTrue(ledger.positive(0x033E))
+        assertEquals(0xABCD, ledger.negative(2_004L))
+    }
 }

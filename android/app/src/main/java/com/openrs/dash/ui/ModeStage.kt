@@ -135,13 +135,36 @@ private fun animationsOff(ctx: Context): Boolean = try {
     android.provider.Settings.Global.getFloat(ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 } catch (_: Exception) { false }
 
+/** Command lifetime ends on dismissal. AnimatedVisibility keeps the picture composed for another 220 ms. */
+internal class ModeStageSession(private val parent: kotlinx.coroutines.CoroutineScope) {
+    var open by mutableStateOf(false)
+        private set
+    var scope by mutableStateOf(parent)
+        private set
+
+    private fun child() = kotlinx.coroutines.CoroutineScope(parent.coroutineContext +
+        kotlinx.coroutines.SupervisorJob(parent.coroutineContext[Job]))
+
+    fun show() {
+        if (open) return
+        scope = child()
+        open = true
+    }
+
+    fun close() {
+        if (!open) return
+        open = false
+        scope.coroutineContext[Job]?.cancel()
+    }
+}
+
 /**
  * The Mode stage: drops from the header control over the current tab. A live badge says what the car reports (and
  * becomes the countdown while the car confirms), the picture shows the mode and the ESC ring, then four mode buttons
  * (one tap each), the ESC row (Normal / Sport one tap, Off a 1 s hold) and what each mode sets per Ford.
  *
  * Commands: one tap sends one request (#252). A landing elsewhere asks the driver here ("Car is in X. You asked for
- * Y.") and only the driver's tap sends again. Closing the stage during a wait ends it with no question and no verdict.
+ * Y.") and only the driver's tap sends again. Closing the stage ends a pending wait with an abandoned result.
  * A swipe up with nothing left to scroll calls [onClose] ([StageSwipeUp]), as Back and the header control do.
  * ESC is always read from the car (0x1C0): nothing here assumes what a mode does to ESC.
  */
@@ -152,12 +175,12 @@ internal fun ModeStage(
     firmwareApi: FirmwareCommandSender?,
     snackbarHostState: SnackbarHostState,
     modifier: Modifier = Modifier,
+    scope: kotlinx.coroutines.CoroutineScope = rememberCoroutineScope(),
     onClose: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val accent = LocalThemeAccent.current
-    val scope = rememberCoroutineScope()
     val still = remember { animationsOff(ctx) }
 
     // One clock for everything on the stage: the frame clock, which the picture also draws by
@@ -211,21 +234,28 @@ internal fun ModeStage(
     DisposableEffect(Unit) { onDispose { ModeStageShared.progress.floatValue = 0f } }
 
     fun requestMode(target: DriveMode, from: DriveMode) {
+        // A second click can run before Compose disables the other buttons (#252).
+        if (pendingMode != null || pendingEsc != null || !scope.isActive) return
         offerJob.value?.cancel()
+        val tap = CommandLog.tryTap(CarControl.DRIVE_MODE, target.label) ?: return
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         pendingMode = target; pendingFrom = from; pendingAt = clock.now; tick = clock.now
         driveModePending.value = target
-        val tap = CommandLog.tap(CarControl.DRIVE_MODE, target.label)   // #252: the tap, then the verdict, in the event log
-        scope.launch {
+        val atTap = com.openrs.dash.service.CanDataService.link.connectionEpoch
+        // Enter the try block with the tap, even if the stage closes before the next dispatch.
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             var landedOffer: DriveModeOffer? = null
             var message: String? = null
             var verdict = false
             try {
-                val r = executeDriveModeChange(firmwareApi!!, target, from)
+                kotlinx.coroutines.yield()
+                val r = if (atTap != com.openrs.dash.service.CanDataService.link.connectionEpoch)
+                    DriveCommandResult.ConnectionLost else executeDriveModeChange(firmwareApi!!, target, from)
                 CommandLog.result(tap, r); verdict = true
                 when (r) {
                     is DriveCommandResult.Success -> {
                         haptic.performHapticFeedback(successHapticFor(target))
+                        message = "Car reported ${target.label}. Origin unknown."
                         landedAt = clock.now
                         modeChangeBreath.value = target
                         delay(1_200)
@@ -238,7 +268,7 @@ internal fun ModeStage(
                         missAt = clock.now
                         landedOffer = r.offer
                     }
-                    is DriveCommandResult.NoConfirmation -> { haptic.performHapticFeedback(HapticFeedbackType.Reject); message = "Mode change didn’t take effect — try again" }
+                    is DriveCommandResult.NoConfirmation -> { haptic.performHapticFeedback(HapticFeedbackType.Reject); message = "${target.label} not confirmed. Check the car’s display." }
                     is DriveCommandResult.ConnectionLost -> { haptic.performHapticFeedback(HapticFeedbackType.Reject); message = "Connection changed — mode change not confirmed" }
                 }
             } finally {
@@ -264,24 +294,29 @@ internal fun ModeStage(
     }
 
     fun requestEsc(target: EscStatus) {
+        if (pendingMode != null || pendingEsc != null || !scope.isActive) return
+        val tap = CommandLog.tryTap(CarControl.ESC, target.label) ?: return
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         val from = com.openrs.dash.OpenRSDashApp.instance.vehicleState.value.escStatus
         pendingEsc = target; escFrom = from; escAt = clock.now; tick = clock.now
-        val tap = CommandLog.tap(CarControl.ESC, target.label)
-        scope.launch {
+        val atTap = com.openrs.dash.service.CanDataService.link.connectionEpoch
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             var verdict = false
+            val message: String?
             try {
+                kotlinx.coroutines.yield()
                 DiagnosticLogger.event("ESC_CMD", "Sending escMode=${target.firmwareMode} (${target.diagnostic})")
                 // Acceptance by the adapter isn't success: wait for CAN 0x1C0 (#125)
-                val outcome = EscCommand.execute(firmwareApi, target, { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value })
+                val outcome = if (atTap != com.openrs.dash.service.CanDataService.link.connectionEpoch)
+                    EscCommand.Outcome.ConnectionLost else EscCommand.execute(firmwareApi, target, { com.openrs.dash.OpenRSDashApp.instance.vehicleState.value })
                 DiagnosticLogger.event("ESC_CMD", EscCommand.describe(target, outcome))
                 CommandLog.result(tap, outcome); verdict = true
-                pendingEsc = null                     // before the message, which suspends until it ends
-                ModeStageRules.escOutcomeMessage(target, outcome)?.let { snackbarHostState.showSnackbar(it) }
+                message = ModeStageRules.escOutcomeMessage(target, outcome)
             } finally {
                 if (!verdict) CommandLog.result(CarControl.ESC, tap, CommandLog.ABANDONED)
                 pendingEsc = null
             }
+            message?.let { snackbarHostState.showSnackbar(it) }
         }
     }
 
@@ -516,7 +551,7 @@ private fun ViewOnlyLine(connected: Boolean, canControl: Boolean) {
     InstrumentMeta(when {
         !connected -> "Connect to the car to change modes."
         probing    -> "Checking firmware…"
-        !openRsFw  -> "View only · openRS_ firmware not detected"   // no reply ≠ unsupported (#220)
+        !openRsFw  -> "Firmware not detected · no valid reply"   // no reply ≠ unsupported (#220)
         else       -> "View only — openRS_ firmware unlocks tap control."
     }, color = Mid)
 }

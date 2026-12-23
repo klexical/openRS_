@@ -13,6 +13,26 @@ import org.junit.Test
  */
 class GReachTest {
 
+    @Test fun resetRequiresBothAxesAndTheirOwnReceipts() {
+        val held = VehicleState(lateralG = 0.8, longitudinalG = 0.6, yawRate = 15.0, steeringAngle = 35.0, lastUpdate = 1000)
+            .markFresh("lateralG", "longitudinalG", now = 1000).withPeaksReset()
+        assertEquals(GReach(), held.withPeaksUpdated(0x090).session.gReach)
+        val lat = held.withPeaksUpdated(0x180)
+        assertEquals(0f, lat.session.gReach.peakCombined, 0f)
+        assertEquals(1f, lat.withPeaksUpdated(0x160).session.gReach.peakCombined, 0.0001f)
+        assertEquals(0f, lat.copy(lastUpdate = 4000).withPeaksUpdated(0x160).session.gReach.peakCombined, 0f)
+    }
+
+    @Test fun combinedReachUsesExactReceiptsEvenBetweenUiStamps() {
+        val lat = VehicleState(lateralG = 0.8, longitudinalG = 0.6, lastUpdate = 1900)
+            .markFresh("lateralG", now = 1000).withPeaksUpdated(0x180, 1_900_000_000L)
+        val next = lat.copy(lastUpdate = 3100)
+        assertEquals(1f, next.withPeaksUpdated(0x160, 3_100_000_000L).session.gReach.peakCombined, 0.0001f)
+        val queued = next.copy(lastUpdate = 4100).withPeaksUpdated(0x160, 2_000_000_000L)
+        assertEquals(1f, queued.session.gReach.peakCombined, 0.0001f)
+        assertEquals(0f, next.withPeaksUpdated(0x160, 5_100_000_000L).session.gReach.peakCombined, 0f)
+    }
+
     private fun reach(vararg readings: Pair<Double, Double>) =
         readings.fold(GReach()) { r, (lat, lon) -> r.updatedFrom(lat, lon, 0.0, 0.0) }
 

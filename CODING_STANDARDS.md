@@ -34,7 +34,7 @@ Comment only on lines the diff adds or changes, once per finding, with the file 
 
 ## Freshness, recording and demo mode
 
-- The drive recorder stores polled values only through `FreshnessGate.takeIfFresh()`, never a held value.
+- The drive recorder uses `FreshnessGate.takeIfCurrent()` to store each fresh polled reading at most once.
   `.claude/rules/recorder-trip.md`, "Recorder only stores fresh polled values".
 - Temperature availability goes through `vs.tempAvail(value, tag)`. `.claude/rules/thermal.md`, "Temperature freshness".
 - A new live-only readout goes blank when `!vs.isConnected`. `.claude/rules/ui-compose.md`, "Live-only readouts go

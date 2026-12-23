@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -33,6 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * #229 on the production DriveRecorder + Room database (Robolectric SQLite): a drive recorded from synthetic 0x0F8
@@ -76,12 +78,52 @@ class OilPtuRecorderTest {
     }
 
     /** A connected car whose oil / PTU come from one synthetic 0x0F8 frame (decoded + stamped like processCanFrame). */
-    private fun car(byte1: Int, byte7: Int): VehicleState {
-        val now = System.currentTimeMillis()
+    private fun car(byte1: Int, byte7: Int, now: Long = System.currentTimeMillis()): VehicleState {
         val prev = VehicleState(isConnected = true, rpm = 3000.0, speedKph = 80.0, coolantTempC = 90.0)
             .markFresh("coolantTempC", now = now)
         val decoded = CanDecoder.decode(CanDecoder.ID_ENGINE_TEMPS, byteArrayOf(0, byte1.toByte(), 0, 0, 0, 0, 0, byte7.toByte()), prev)!!
         return CanDecoder.stampFresh(CanDecoder.ID_ENGINE_TEMPS, prev, decoded, now)
+    }
+
+    @Test
+    fun `recording survives oil and PTU returning after their end-slope histories expire`() {
+        val start = System.currentTimeMillis()
+        val clock = AtomicLong(start)
+        val rec = DriveRecorder(app, vs, WeatherRepository(""), db, db.driveDao(), { _, _ -> null }, gps, {},
+            clock = clock::get).also { recorders += it }
+        vs.value = car(110, 150, start)
+        rec.startDrive()
+        assertTrue(waitUntil { rec.driveState.value.let { it.isRecording && it.driveId > 0 } && gps.opened.get() > 0 })
+        val id = rec.driveState.value.driveId
+
+        // GPS and coolant continue throughout. The last 0x0F8 is current through second
+        // 71. By second 192 even its last held value has left the two-minute history.
+        for (i in 0..202) {
+            val now = start + i * 1_000L
+            clock.set(now)
+            vs.value = when (i) {
+                in 0..11 -> car(110 + minOf(i, 10), 150 + minOf(i, 10), now)
+                in 12..192 -> vs.value.markFresh("coolantTempC", now = now)
+                else -> car(110, 151 + i - 193, now)
+            }
+            val fix = Location("test").apply {
+                latitude = 51.5 + i * 1e-4; longitude = -0.1; speed = 22f; time = now
+            }
+            assertTrue(gps.current!!.trySend(fix).isSuccess)
+            assertTrue("point $i", waitUntil { rec.driveState.value.let { it.totalPointCount == i + 1 || !it.isRecording } })
+            assertTrue("recording stopped at point $i", rec.driveState.value.isRecording)
+        }
+        runBlocking { withTimeout(15_000) { rec.stopDrive().join() } }
+        val points = db.driveDao().getPoints(id)
+        assertEquals(203, points.size)
+        assertTrue(points.all { it.coolantTempC == 90.0 })
+        assertEquals(100.0, points[71].oilTempC, 0.0)
+        assertTrue(points.subList(72, 193).all { it.oilTempC == -99.0 && it.ptuTempC == -99.0 })
+        assertEquals((91..100).map { it.toDouble() }, points.takeLast(10).map { it.oilTempC })
+        val summary = JSONObject(db.driveDao().getDrive(id)!!.thermalPeaksJson!!).getJSONObject("climbRateCPerMin")
+        assertEquals(60.0, summary.getDouble("Oil"), 0.0)
+        assertEquals(0.0, summary.getDouble("PTU"), 0.0)
+        assertEquals(0.0, summary.getDouble("Coolant"), 0.0)
     }
 
     @Test
@@ -140,16 +182,17 @@ class OilPtuRecorderTest {
         }
 
         val upgraded = Room.databaseBuilder(app, DriveDatabase::class.java, file.absolutePath)
-            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16, DriveDatabase.MIGRATION_16_17).allowMainThreadQueries().build()   // v15 since #271
+            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16, DriveDatabase.MIGRATION_16_17, DriveDatabase.MIGRATION_17_18, DriveDatabase.MIGRATION_18_19).allowMainThreadQueries().build()   // v15 since #271
         try {
             val row = upgraded.driveDao().getRecentDrives().single()             // Room validates the v14 schema on open
+            assertNull(row.fuelSpanKm)
             assertNull(row.oilPtuMapping)                                        // never backfilled
             assertEquals(60.0, row.startOilTempC, 1e-9)
             assertEquals(125.0, row.peakOilTempC, 1e-9)
             assertEquals(110.0, row.endOilTempC, 1e-9)
             assertEquals(thermal, row.thermalPeaksJson)                          // record untouched
             assertEquals("rc7-boost-v3", row.boostPolicy)
-            assertEquals(17, upgraded.openHelper.readableDatabase.version)
+            assertEquals(19, upgraded.openHelper.readableDatabase.version)
         } finally { upgraded.close() }
     }
 }

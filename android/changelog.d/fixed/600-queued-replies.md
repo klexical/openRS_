@@ -1,0 +1,1 @@
+- **Reset and reconnect discard queued readings** — A late diagnostic reply can no longer make old readings or default values look current after a session reset or reconnect. Reset also clears drive mode detail from frames already being decoded. (addresses [#600](https://github.com/klexical/openRS_/issues/600))

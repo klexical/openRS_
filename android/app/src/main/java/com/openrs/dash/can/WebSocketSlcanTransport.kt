@@ -27,6 +27,7 @@ class WebSocketSlcanTransport(
     private val socketSource: () -> Socket = { Socket() },
     private val resolve: (String) -> InetAddress = InetAddress::getByName,
 ) : SlcanTransport {
+    override val commandHost: String? get() = socket?.inetAddress?.hostAddress
 
     private companion object {
         const val WS_PATH = "/ws"
@@ -39,7 +40,7 @@ class WebSocketSlcanTransport(
     @Volatile private var socket: Socket? = null
     @Volatile private var closed = false
     private var inp: InputStream? = null
-    private var out: OutputStream? = null
+    @Volatile private var out: OutputStream? = null
 
     override val label: String get() = "WebSocket ws://$host:$port$WS_PATH"
     override val kind: String get() = "Wi-Fi WebSocket"
@@ -63,10 +64,12 @@ class WebSocketSlcanTransport(
         }
     }
 
-    override suspend fun readLine(): String? = withContext(Dispatchers.IO) {
+    override suspend fun readLine(): String? = readReceivedLine()?.text
+
+    override suspend fun readReceivedLine(): ReceivedLine? = withContext(Dispatchers.IO) {
         val input = inp ?: return@withContext null
         val output = out ?: return@withContext null
-        nextLine(input, output)
+        nextLine(input, output)?.let { ReceivedLine(it) }
     }
 
     /** One WS message = one line. An overlong one is refused and counted; the next message starts clean. */
@@ -80,9 +83,12 @@ class WebSocketSlcanTransport(
         }
     }
 
-    override suspend fun writeLine(frame: String) = withContext(Dispatchers.IO) {
-        val output = out ?: return@withContext
-        sendWsText(output, frame)
+    override suspend fun writeLine(frame: String) { writeDiagnostic(frame) {} }
+
+    override suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit) = withContext(Dispatchers.IO) {
+        val output = out ?: throw WriteFailure.notSent("Wi-Fi disconnected")
+        sendWsText(output, frame, beforeSubmit)
+        WriteOutcome.SENT
     }
 
     override fun close() {
@@ -121,7 +127,7 @@ class WebSocketSlcanTransport(
         return sb.toString()
     }
 
-    private fun sendWsText(out: OutputStream, text: String) {
+    private fun sendWsText(out: OutputStream, text: String, beforeSubmit: () -> Unit) {
         val payload = text.toByteArray(Charsets.UTF_8)
         check(payload.size <= 125) { "Payload too large for single-frame send" }
         synchronized(out) {
@@ -131,6 +137,8 @@ class WebSocketSlcanTransport(
             frame[1] = (0x80 or payload.size).toByte()
             mask.copyInto(frame, 2)
             for (i in payload.indices) frame[6 + i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+            if (closed || this.out !== out) throw WriteFailure.notSent("Wi-Fi disconnected")
+            beforeSubmit()
             out.write(frame); out.flush()
         }
     }

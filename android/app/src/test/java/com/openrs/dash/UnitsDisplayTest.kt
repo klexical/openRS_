@@ -95,12 +95,13 @@ class UnitsDisplayTest {
 
     // Row 5: TIP — gauge vs measured baro in the boost unit; absolute in the air unit while baro is unknown
     @Test fun `row 5 - TIP reads gauge in the boost unit, else absolute in the air unit`() {
-        val withBaro = VehicleState(barometricPressure = 100.0)
-        assertEquals("0.50 bar", tipText(withBaro, eu, 150.0))
-        assertEquals("7.3 psi", tipText(withBaro, us, 150.0))
+        val withBaro = VehicleState(isConnected = true, barometricPressure = 100.0).markFresh("rpm", now = 5000L)
+        assertEquals("0.50 bar", tipText(withBaro, eu, 150.0, 5000L))
+        assertEquals("7.3 psi", tipText(withBaro, us, 150.0, 5000L))
+        assertEquals("1500 hPa abs", tipText(withBaro, eu, 150.0, 7001L))
         val noBaro = VehicleState(barometricPressure = 0.0)
-        assertEquals("1500 hPa abs", tipText(noBaro, eu, 150.0))
-        assertEquals("44.29 inHg abs", tipText(noBaro, us, 150.0))
+        assertEquals("1500 hPa abs", tipText(noBaro, eu, 150.0, 5000L))
+        assertEquals("44.29 inHg abs", tipText(noBaro, us, 150.0, 5000L))
     }
 
     // Row 6: PERF perf-run peak (stored gauge psi) — was always PSI
@@ -167,7 +168,8 @@ class UnitsDisplayTest {
     @Test fun `row 12 - Custom Dashboard cells follow the units`() {
         assertEquals("bar", dashCellUnit("boostKpa", eu))
         assertEquals("mph", dashCellUnit("speedKph", us))
-        val vs = VehicleState(isConnected = true, torqueAtTrans = 500.0, afrActual = 14.7, oilTempC = 100.0)
+        val vs = VehicleState(isConnected = true, torqueAtTrans = 500.0, afrActual = 14.7, oilTempC = 100.0,
+            fieldLastUpdateMs = mapOf("afrActual" to System.currentTimeMillis()))
         assertEquals("500 Nm", resolveValue(vs, eu, DashCell("torqueAtTrans", "number", "TORQUE")).first)
         assertEquals("369 lb·ft", resolveValue(vs, us, DashCell("torqueAtTrans", "number", "TORQUE")).first)
         assertEquals("14.70:1", resolveValue(vs, eu, DashCell("afrActual", "number", "AFR")).first)
@@ -176,11 +178,12 @@ class UnitsDisplayTest {
 
     // POWER's mixture panel: the chosen form leads, the other is the third cell
     @Test fun `mixture - the chosen unit is the main value, the other stays as the third cell`() {
-        val vs = VehicleState(afrActual = 14.7, afrDesired = 14.7)
+        val vs = VehicleState(isConnected = true, afrActual = 14.7, afrDesired = 14.7,
+            fieldLastUpdateMs = mapOf("afrActual" to 1000L, "afrDesired" to 1000L))
         assertEquals(listOf(Triple("AFR ACTUAL", "14.70", ":1"), Triple("AFR DESIRED", "14.70", ":1"), Triple("LAMBDA", "1.000", "λ")),
-            mixturePanel(eu, vs, hasAfr = true, ph = "—"))
+            mixturePanel(eu, vs, nowMs = 1000L, ph = "—"))
         assertEquals(listOf(Triple("λ ACTUAL", "1.000", "λ"), Triple("λ DESIRED", "1.000", "λ"), Triple("AFR", "14.70", ":1")),
-            mixturePanel(eu.copy(mixtureUnit = UnitIds.LAMBDA), vs, hasAfr = true, ph = "—"))
+            mixturePanel(eu.copy(mixtureUnit = UnitIds.LAMBDA), vs, nowMs = 1000L, ph = "—"))
     }
 
     // Row 14: THERMAL wheel-speed cells — was "kph"
@@ -330,7 +333,7 @@ class UnitsDisplayTest {
 
     @Test fun `TPMS editor in kPa - an unchanged SAVE keeps the exact psi, an edit converts once`() {
         val t = TyreThreshold.of(30f, UnitIds.KPA)
-        assertEquals("207", t.text)
+        assertEquals("206.8", t.text)
         assertEquals(30f, t.resolvePsi(UnitIds.KPA)!!, 0f)
         // psi → kPa → bar → psi without an edit: still exactly 30
         assertEquals(30f, TyreThreshold.of(30f, UnitIds.PSI).convert(UnitIds.PSI, UnitIds.KPA)

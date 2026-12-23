@@ -201,7 +201,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(21.0)) // finish
         val result = PerformanceTimer.result.value
         assertNotNull(result)
-        assertEquals(7200.0, result!!.peakRpm, 0.01)
+        assertEquals(7200.0, requireNotNull(result!!.peakRpm), 0.01)
     }
 
     @Test
@@ -249,7 +249,7 @@ class PerformanceTimerTest {
         PerformanceTimer.onSpeedUpdate(97.0, 6500.0, can(20.0)) // 60
         PerformanceTimer.onSpeedUpdate(161.0, 7000.0, can(22.0)) // finish
         val result = PerformanceTimer.result.value
-        assertEquals(4500.0, result!!.launchRpm, 0.01)
+        assertEquals(4500.0, requireNotNull(result!!.launchRpm), 0.01)
     }
 
     // ── Session bests ───────────────────────────────────────────────────────

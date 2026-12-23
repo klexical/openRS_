@@ -1,10 +1,179 @@
 package com.openrs.dash.data
 
 import androidx.compose.runtime.Immutable
+import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.ui.TempAvail
+import com.openrs.dash.ui.tempAvail
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 import kotlin.math.sqrt
+
+/**
+ * A 0.05 psi BCM step can straddle a rounding or comparison boundary in binary. Work in sensor
+ * steps only for exact readings, so 35.8 − 31.8 reaches 4 and 43.5 − 44.55 rounds once from −1.05.
+ */
+internal fun tyreDifferencePsi(value: Double, reference: Double): Double {
+    val steps = round(value * 20.0)
+    val referenceSteps = round(reference * 20.0)
+    return if (steps / 20.0 == value && referenceSteps / 20.0 == reference) (steps - referenceSteps) / 20.0
+    else value - reference
+}
+
+/** #251. An extreme remains visible immediately. Only a second similar source frame may enter history.
+ * These tolerances are recording policy, not sensor calibration. Never mix receipt clock domains. */
+@Immutable
+data class ExtremeReceipt(
+    val value: Double, val ms: Long, val nanos: Long?, val confirmed: Boolean,
+    val elapsedNanos: Long? = null,
+) {
+    companion object {
+        const val SPEED_KPH = 320.0
+        const val OIL_C = 160.0
+        // #251: the observed isolated 0x0F8 readings were 248–255 kPa gauge.
+        const val BOOST_KPA = 248.0
+        const val BOOST_STORED = BOOST_KPA + BoostReading.STD_ATM_KPA
+
+        fun next(
+            old: ExtremeReceipt?, value: Double, ms: Long, nanos: Long?, tolerance: Double,
+            elapsedNanos: Long? = null,
+        ): ExtremeReceipt {
+            // 0x130 is encoded in hundredths of a km/h and 0x0F8 in whole degrees.
+            // Compare fixed-point values so a difference of exactly 5.00 cannot round over the limit.
+            fun hundredths(v: Double) = kotlin.math.round(v * 100).toLong()
+            val repeats = old != null && abs(hundredths(value) - hundredths(old.value)) <= hundredths(tolerance) && when {
+                nanos != null && old.nanos != null -> ms - old.ms in 0L..1_000L && nanos - old.nanos in 1L..1_000_000_000L
+                nanos == null && old.nanos == null -> ms - old.ms in 1L..1_000L
+                else -> false
+            }
+            // Confirmation needs separate receipts, within a second even if the phone slept
+            // and the wall clock moved back. A change of clock source starts a new pair.
+            val previous = old?.elapsedNanos
+            val distinct = when {
+                previous == null && elapsedNanos == null -> true
+                previous != null && elapsedNanos != null -> elapsedNanos - previous in 1L..1_000_000_000L
+                else -> false
+            }
+            return ExtremeReceipt(value, ms, nanos, repeats && distinct, elapsedNanos)
+        }
+    }
+}
+
+/**
+ * #251. The last temperature accepted for history, plus any jump waiting for a second frame.
+ * A brief excursion must not make the return to the baseline look like another jump.
+ * Keep exact receipts here since the shared freshness map can trail a frame by a second.
+ */
+@Immutable
+data class TemperatureHistory(
+    val acceptedC: Double, val ms: Long, val nanos: Long?, val pending: ExtremeReceipt? = null,
+    // Ambient has two possible CAN sources. Interleaved reports share a baseline but never confirm each other.
+    val alternatePending: ExtremeReceipt? = null,
+) {
+    companion object {
+        fun next(
+            old: TemperatureHistory?, c: Double, ms: Long, nanos: Long?,
+            jumpC: Double = 5.0, alternateSource: Boolean = false,
+        ): TemperatureHistory {
+            if (old != null && abs(c - old.acceptedC) >= jumpC) {
+                // After a gap, start from the new value. Never treat a clock reversal as a long gap.
+                val gap = when {
+                    old.nanos != null && nanos != null -> nanos - old.nanos > 500_000_000L
+                    old.nanos == null && nanos == null -> ms - old.ms > 500L
+                    else -> false
+                }
+                if (!gap || old.pending != null || old.alternatePending != null) {
+                    val prior = if (alternateSource) old.alternatePending else old.pending
+                    val candidate = ExtremeReceipt.next(prior, c, ms, nanos, tolerance = 2.0)
+                    if (!candidate.confirmed) {
+                        return if (alternateSource) old.copy(alternatePending = candidate)
+                        else old.copy(pending = candidate)
+                    }
+                }
+            }
+            return TemperatureHistory(c, ms, nanos)
+        }
+    }
+}
+
+/**
+ * One admitted 0x090, published with the reading itself. Each interval and report has its own
+ * identity, even when two lines from a Bluetooth notification have identical clocks and RPM.
+ * Neither holds a recorder, a mutable reading or a reference to the previous report.
+ */
+@Immutable
+class TripRpm internal constructor(internal val interval: Interval, internal val rpm: Double) {
+    @Immutable
+    internal class Interval(val driveId: Long, val afterNanos: Long)
+}
+
+/** Monotonic receipt times in nanoseconds, never exported as calendar timestamps. */
+@Immutable
+data class ControlReceipts(
+    /** Only the DIAG reset fences receipts. A reconnect already owns its handshake frame (#767). */
+    val userResetNanos: Long? = null,
+    val mode: Long? = null, val previousMode: Long? = null, val runStart: Long? = null,
+    val detail: Long? = null, val detailPair: Long? = null, val resolvedPair: Long? = null,
+    val esc: Long? = null, val previousEsc: Long? = null,
+    val startStop: Long? = null,
+    /** The parser passes the original transport receipt to the OBD merge, even after queueing. */
+    val obdNanos: Long? = null,
+    /** Elapsed realtime at the first buffer for this OBD reply. Only present on the reply snapshot. */
+    val obdElapsedNanos: Long? = null,
+    /** Elapsed receipts of accepted pressure, duty and angle readings, retained across unrelated replies. */
+    val tipElapsedNanos: Long? = null,
+    val targetElapsedNanos: Long? = null,
+    val dutyElapsedNanos: Long? = null,
+    val mapElapsedNanos: Long? = null,
+    val boostElapsedNanos: Long? = null,
+    val actualAngleElapsedNanos: Long? = null,
+    val desiredAngleElapsedNanos: Long? = null,
+    /** Accepted Mode 22 fuel trim and ignition reports used by the recorder. */
+    val eventElapsedNanos: Map<String, Long> = emptyMap(),
+    /** Transport arrival of the winning 0x1E8A reply, retained across other OBD merges. */
+    val rduReceiptNanos: Long? = null,
+    /** Exact axis times since reset. UI freshness stamps may lag a frame by up to a second. */
+    val lateralMs: Long? = null, val lateralNanos: Long? = null,
+    val longitudinalMs: Long? = null, val longitudinalNanos: Long? = null,
+    /** First decode of this uninterrupted run of 0x380 frames. */
+    val fuelEpoch: Long? = null,
+    val fuelReceiptNanos: Long? = null,
+    /** Exact 0x130 receipt without copying both field maps at 100 Hz. */
+    val speedReceiptMs: Long? = null,
+    val speedReceiptNanos: Long? = null,
+    val speedElapsedNanos: Long? = null,
+    /** Exact 0x090 receipt. The shared RPM freshness stamp is throttled to 1 Hz. */
+    val baroReceiptMs: Long? = null,
+    val rpmReceiptNanos: Long? = null,
+    val rpmElapsedNanos: Long? = null,
+    /** The trip's decision on the last real RPM report. A null decision cannot qualify later. */
+    internal val tripRpm: TripRpm? = null,
+    /** The inline parser and buffered collector use the same boundary for #251 pairs. */
+    val peaksResetNanos: Long? = null,
+    val highSpeed: ExtremeReceipt? = null,
+    val speedRise: PendingRise? = null,
+    val rpmRise: PendingRise? = null,
+    val highOil: ExtremeReceipt? = null,
+    val highBoost: ExtremeReceipt? = null,
+    val oilHistory: TemperatureHistory? = null,
+    val coolantHistory: TemperatureHistory? = null,
+    val ambientHistory: TemperatureHistory? = null,
+) {
+    internal fun withRpm(previous: Double, rpm: Double, ms: Long, nanos: Long?, elapsed: Long?) = copy(
+        baroReceiptMs = ms, rpmReceiptNanos = nanos, rpmElapsedNanos = elapsed, tripRpm = null,
+        rpmRise = PendingRise.rpm(previous, this, rpm, ms, nanos, elapsed),
+    )
+
+    /** Keep the baseline so a held jump stays out of history, but require fresh evidence after a reset. */
+    fun withoutConfirmation() = copy(
+        highSpeed = null, highOil = null, highBoost = null,
+        speedRise = speedRise?.reset(), rpmRise = rpmRise?.reset(),
+        oilHistory = oilHistory?.copy(pending = null),
+        coolantHistory = coolantHistory?.copy(pending = null),
+        ambientHistory = ambientHistory?.copy(pending = null, alternatePending = null),
+    )
+}
 
 /**
  * Complete Focus RS MK3 telemetry — all CAN sniffed + OBD Mode 1/22 parameters.
@@ -28,14 +197,14 @@ data class VehicleState(
     val longFuelTrim: Double = 0.0,        // PCM 0xF407 (Ford fast-path 22F4xx): A*100/128 - 100 (%)
     val timingAdvance: Double = 0.0,       // 0xF40E (PID 0E): -64 to +63.5 degrees
     val fuelRailPressure: Double = 0.0,    // 0x0548: low-side fuel pressure (kPa)
-    val barometricPressure: Double = 0.0,  // PID 33: 0-255 kPa
+    val barometricPressure: Double = 0.0,  // 0x090 byte 2 × 0.5 kPa absolute, same receipt as RPM
     val commandedAfr: Double = 0.0,        // 0xF444 (PID 44): 0-2 lambda
     val o2Voltage: Double = 0.0,           // 0xF415 (PID 15): 0-1.275 V
     val afrSensor1: Double = 0.0,          // 0xF434: wideband AFR (same source as afrActual)
 
     // ── Engine (OBD Mode 22 — Ford Enhanced) ────────────────
-    val chargeAirTempC: Double = -99.0,     // Charge air cooler outlet temp; -99 = not yet polled
-    val manifoldChargeTempC: Double = -99.0, // Manifold charge temperature; -99 = not yet polled
+    val chargeAirTempC: Double = -99.0,     // Legacy PCM 0x0461 only. Never filled by IAT2.
+    val manifoldChargeTempC: Double = -99.0, // IAT2, PCM 0x03CA (#270). Exact location unconfirmed.
     val octaneAdjustRatio: Double = 0.0,   // Octane adjust ratio (knock learning)
     val catalyticTempC: Double = -99.0,    // Catalytic converter temperature; -99 = not yet polled
 
@@ -66,7 +235,9 @@ data class VehicleState(
     val ignCorrCyl1: Double = 0.0,         // 0x03EC: Knock correction cyl 1 (deg)
     val ignCorrCyl2: Double = 0.0,         // 0x03ED: Knock correction cyl 2 (deg)
     val ignCorrCyl3: Double = 0.0,         // 0x03EE: Knock correction cyl 3 (deg)
-    val ignCorrCyl4: Double = 0.0,         // 0x03EF: Knock correction cyl 4 (deg)
+
+    // #222: PCM 0x03EF has no verified identity. Raw unsigned 16-bit, no scale, -1 until received.
+    val pcm03EfRaw: Double = -1.0,
 
     // ── TPMS (Mode 22 via BCM 0x726) ──────────────────────
     val tirePressLF: Double = -1.0,        // 0x2813: LF pressure (PSI)
@@ -139,7 +310,7 @@ data class VehicleState(
     val gear: Int = 0,
     val batteryVoltage: Double = 0.0,
     val fuelLevelPct: Double = 0.0,
-    val ambientTempC: Double = -99.0,  // -99 = not yet received (CAN 0x1A4)
+    val ambientTempC: Double = -99.0,  // CAN 0x340 or accepted 0x1A4, -99 before reception
     val gaugeIllumination: Int = 0,        // 0x0C8: gauge brightness level
     val eBrake: Boolean = false,           // Emergency brake status
     val reverseStatus: Boolean = false,    // Reverse gear engaged
@@ -194,10 +365,17 @@ data class VehicleState(
     /**
      * Key = field tag, value = the number of the decode that last wrote it, from one counter for the whole process
      * ([nextDecode]). [ObdMerge] reads it to tell whether a reply decoded a field: the wall-clock stamp above cannot say
-     * that when the clock is corrected backwards (#716). Not a time, and read by nothing else.
+     * that when the clock is corrected backwards (#716). [READINGS_ID] identifies the reset that began these readings.
+     * A parser copies it with the snapshot. It has no wall-clock stamp and is never shown or exported.
      */
     val decodeSeq: Map<String, Long> = emptyMap(),
+    /** Live link ordering only. Simulations without transport receipts use their own clock. */
+    val controlReceipts: ControlReceipts = ControlReceipts(),
 ) {
+    /** A masked, unprogrammed or repeated sensor ID cannot identify a wheel (#518, #562). */
+    internal fun hasUniqueTpmsSensor(id: Long): Boolean = id in 1L..0xFFFFFFFEL &&
+        listOf(tpmsSensorIdLF, tpmsSensorIdRF, tpmsSensorIdRR, tpmsSensorIdLR).count { it == id } == 1
+
     /** Stamp one or more field tags as fresh (used by Mode 22 + catalog decoders). */
     fun markFresh(vararg tags: String, now: Long = System.currentTimeMillis()): VehicleState {
         if (tags.isEmpty()) return this
@@ -225,15 +403,21 @@ data class VehicleState(
         return copy(genericValues = newGenerics, fieldLastUpdateMs = newFreshness, decodeSeq = decodeSeq + (field to nextDecode()))
     }
 
+    internal fun acceptsReceipt(nanos: Long): Boolean =
+        controlReceipts.userResetNanos?.let { nanos - it > 0L } ?: true
+
     companion object {
+        internal const val READINGS_ID = "#readingsId"
+        internal fun newReadings(): Map<String, Long> = mapOf(READINGS_ID to nextDecode())
+
         private val decodeCounter = java.util.concurrent.atomic.AtomicLong()
         /** The next decode's number: larger than every number given before in this process, whatever the clock reads. */
+        internal fun currentDecodeSeq(): Long = decodeCounter.get()
         private fun nextDecode(): Long = decodeCounter.incrementAndGet()
 
         /**
-         * Merge two freshness maps keeping the newer stamp per tag. OBD updates are
-         * built from a snapshot of the live state, so a plain `+` could roll back a
-         * stamp written by a concurrent merge.
+         * Keep the maximum per tag for monotonic decode numbers. Wall-clock receipt
+         * times can go backwards and must follow the selected value in [ObdMerge].
          */
         fun mergeStamps(current: Map<String, Long>, incoming: Map<String, Long>): Map<String, Long> {
             if (incoming.isEmpty()) return current
@@ -343,25 +527,9 @@ data class VehicleState(
     val tipActualPsi: Double get() = (tipActualKpa - 101.325) * 0.14503773
     val tipDesiredPsi: Double get() = (tipDesiredKpa - 101.325) * 0.14503773
 
-    /**
-     * Density altitude in feet — computed from barometric pressure and ambient temp.
-     * Returns null if either input hasn't been received yet.
-     *
-     * Uses the Koch chart approximation (standard in automotive tuning):
-     *   PA = 145442.16 × (1 − (P / 1013.25)^0.190284)
-     *   ISA = 15 − 0.001981 × PA
-     *   DA = PA + 120 × (OAT − ISA)
-     */
-    val densityAltitudeFt: Int? get() {
-        if (barometricPressure <= 0 || ambientTempC <= -90) return null
-        val pressureHpa = barometricPressure * 10.0  // kPa → hPa
-        val pa = 145442.16 * (1 - Math.pow(pressureHpa / 1013.25, 0.190284))
-        val isa = 15.0 - 0.001981 * pa
-        return (pa + 120.0 * (ambientTempC - isa)).toInt()
-    }
-
     /** TPMS valid checks */
-    val hasTpmsData: Boolean get() = tirePressLF >= 0
+    val hasTpmsData: Boolean get() =
+        tirePressLF >= 0 || tirePressRF >= 0 || tirePressLR >= 0 || tirePressRR >= 0
     val hasTireTempData: Boolean get() =
         tireTempLF > -90 || tireTempRF > -90 || tireTempLR > -90 || tireTempRR > -90
     /**
@@ -376,16 +544,104 @@ data class VehicleState(
     val maxTirePressSpread: Double get() {
         val valid = listOf(tirePressLF, tirePressRF, tirePressLR, tirePressRR).filter { it >= 0 }
         if (valid.size < 2) return 0.0
-        return valid.max() - valid.min()
+        return tyreDifferencePsi(valid.max(), valid.min())
     }
 
     /** Session marks from this frame (#199). The same instance when nothing changed, as on most CAN frames. */
-    fun withPeaksUpdated(): VehicleState {
-        val marks = session.updatedFrom(this)
-        return if (marks === session) this else copy(session = marks)
+    fun withPeaksUpdated(canId: Int? = null, receivedNanos: Long? = null): VehicleState {
+        val receipts = when {
+            canId == CanDecoder.ID_LAT_ACCEL -> controlReceipts.copy(lateralMs = lastUpdate, lateralNanos = receivedNanos)
+            canId == CanDecoder.ID_LONG_ACCEL -> controlReceipts.copy(longitudinalMs = lastUpdate, longitudinalNanos = receivedNanos)
+            else -> controlReceipts
+        }
+        val current = if (receipts === controlReceipts) this else copy(controlReceipts = receipts)
+        val marks = session.updatedFrom(current, canId)
+        return if (marks === session) current else current.copy(session = marks)
     }
 
-    fun withPeaksReset(): VehicleState = copy(session = SessionMarks())
+    // Simulated states stamp the frame's tags directly.
+    internal val baroReceiptMs: Long? get() = controlReceipts.baroReceiptMs ?: fieldLastUpdateMs[CanDecoder.RPM_TAG]
+    internal val speedReceiptMs: Long? get() = controlReceipts.speedReceiptMs ?: fieldLastUpdateMs[CanDecoder.SPEED_TAG]
+
+    /** A wall-clock correction cannot make a queued or sleeping phone's old reading recent again.
+     * Keep negative wall ages for diagnostics. Round elapsed age up so 2 s + 1 ns is already stale. */
+    private fun receiptAgeMs(now: Long, at: Long?, elapsedNow: Long?, elapsedAt: Long?): Long? {
+        val wallAge = now - (at ?: return null)
+        if (wallAge < 0 || elapsedAt == null) return wallAge
+        val ns = (elapsedNow ?: android.os.SystemClock.elapsedRealtimeNanos()) - elapsedAt
+        if (ns < 0) return -1L
+        return max(wallAge, (ns + 999_999L) / 1_000_000L)
+    }
+
+    /** Include time in suspend where the field has its own elapsed receipt. */
+    internal fun fieldAgeMs(tag: String, now: Long, elapsedNow: Long? = null): Long? {
+        val elapsedAt = when (tag) {
+            CanDecoder.RPM_TAG -> return rpmAgeMs(now, elapsedNow)
+            CanDecoder.SPEED_TAG -> return speedAgeMs(now, elapsedNow)
+            BoostRule.CAN_TAG -> controlReceipts.boostElapsedNanos
+            else -> polledElapsedNanos(tag)
+        }
+        return receiptAgeMs(now, fieldLastUpdateMs[tag], elapsedNow, elapsedAt)
+    }
+
+    internal fun polledElapsedNanos(tag: String): Long? = when (tag) {
+        MapF40b.TAG -> controlReceipts.mapElapsedNanos
+        BoostRule.TIP_TAG -> controlReceipts.tipElapsedNanos
+        "tipDesiredKpa" -> controlReceipts.targetElapsedNanos
+        "wgdcDesired" -> controlReceipts.dutyElapsedNanos
+        "etcAngleActual" -> controlReceipts.actualAngleElapsedNanos
+        "etcAngleDesired" -> controlReceipts.desiredAngleElapsedNanos
+        else -> controlReceipts.eventElapsedNanos[tag]
+    }
+
+    internal fun speedAgeMs(now: Long, elapsedNow: Long? = null) =
+        receiptAgeMs(now, speedReceiptMs, elapsedNow, controlReceipts.speedElapsedNanos)
+
+    /** RPM and barometer share the exact 0x090 receipt. The general field map can lag by a second. */
+    internal fun rpmAgeMs(now: Long, elapsedNow: Long? = null) =
+        receiptAgeMs(now, baroReceiptMs, elapsedNow, controlReceipts.rpmElapsedNanos)
+
+    internal fun rpmForHistory(now: Long, elapsedNow: Long? = null): Double? =
+        if (!isConnected || !recordRpm) null
+        else rpmAgeMs(now, elapsedNow)?.takeIf { it in 0L..BoostRule.LINK_FRESH_MS }?.let { rpm }
+
+    /** A queued speed receipt cannot borrow a later RPM, even within the same wall-clock millisecond. */
+    internal fun rpmAtSpeed(now: Long, elapsedNow: Long? = null): Double? {
+        val at = speedReceiptMs ?: return null
+        val age = rpmAgeMs(at, controlReceipts.speedElapsedNanos) ?: return null
+        if (age !in 0L..BoostRule.LINK_FRESH_MS) return null
+        val speedNs = controlReceipts.speedReceiptNanos
+        val rpmNs = controlReceipts.rpmReceiptNanos
+        if (speedNs != null && rpmNs != null && speedNs - rpmNs !in 0L..BoostRule.LINK_FRESH_MS * 1_000_000L) return null
+        return rpmForHistory(now, elapsedNow)
+    }
+
+    internal val speedSupported: Boolean get() = speedKph <= ExtremeReceipt.SPEED_KPH ||
+        controlReceipts.highSpeed?.let { it.confirmed && it.value == speedKph } == true
+    internal val recordSpeed: Boolean get() = speedSupported && controlReceipts.speedRise == null
+    internal val recordRpm: Boolean get() = controlReceipts.rpmRise == null
+    internal val boostSupported: Boolean get() = boostKpa < ExtremeReceipt.BOOST_STORED ||
+        controlReceipts.highBoost?.let { it.confirmed && it.value == boostKpa } == true
+    internal val oilSupported: Boolean get() = oilTempC <= ExtremeReceipt.OIL_C ||
+        controlReceipts.highOil?.let { it.confirmed && it.value == oilTempC } == true
+
+    // Recording only. The live gauge and heat warnings keep reading the unmodified temperature.
+    internal val recordOil: Boolean get() = oilSupported && controlReceipts.oilHistory?.let { it.acceptedC == oilTempC } != false
+    internal val recordCoolant: Boolean get() = controlReceipts.coolantHistory?.let { it.acceptedC == coolantTempC } != false
+
+    /** The same ambient snapshot rule for drive points and both PERF finish paths (#251). */
+    internal fun ambientForHistory(nowMs: Long): Double {
+        // The throttled freshness stamp can predate the frame that confirmed this reading.
+        val history = controlReceipts.ambientHistory
+        if (history != null && (ambientTempC != history.acceptedC || history.ms > nowMs)) return -99.0
+        return if (tempAvail(ambientTempC, "ambientTempC", nowMs) == TempAvail.AVAILABLE) ambientTempC else -99.0
+    }
+
+    fun withPeaksReset(atNanos: Long? = controlReceipts.peaksResetNanos): VehicleState = copy(
+        session = SessionMarks(),
+        controlReceipts = controlReceipts.withoutConfirmation().copy(
+            peaksResetNanos = atNanos, lateralMs = null, longitudinalMs = null, lateralNanos = null, longitudinalNanos = null),
+    )
 }
 
 /**
@@ -460,7 +716,8 @@ data class Lamps(
 
 /**
  * What a connection session has seen so far (#199): the live peaks and the first valid tyre pressure per wheel. Written
- * only by [VehicleState.withPeaksUpdated] and reset by [VehicleState.withPeaksReset]; never taken from an OBD reply.
+ * by [VehicleState.withPeaksUpdated] and [LiveTelemetry.onObdReply], reset by [VehicleState.withPeaksReset].
+ * Never copy the session marks from an OBD snapshot.
  * Boost peaks are kept per source by [BoostSession] (#207), not here.
  */
 @Immutable
@@ -482,24 +739,28 @@ data class SessionMarks(
     val gReach: GReach = GReach(),
 ) {
     /** These marks after [vs]'s readings; this same instance when none moves. */
-    fun updatedFrom(vs: VehicleState): SessionMarks {
+    fun updatedFrom(vs: VehicleState, canId: Int? = null): SessionMarks {
+        // A queued or unrelated frame must not restore a held peak after the user clears peaks.
+        // Demo ticks provide a whole snapshot, live CAN frames have an individual source.
+        fun from(id: Int) = canId == null || id == canId
         fun temp(peak: Double, v: Double) = if (v > -90) max(peak, v) else peak
-        fun start(start: Double, v: Double) = if (start < 0 && v > 0) v else start
+        // Only simulated ticks include tyre pressures. Live pressures arrive via onObdReply.
+        fun start(start: Double, v: Double) = if (canId == null && start < 0 && v > 0) v else start
         val next = SessionMarks(
-            peakRpm = max(peakRpm, vs.rpm),
-            peakSpeedKph = max(peakSpeedKph, vs.speedKph),
-            peakLateralG = max(peakLateralG, abs(vs.lateralG)),
-            peakLongitudinalG = max(peakLongitudinalG, abs(vs.longitudinalG)),
-            peakOilTempC = temp(peakOilTempC, vs.oilTempC),
-            peakCoolantTempC = temp(peakCoolantTempC, vs.coolantTempC),
-            peakRduTempC = temp(peakRduTempC, vs.rduTempC),
-            peakPtuTempC = temp(peakPtuTempC, vs.ptuTempC),
-            peakChargeAirTempC = temp(peakChargeAirTempC, vs.chargeAirTempC),
+            peakRpm = if (from(CanDecoder.ID_ENGINE_RPM) && vs.recordRpm) max(peakRpm, vs.rpm) else peakRpm,
+            peakSpeedKph = if (from(CanDecoder.ID_SPEED) && vs.recordSpeed) max(peakSpeedKph, vs.speedKph) else peakSpeedKph,
+            peakLateralG = if (from(CanDecoder.ID_LAT_ACCEL)) max(peakLateralG, abs(vs.lateralG)) else peakLateralG,
+            peakLongitudinalG = if (from(CanDecoder.ID_LONG_ACCEL)) max(peakLongitudinalG, abs(vs.longitudinalG)) else peakLongitudinalG,
+            peakOilTempC = if (from(CanDecoder.ID_ENGINE_TEMPS) && vs.recordOil) temp(peakOilTempC, vs.oilTempC) else peakOilTempC,
+            peakCoolantTempC = if (from(CanDecoder.ID_COOLANT) && vs.recordCoolant) temp(peakCoolantTempC, vs.coolantTempC) else peakCoolantTempC,
+            peakRduTempC = if (canId == null) temp(peakRduTempC, vs.rduTempC) else peakRduTempC,
+            peakPtuTempC = if (from(CanDecoder.ID_ENGINE_TEMPS)) temp(peakPtuTempC, vs.ptuTempC) else peakPtuTempC,
+            peakChargeAirTempC = if (canId == null) temp(peakChargeAirTempC, vs.chargeAirTempC) else peakChargeAirTempC,
             tireStartLF = start(tireStartLF, vs.tirePressLF),
             tireStartRF = start(tireStartRF, vs.tirePressRF),
             tireStartLR = start(tireStartLR, vs.tirePressLR),
             tireStartRR = start(tireStartRR, vs.tirePressRR),
-            gReach = gReach.updatedFrom(vs.lateralG, vs.longitudinalG, vs.yawRate, vs.steeringAngle),
+            gReach = gReach.afterFrame(vs, canId),
         )
         return if (next == this) this else next
     }

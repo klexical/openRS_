@@ -1,0 +1,1 @@
+- **PCM 0x03EF is no longer counted as cylinder-4 knock** — PERF shows the unidentified raw word, and diagnostic exports use `pcm03EfRaw` in schema 3. New knock CSVs exclude old cylinder-4 events, and exported summaries flag historical counts that may include them. ([#222](https://github.com/klexical/openRS_/issues/222))

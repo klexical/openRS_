@@ -1,0 +1,1 @@
+- **Debug previews** — Pause, Resume and Stop stay visible on TRIP at large font sizes. The demo strip also keeps room for Exit on narrow screens. ([#293](https://github.com/klexical/openRS_/issues/293))

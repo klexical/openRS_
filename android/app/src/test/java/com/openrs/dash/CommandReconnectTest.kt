@@ -33,7 +33,8 @@ import org.robolectric.RobolectricTestRunner
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class CommandReconnectTest {
-    private class Sender : FirmwareCommandSender {
+    private class Sender(private val waitMs: Long = 0) : FirmwareCommandSender {
+        override suspend fun readyToSend() { delay(waitMs) }
         var calls = 0
         override suspend fun setDriveMode(mode: Int): Result<Unit> { calls++; return Result.success(Unit) }
         override suspend fun setEscMode(mode: Int): Result<Unit> { calls++; return Result.success(Unit) }
@@ -115,5 +116,13 @@ class CommandReconnectTest {
             com.openrs.dash.can.CanDecoder.ESC_FRAME_PREV_TAG, now = testScheduler.currentTime) }
         val o = EscCommand.execute(Sender(), EscStatus.PARTIAL, { vs }, clock = { testScheduler.currentTime })
         assertEquals(EscCommand.Outcome.Confirmed(200L), o)
+    }
+
+    @Test fun `a queued request cannot move to the replacement connection`() = runTest {
+        dropAndReturn(100, 1_600)
+        val sender = Sender(waitMs = 2_000)
+        val outcome = drive(sender, DriveMode.TRACK)
+        assertEquals(0, sender.calls)
+        assertEquals(DriveCommandResult.ConnectionLost, outcome)
     }
 }

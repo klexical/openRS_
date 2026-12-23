@@ -31,6 +31,30 @@ class DtcScanner(private val ctx: Context) {
                 extSessionFrame = "t7D280210030000000000\r")
         )
 
+        /** Best-effort second pass on this scan only. The model holds one record per exact fault. */
+        internal suspend fun fetchFreezeFrames(conn: SlcanConnection, codes: List<DtcResult>, attempt: Int): List<DtcResult> {
+            val updated = codes.map { if (it.freezeFrame == null) it else it.copy(freezeFrame = null) }.toMutableList()
+            // A long list from one ECU must not keep the primary fault scan waiting indefinitely.
+            kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                for (module in MODULES) {
+                    if (codes.none { it.module == module.name && it.failureType != null }) continue
+                    val ids = conn.performFreezeFrameIdentification(module, attempt) ?: continue
+                    for ((dtc, record) in FreezeFrameParser.parseSnapshotIdentification(ids)) {
+                        val code = decodeDtcCode(dtc[0].toInt() and 0xFF, dtc[1].toInt() and 0xFF)
+                        val failure = dtc[2].toInt() and 0xFF
+                        val idx = updated.indexOfFirst {
+                            it.module == module.name && it.code == code && it.failureType == failure
+                        }
+                        if (idx < 0 || updated[idx].freezeFrame != null) continue
+                        val reply = conn.performFreezeFrameRead(module, dtc, record, attempt) ?: continue
+                        val frame = FreezeFrameParser.parseRecord(dtc, record, reply) ?: continue
+                        updated[idx] = updated[idx].copy(freezeFrame = frame)
+                    }
+                }
+            }
+            return if (conn.isCurrentAttempt(attempt)) updated else codes.map { it.copy(freezeFrame = null) }
+        }
+
         // ── Pure parsing helpers (no Context dependency) ─────────────────────
 
         /**
@@ -189,8 +213,12 @@ class DtcScanner(private val ctx: Context) {
                         left.take(LEFT_OUT_NAMED).joinToString(", ") + if (left.size > LEFT_OUT_NAMED) ", …" else "")
                 }
                 if (reply is DtcReply.Negative) DiagnosticLogger.event("DTC", "$name refused 0x19 02 — NRC 0x%02X".format(reply.nrc))
-                else if (reply == DtcReply.Malformed) DiagnosticLogger.event("DTC", "$name malformed reply: " +
-                    payload.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) })
+                else if (reply == DtcReply.Malformed) {
+                    // A late snapshot can arrive during a later scan. Its body may identify the car.
+                    val detail = if (payload.size >= 2 && payload[0].toInt() == 0x59 && payload[1].toInt() == 4)
+                        "59 04 (snapshot omitted)" else payload.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+                    DiagnosticLogger.event("DTC", "$name malformed reply: $detail")
+                }
             }
             raw.pending.forEach { DiagnosticLogger.event("DTC", "$it: response pending, no final reply") }
             raw.failures.forEach { (name, f) -> DiagnosticLogger.event("DTC", "$name: ${f.note}") }
@@ -300,56 +328,6 @@ class DtcScanner(private val ctx: Context) {
         }
 
         return result
-    }
-
-    /**
-     * Fetch freeze frame data for DTCs that have snapshot records.
-     * Returns updated DTC results with freeze frames attached.
-     * This is an opt-in second pass after the main scan.
-     */
-    suspend fun fetchFreezeFrames(
-        conn: SlcanConnection,
-        codes: List<DtcResult>
-    ): List<DtcResult> {
-        if (codes.isEmpty()) return codes
-
-        val moduleMap = MODULES.associateBy { it.name }
-        val updatedCodes = codes.toMutableList()
-
-        // Group codes by module to minimize session switches
-        val byModule = codes.groupBy { it.module }
-        for ((moduleName, moduleCodes) in byModule) {
-            val module = moduleMap[moduleName] ?: continue
-
-            // Step 1: query 0x19/04 to find which DTCs have snapshots
-            val idPayload = conn.performFreezeFrameIdentification(module) ?: continue
-            val snapshots = FreezeFrameParser.parseSnapshotIdentification(idPayload)
-            if (snapshots.isEmpty()) continue
-
-            // Step 2: for each DTC with a snapshot, fetch the record
-            for ((dtcBytes, recordNum) in snapshots) {
-                val dtcCode = decodeDtcCode(
-                    dtcBytes[0].toInt() and 0xFF,
-                    dtcBytes[1].toInt() and 0xFF
-                )
-                // Find matching code in our results
-                val idx = updatedCodes.indexOfFirst { it.module == moduleName && it.code == dtcCode }
-                if (idx < 0) continue
-
-                val ffPayload = conn.performFreezeFrameRead(module, dtcBytes, recordNum) ?: continue
-                // Skip the UDS header (SID + SF + DTC bytes + record num)
-                val dataStart = minOf(7, ffPayload.size)
-                if (dataStart >= ffPayload.size) continue
-                val ffData = ffPayload.copyOfRange(dataStart, ffPayload.size)
-
-                val freezeFrame = FreezeFrameParser.parse(dtcCode, recordNum, ffData)
-                if (freezeFrame.entries.isNotEmpty()) {
-                    updatedCodes[idx] = updatedCodes[idx].copy(freezeFrame = freezeFrame)
-                }
-            }
-        }
-
-        return updatedCodes
     }
 
     /**

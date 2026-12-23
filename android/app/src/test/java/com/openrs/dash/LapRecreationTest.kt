@@ -89,6 +89,7 @@ class LapRecreationTest {
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() - f.ageMs * 1_000_000L
         }
         val points = rec.driveState.value.totalPointCount
+        vs.value = vs.value.markFresh("speedKph")
         gps.current!!.trySend(loc)
         // A timer without a line answers NO_LINE, which the recorder doesn't log — wait for the recorded point instead
         check(waitUntil { rec.driveState.value.totalPointCount == points + 1 }) { "fix ${f.n} not handled" }

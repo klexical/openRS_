@@ -52,6 +52,7 @@ internal suspend fun runDidProbeScan(
             // crash — the caller is a UI scope with no catch. Cancellation is not a failure (rethrown below).
             if (e is CancellationException) throw e
             currentCoroutineContext().ensureActive()
+            if (stopRequested()) return end(DiagnosticLogger.PROBE_STOPPED, DidProbeEnd.Stopped)
             val reason = LogText.sanitizeReason(e)
             DiagnosticLogger.event("PROBE", "%s scan stopped at 0x%04X (%d/%d probed): %s"
                 .format(module, did, results.size, dids.size, reason))

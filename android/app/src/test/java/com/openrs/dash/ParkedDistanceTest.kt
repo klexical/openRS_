@@ -3,13 +3,16 @@ package com.openrs.dash
 import android.Manifest
 import android.app.Application
 import android.location.Location
+import android.os.SystemClock
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.data.ControlReceipts
 import com.openrs.dash.data.DriveDao
 import com.openrs.dash.data.DriveDatabase
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.data.KnockEventEntity
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.service.DriveRecorder
 import com.openrs.dash.service.WeatherRepository
@@ -28,6 +31,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -67,7 +72,7 @@ class ParkedDistanceTest {
     }
 
     private val dao: DriveDao get() = db.driveDao()
-    private fun recorder() = DriveRecorder(app, vs, WeatherRepository(""), db, dao, { _, _ -> null }, gps, { })
+    private fun recorder(store: DriveDao = dao) = DriveRecorder(app, vs, WeatherRepository(""), db, store, { _, _ -> null }, gps, { })
         .also { recorders += it }
 
     private fun waitUntil(timeoutMs: Long = 5_000, cond: () -> Boolean): Boolean {
@@ -102,6 +107,34 @@ class ParkedDistanceTest {
             Thread.sleep(2)
         }
         return rec.driveState.value.driveId
+    }
+
+    @Test fun aSlowWriteCannotTurnAParkedFixIntoMovingDistanceOrFuel() {
+        val store = object : DriveDao by dao {
+            override fun insertKnockEvents(events: List<KnockEventEntity>) {
+                // The same fix still has to update distance and fuel after this write.
+                ShadowSystemClock.advanceBy(Duration.ofMillis(30))
+                dao.insertKnockEvents(events)
+            }
+        }
+        val rec = recorder(store)
+        val id = record(rec, listOf(fix(0.0, 0.0))) { 0.0 }
+        val age = SystemClock.elapsedRealtimeNanos() - 1_990_000_000L
+        vs.value = VehicleState(
+            isConnected = true, rpm = 850.0, speedKph = 0.0, fuelLevelPct = 60.0, ignCorrCyl1 = 2.5,
+            controlReceipts = ControlReceipts(speedElapsedNanos = age, rpmElapsedNanos = age),
+        ).markFresh("speedKph", "rpm", "fuelLevelPct", "ignCorrCyl1")
+        gps.current!!.trySend(fix(5e-5, 0.0))
+        check(waitUntil { rec.driveState.value.totalPointCount == 2 })
+        val live = rec.driveState.value
+        join(rec.stopDrive())
+        val point = dao.getPoints(id).last()
+        assertEquals(850, dao.getKnockEvents(id).single().rpm)
+        assertEquals(850, point.rpm)
+        assertEquals(0.0, point.speedKph, 0.0)
+        assertEquals(0.0, live.cumulativeDistanceKm, 0.0)
+        assertEquals(point.timestamp, live.fuelSpan.standStartMs)
+        assertEquals(0.0, dao.getDrive(id)!!.distanceKm, 0.0)
     }
 
     private fun join(job: Job) = runBlocking { withTimeout(15_000) { job.join() } }

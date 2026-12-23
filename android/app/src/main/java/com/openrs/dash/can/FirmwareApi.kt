@@ -51,8 +51,12 @@ object FirmwareFailure {
     /** A reply whose status was not 200: the code's three digits only, or [UNEXPECTED_REPLY] for a line with none. */
     fun http(code: Int?): String = code?.let { "The adapter refused the command (HTTP $it)" } ?: UNEXPECTED_REPLY
 
+    fun uncertain(reason: String) = reason.startsWith(MAYBE_NOT_DELIVERED) || reason == UNEXPECTED_REPLY
+
     /** The drive mode dock's line for a failed request. */
-    fun driveModeFailed(reason: String): String = "Mode change failed — $reason"
+    fun driveModeFailed(reason: String): String =
+        if (uncertain(reason)) "Mode change unconfirmed — $reason"
+        else "Mode change failed — $reason"
 
     /**
      * The text for a failed command's exception: a [FirmwareCommandException]'s fixed text, any other [FAILED] with its
@@ -148,15 +152,21 @@ class BleFirmwareApi(
 
         awaitLateAnswer()   // a caller did this in readyToSend(); here for one that did not, or another command got in between
 
+        if (connection.transport !== transport) return CommandPermit.refused()
+
         // Drain any stale responses
         while (connection.commandResponseChannel.tryReceive().isSuccess) { }
 
         // A failed send is a failed command, never an exception out of the Result contract: the UI launches have no
         // catch. BleGattCore throws IOException when a write is refused, fails or isn't acknowledged (#218 closes the
         // link then). Cancellation isn't an IOException — it still ends the caller.
-        val writtenAt = clock()
+        var writtenAt = clock()
         try {
-            transport.writeLine("AT+FRS=$key,$value\r")
+            transport.writeDiagnostic("AT+FRS=$key,$value\r") {
+                // A previous GATT operation may have held the writer while a stale answer arrived.
+                while (connection.commandResponseChannel.tryReceive().isSuccess) { }
+                writtenAt = clock()
+            }
         } catch (e: java.io.IOException) {
             return Result.failure(FirmwareCommandException(
                 (if (WriteFailure.isNotSent(e)) FirmwareFailure.NOT_SENT else FirmwareFailure.MAYBE_NOT_DELIVERED) +
@@ -275,17 +285,19 @@ object FirmwareApi {
         return null
     }
 
-    private suspend fun post(
-        ctx: Context, host: String, json: String, checkBusy: Boolean = false
+    internal suspend fun post(
+        ctx: Context, host: String, json: String, checkBusy: Boolean = false,
+        createSocket: (Context) -> Socket = { findWifiNetwork(it)?.socketFactory?.createSocket() ?: Socket() }
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        var writing = false
+        var flushed = false
         try {
-            val port = if (':' in host) host.substringAfter(':').toInt() else 80
-            val hostname = host.substringBefore(':')
+            // Commands on a verified network use the peer's numeric address, including an IPv6 literal.
+            val hasPort = host.count { it == ':' } == 1
+            val port = if (hasPort) host.substringAfter(':').toInt() else 80
+            val hostname = if (hasPort) host.substringBefore(':') else host
 
-            val wifi = findWifiNetwork(ctx)
-            val socket = wifi?.socketFactory?.createSocket() ?: Socket()
-
-            socket.use { s ->
+            createSocket(ctx).use { s ->
                 // A connection never made is "not reached", not "no answer": NO_REPLY means the request was written,
                 // and the drive-mode flow watches the car on it (#694).
                 try { s.connect(InetSocketAddress(hostname, port), 3_000) }
@@ -293,17 +305,23 @@ object FirmwareApi {
                 s.soTimeout = 5_000
 
                 val request = "POST /api/frs HTTP/1.1\r\n" +
-                    "Host: $host\r\n" +
+                    "Host: ${if (!hasPort && ':' in host) "[$host]" else host}\r\n" +
                     "Content-Type: application/json\r\n" +
                     "Content-Length: ${json.toByteArray(Charsets.ISO_8859_1).size}\r\n" +
                     "Connection: close\r\n" +
                     "\r\n" +
                     json
 
-                s.getOutputStream().apply {
-                    write(request.toByteArray(Charsets.ISO_8859_1))
-                    flush()
+                val output = s.getOutputStream()
+                val bytes = request.toByteArray(Charsets.ISO_8859_1)
+                val accepted = CommandPermit.submit {
+                    writing = true
+                    output.write(bytes)
+                    true
                 }
+                if (!accepted) return@withContext CommandPermit.refused()
+                output.flush()
+                flushed = true
 
                 val reader = BufferedReader(InputStreamReader(s.getInputStream()))
                 val head = WicanApi.HeadReader(reader)   // status line + headers: at most MAX_HEAD_CHARS, else it throws
@@ -339,7 +357,14 @@ object FirmwareApi {
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            Result.failure(FirmwareCommandException(failureText(e)))
+            // A reset while reading says nothing about whether the adapter carried out the POST.
+            val reason = when {
+                e is WicanApi.ReplyHeadTooLongException -> FirmwareFailure.UNEXPECTED_REPLY
+                e is java.io.IOException && flushed -> FirmwareFailure.NO_REPLY
+                e is java.io.IOException && writing -> FirmwareFailure.MAYBE_NOT_DELIVERED
+                else -> failureText(e)
+            }
+            Result.failure(FirmwareCommandException(reason))
         }
     }
 }

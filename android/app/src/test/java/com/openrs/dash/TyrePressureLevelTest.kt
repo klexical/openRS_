@@ -3,6 +3,7 @@ package com.openrs.dash
 import com.openrs.dash.ui.Level
 import com.openrs.dash.ui.TyreIssue
 import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.asTyreLimit
 import com.openrs.dash.ui.tireLevel
 import com.openrs.dash.ui.tyreIssues
 import org.junit.Assert.assertEquals
@@ -15,7 +16,7 @@ import org.junit.Test
 class TyrePressureLevelTest {
 
     private fun level(psi: Double, p: UserPrefs) =
-        tireLevel(psi, p.tireLowPsi.toDouble(), p.tireWarnPsi.toDouble(), p.tireHighPsi.toDouble())
+        tireLevel(psi, p.tireLowPsi.asTyreLimit(), p.tireWarnPsi.asTyreLimit(), p.tireHighPsi.asTyreLimit())
 
     @Test
     fun `default thresholds keep the existing boundaries`() {
@@ -27,6 +28,24 @@ class TyrePressureLevelTest {
         assertEquals(Level.NORMAL, level(34.0, p))
         assertEquals(Level.NORMAL, level(50.0, p))    // High itself is fine, above it over-inflated
         assertEquals(Level.CRIT, level(50.01, p))
+    }
+
+    @Test fun `only a matching float at a BCM step recovers that exact step`() {
+        for (raw in 100..1400) {
+            val psi = raw / 20.0
+            val between = (psi + 0.0125).toFloat()
+            assertEquals(psi, psi.toFloat().asTyreLimit(), 0.0)
+            assertEquals(between.toDouble(), between.asTyreLimit(), 0.0)
+        }
+        val p = UserPrefs(tireLowPsi = 33.95f, tireWarnPsi = 35.05f, tireHighPsi = 50.05f)
+        assertEquals(false, p.isTireLow(33.95))
+        assertEquals(true, p.isTireLow(33.9))
+        assertEquals(Level.CRIT, level(33.9, p))
+        assertEquals(Level.WARN, level(33.95, p))
+        assertEquals(Level.WARN, level(35.0, p))
+        assertEquals(Level.NORMAL, level(35.05, p))
+        assertEquals(Level.NORMAL, level(50.05, p))
+        assertEquals(Level.CRIT, level(50.1, p))
     }
 
     @Test

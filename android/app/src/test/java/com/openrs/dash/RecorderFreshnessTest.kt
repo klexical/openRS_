@@ -81,10 +81,12 @@ class RecorderFreshnessTest {
     private fun map(kpa: Int) = reply(0x04, 0x62, 0xF4, 0x0B, kpa)
     private fun tip(raw: Int) = reply(0x05, 0x62, 0x03, 0x3E, raw shr 8, raw and 0xFF)
     private fun tipDesired(raw: Int) = reply(0x05, 0x62, 0x04, 0x66, raw shr 8, raw and 0xFF)
-    private fun wgdc(raw: Int) = reply(0x04, 0x62, 0x04, 0x62, raw)
+    private fun wgdc(raw: Int) = reply(0x05, 0x62, 0x04, 0x62, raw shr 8, raw and 0xFF)
     private fun trims() { reply(0x04, 0x62, 0xF4, 0x06, 0x84); reply(0x04, 0x62, 0xF4, 0x07, 0x82) }
     private fun kr1Retard2deg() = reply(0x05, 0x62, 0x03, 0xEC, 0xFC, 0x00)   // (0xFC00 signed) / −512 = +2.0° retard
-    private fun everyField() { map(150); tip(0x5800); tipDesired(0x5A00); wgdc(0x40); trims() }
+    private fun everyField() {
+        vs.value = vs.value.markFresh("rpm", "coolantTempC")
+        map(150); tip(0x5800); tipDesired(0x5A00); wgdc(0x40C0); trims() }
 
     private fun loc(i: Int) = Location("t").apply { latitude = 51.5 + i * 1e-3; longitude = -0.1 + i * 1e-3; time = System.currentTimeMillis() }
     private fun fix(i: Int) {
@@ -128,6 +130,20 @@ class RecorderFreshnessTest {
         assertEquals(listOf(120.0, null, 130.0), stop().second.map { it.mapKpa })
     }
 
+    @Test fun queuedDutyFromBeforeResumeCannotReachTheFirstFixAfterAClockChange() {
+        fix(0)
+        rec.pauseDrive()
+        rec.resumeDrive()
+        val resume = requireNotNull(rec.driveState.value.resumedElapsedNanos)
+        // The wall stamp sorts after resume, but the adapter received the command during the pause.
+        val reply = vs.value.copy(wgdcDesired = 96.875,
+            controlReceipts = vs.value.controlReceipts.copy(obdElapsedNanos = resume - 1))
+            .markFresh("wgdcDesired", now = clock.next())
+        vs.value = ObdMerge.merge(vs.value, reply)
+        fix(1)
+        assertEquals(-1.0, stop().second[1].wgdcPct, 0.0)
+    }
+
     @Test fun `pause - TIP alone`() {
         tip(0x4F00); fix(0); tip(0x5800); pauseAndResume(); fix(1)
         assertEquals(0.0, stop().second[1].tipActualKpa, 0.0)
@@ -150,7 +166,7 @@ class RecorderFreshnessTest {
     }
 
     @Test fun `long gap - a decode older than its poll budget is not stored, even with no pause or link drop`() {
-        fix(0); map(150); tip(0x5800); wgdc(0x40)
+        fix(0); map(150); tip(0x5800); wgdc(0x4000)
         Thread.sleep(4_500)                                              // past twice the 2 s fast refresh, engine running
         fix(1)
         val p = stop().second[1]
@@ -164,7 +180,7 @@ class RecorderFreshnessTest {
         map(160); tip(0x5900); fix(2)
         val (d, p, _) = stop()
         assertEquals(150.0, p[0].mapKpa!!, 0.0); assertEquals(0x5800 / 128.0, p[0].tipActualKpa, 1e-9)
-        assertEquals(0x5A00 / 128.0, p[0].boostTargetKpa, 1e-9); assertEquals(0x40 * 100.0 / 128.0, p[0].wgdcPct, 1e-9)
+        assertEquals(0x5A00 / 128.0, p[0].boostTargetKpa, 1e-9); assertEquals(50.5859375, p[0].wgdcPct, 0.0)
         assertNoPolledValue(p[1], "a point with no new decode")
         assertEquals(160.0, p[2].mapKpa!!, 0.0); assertEquals(0x5900 / 128.0, p[2].tipActualKpa, 1e-9)
         assertEquals(1, d.trimSamples)

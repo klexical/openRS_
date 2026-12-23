@@ -30,6 +30,7 @@ class LiveTelemetry(
     private val knocks: MutableStateFlow<Int> = MutableStateFlow(0),
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val thermal: Thermal = Thermal.NONE,
+    private val elapsedClock: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos() },
 ) {
     /**
      * Thermal readiness hears the two reset events it acts on. It also starts over by itself whenever the link goes
@@ -58,6 +59,12 @@ class LiveTelemetry(
     /** The same for simulated replies (demo mode keeps its own, as it always did). */
     private val simKrCountedMs = LongArray(KnockCapture.KR_TAGS.size)
 
+    private var peaksResetNanos: Long? = null
+    private var peaksResetSeq = 0L
+
+    private fun beforePeakReset(nanos: Long?): Boolean =
+        nanos != null && peaksResetNanos?.let { nanos <= it } == true
+
     // ── Feeds ────────────────────────────────────────────────────────────────
 
     /**
@@ -67,7 +74,12 @@ class LiveTelemetry(
      * after this returns, from the run that was applied (#764).
      * Returns whether [decode] produced a new state, and a finished performance run, if this frame ended one.
      */
-    fun onCanFrame(canId: Int, fps: Double, decode: (VehicleState) -> VehicleState?): FrameOutcome {
+    // Decoding also maintains 0x420 detail and segmented VIN state outside the CAS snapshot.
+    // A user reset must not clear those in the middle of decoding an old frame.
+    @Synchronized fun onCanFrame(
+        canId: Int, fps: Double, receivedNanos: Long? = null, elapsedNanos: Long? = null,
+        decode: (VehicleState) -> VehicleState?,
+    ): FrameOutcome {
         var newState: VehicleState? = null
         var decodedHere = false                     // set inside the CAS lambda: idempotent across retries
         state.update { current ->
@@ -76,20 +88,43 @@ class LiveTelemetry(
             decodedHere = decoded != null
             when {
                 decoded == null || decoded === current -> current
-                else -> decoded.withPeaksUpdated().copy(framesPerSecond = fps).also { newState = it }
+                beforePeakReset(receivedNanos) -> {
+                    // A queued frame still reaches the live display and logs, but cannot seed a new pair.
+                    decoded.copy(controlReceipts = decoded.controlReceipts.withoutConfirmation().copy(
+                        oilHistory = current.controlReceipts.oilHistory, coolantHistory = current.controlReceipts.coolantHistory,
+                        ambientHistory = current.controlReceipts.ambientHistory),
+                        framesPerSecond = fps).also { newState = it }
+                }
+                else -> decoded.withPeaksUpdated(canId, receivedNanos).copy(framesPerSecond = fps).also { newState = it }
             }
         }
         // Side effects run exactly once, after the CAS succeeded — never inside the update{} lambda
-        val wp = newState ?: return FrameOutcome(decodedHere, null)
+        // A partial stall need not end with a speed frame. Use the timestamp on the ordered CAN
+        // stream, even for an unchanged frame. A busy collector is not a gap at the adapter.
+        val expired = if (receivedNanos != null && PerformanceTimer.state.value == PerformanceTimer.State.RUNNING) {
+            val current = newState ?: state.value
+            if (current.isConnected && current.acceptsReceipt(receivedNanos)) {
+                PerformanceTimer.onOtherReceipt(receivedNanos, elapsedNanos)?.let {
+                    val end = wallClock()
+                    FinishedRun(it, current.ambientForHistory(end), end)
+                }
+            } else null
+        } else null
+        val wp = newState ?: return FrameOutcome(decodedHere, expired)
         val now = wallClock()
-        val boost = BoostSession.onState(wp, now)                   // #207: source evidence + per-source peaks
-        if (canId == ID_SPEED || canId == ID_FUEL) FuelEconomy.onUpdate(wp.fuelLevelPct, wp.speedKph)
-        var finished: FinishedRun? = null
-        if (canId == ID_SPEED) {                                    // speed from 0x130, ~100 Hz
+        val elapsedNow = if (elapsedNanos != null) elapsedClock() else null
+        val boost = BoostSession.onState(wp, now,
+            canPeak = canId == CanDecoder.ID_ENGINE_TEMPS && !beforePeakReset(receivedNanos),
+            tipPeak = false, elapsedNow = elapsedNow)
+        val economyInput = canId == ID_SPEED || canId == ID_FUEL
+        if (economyInput) FuelEconomy.onLiveUpdate(wp, now, elapsedNow)
+        var finished: FinishedRun? = expired
+        if (expired == null && canId == ID_SPEED && wp.isConnected && DriveState.freshSpeedKph(wp, now, elapsedNow) != null) {
             // A run this frame ended (100 mph, or a 0-60 closed by itself, #746) is saved by the caller; one ended by
             // hand is saved where it was tapped (PERF)
-            PerformanceTimer.onSpeedUpdate(wp.speedKph, wp.rpm, boost).finishedRun
-                ?.let { finished = FinishedRun(it, wp.ambientTempC, now) }
+            PerformanceTimer.onSpeedUpdate(wp.speedKph, wp.rpmAtSpeed(now, elapsedNow), boost,
+                receivedNanos, elapsedNanos).finishedRun
+                ?.let { finished = FinishedRun(it, wp.ambientForHistory(now), now) }
         }
         return FrameOutcome(decodedHere, finished)
     }
@@ -102,18 +137,55 @@ class LiveTelemetry(
      * count, session knock log (#174), boost rule (#207) and boost sweep (#175) fed from the merged state. [fixLat] /
      * [fixLng]: the recording drive's own fix, at most 2 s old (#311), else null.
      */
-    fun onObdReply(obdState: VehicleState, fixLat: Double? = null, fixLng: Double? = null) {
-        state.update { current -> ObdMerge.merge(current, obdState) }
+    @Synchronized fun onObdReply(obdState: VehicleState, fixLat: Double? = null, fixLng: Double? = null) {
+        var newTip = false
+        var newMap = false
+        // A posted reply can outlive Reset even on the same adapter connection. Check inside
+        // the CAS loop and skip the logs, counts and calculators too when it belongs to older readings.
+        state.update { current ->
+            if (current.decodeSeq[VehicleState.READINGS_ID] != obdState.decodeSeq[VehicleState.READINGS_ID]) return
+            val merged = ObdMerge.merge(current, obdState)
+            fun newSample(tag: String): Boolean {
+                val seq = merged.decodeSeq[tag] ?: return false
+                return seq > peaksResetSeq && seq != current.decodeSeq[tag] && !beforePeakReset(obdState.controlReceipts.obdNanos)
+            }
+            newTip = newSample(BoostRule.TIP_TAG)
+            newMap = newSample(MapF40b.TAG)
+            fun peak(tag: String, held: Double, value: Double) =
+                if (newSample(tag) && value > -90) maxOf(held, value) else held
+            // Capture each wheel's first pressure on receipt. A later CAN frame can carry a stale
+            // pressure, or one from before a reset, and must not set the new session baseline.
+            fun start(tag: String, held: Double, psi: Double) =
+                if (held < 0 && psi > 0 && newSample(tag) && PointGap.tyreCurrent(merged, tag, wallClock())) psi else held
+            val marks = current.session
+            merged.copy(session = marks.copy(
+                tireStartLF = start("tirePressLF", marks.tireStartLF, merged.tirePressLF),
+                tireStartRF = start("tirePressRF", marks.tireStartRF, merged.tirePressRF),
+                tireStartLR = start("tirePressLR", marks.tireStartLR, merged.tirePressLR),
+                tireStartRR = start("tirePressRR", marks.tireStartRR, merged.tirePressRR),
+                peakRduTempC = peak("rduTempC", marks.peakRduTempC, merged.rduTempC),
+                peakChargeAirTempC = peak("chargeAirTempC", marks.peakChargeAirTempC, merged.chargeAirTempC)
+            ))
+        }
         countKnock(obdState, krCountedMs)
         val now = wallClock()
-        KnockSessionLog.onState(state.value, now, fixLat, fixLng)
-        BoostSession.onState(state.value, now)
-        BoostSessionLog.onState(state.value, now)
+        val elapsedNow = if (obdState.controlReceipts.obdElapsedNanos != null) elapsedClock() else null
+        KnockSessionLog.onState(state.value, now, fixLat, fixLng, elapsedNow)
+        // A Main-thread post can wait while CAN advances. Only the reply snapshot can
+        // supply RPM and baro for that TIP. Never retry it against a later CAN state.
+        val live = state.value
+        val acceptedTip = newTip && live.isConnected && obdState.isConnected
+        BoostSession.onState(live, now, canPeak = false, tipPeak = acceptedTip, mapPeak = newMap,
+            tipContext = obdState, elapsedNow = elapsedNow)
+        if (acceptedTip) BoostSessionLog.onState(obdState, now, elapsedNow, live)
     }
 
     /** The link's flags on the readings (the connection publishes its phase). */
     fun setLink(connected: Boolean, reconnecting: Boolean) {
-        state.update { it.copy(isConnected = connected, isReconnecting = reconnecting) }
+        state.update {
+            val receipts = if (connected) it.controlReceipts else it.controlReceipts.withoutConfirmation().copy(fuelEpoch = null, lateralMs = null, longitudinalMs = null, lateralNanos = null, longitudinalNanos = null)
+            it.copy(isConnected = connected, isReconnecting = reconnecting, controlReceipts = receipts)
+        }
     }
 
     /**
@@ -167,9 +239,13 @@ class LiveTelemetry(
      * empty what the export and PERF show; a start the user asked for ([Start.USER]) begins them fresh. Thermal
      * readiness is not reset here: it starts over by itself whenever the link goes down (see [Thermal]).
      */
-    fun newConnection(start: Start) {
+    @Synchronized fun newConnection(start: Start) {
         CanDecoder.resetSessionState()
-        state.update { VehicleState(isConnected = it.isConnected, isReconnecting = it.isReconnecting, session = it.session) }
+        val fresh = VehicleState.newReadings()
+        state.update {
+            VehicleState(isConnected = it.isConnected, isReconnecting = it.isReconnecting, session = it.session,
+                decodeSeq = fresh, controlReceipts = ControlReceipts(userResetNanos = it.controlReceipts.userResetNanos))
+        }
         restartCalculators()
         if (start == Start.USER) restartKnocks()
         thermal.newConnection()
@@ -179,17 +255,25 @@ class LiveTelemetry(
     enum class Start { USER, AUTOMATIC }
 
     /** The user's reset (DIAG): every reading, the running figures, peaks and thermal readiness; the link is untouched. */
-    fun userReset() {
+    @Synchronized fun userReset() {
         CanDecoder.resetSessionState()
         restartCalculators()
         restartKnocks()
-        state.update { VehicleState(isConnected = it.isConnected) }
+        val fresh = VehicleState.newReadings()
+        // Reset every live reading. An already published trip event still belongs to its drive,
+        // even if the frame thread has not yet notified the recorder. No sample timestamp survives.
+        state.update {
+            VehicleState(isConnected = it.isConnected, decodeSeq = fresh, controlReceipts = ControlReceipts(
+                userResetNanos = System.nanoTime(), tripRpm = it.controlReceipts.tripRpm))
+        }
         thermal.userReset()
     }
 
     /** Peaks only (the readings and running figures stay). */
-    fun resetPeaks() {
-        state.update { it.withPeaksReset() }
+    @Synchronized fun resetPeaks() {
+        peaksResetNanos = System.nanoTime()
+        peaksResetSeq = VehicleState.currentDecodeSeq()
+        state.update { it.withPeaksReset(peaksResetNanos) }
         BoostSession.resetPeaks()
     }
 
@@ -212,14 +296,14 @@ class LiveTelemetry(
     private fun restartCalculators() {
         FuelEconomy.reset()
         PerformanceTimer.resetSession()
-        BoostSessionLog.reset()
+        BoostSessionLog.reset(wallClock(), elapsedClock())
         BoostSession.reset()
     }
 
     /** The knock record: the session knock log and the header's knock count. */
     private fun restartKnocks() {
         knocks.value = 0
-        KnockSessionLog.reset()
+        KnockSessionLog.reset(wallClock(), elapsedClock())
     }
 
     private fun restartLogsAndCalculators() {

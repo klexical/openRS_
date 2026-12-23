@@ -1,0 +1,1 @@
+- **Boost** — Restore manifold readings in trip charts, expire stale pressure references, and distinguish inlet pressure from manifold boost. Isolated 248–255 kPa boost spikes stay out of new history and peaks. ([#207](https://github.com/klexical/openRS_/issues/207))

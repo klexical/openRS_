@@ -223,6 +223,28 @@ class ExportVinScanTest {
 
     private fun hexBytes(s: String) = s.toByteArray(Charsets.US_ASCII)
 
+    @Test fun `opaque snapshots never expose a cold VIN in the raw ZIP or change the received bytes`() {
+        DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = File(root, "diagnostics"))
+        val first = byteArrayOf(0x21, 1, 1, 0xF1.toByte(), 0x90.toByte()) + hexBytes(VIN.substring(0, 3))
+        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(0x10, 0x1B, 0x59, 4, 1, 0x23, 0x01, 8))
+        DiagnosticLogger.logObdFrame(0x7E8, first)
+        DiagnosticLogger.logObdFrame(0x72E, byteArrayOf(0x21, 0x11, 0x22))
+        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(0x22) + hexBytes(VIN.substring(3, 10)))
+        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(0x23) + hexBytes(VIN.substring(10)))
+        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(0x24, 0x11, 0x22)) // late continuation
+        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(0x10, 9, 0x62, 0x01, 2, 3, 4, 5))
+        DiagnosticLogger.logObdFrame(0x7E8, byteArrayOf(0x21, 0x11, 0x22, 0x33))
+        DiagnosticLogger.flushSlcan()
+        DiagnosticExporter.export(ctx)
+        val files = zip("openrs_diag_")
+        val raw = files.entries.single { it.key.startsWith("slcan_log_") }.value
+        assertEquals(listOf("101B590401230108", "2100000000000000", "2200000000000000", "2300000000000000",
+            "240000", "1009620102030405", "21112233"), lines(raw, "7E8"))
+        assertEquals(listOf("211122"), lines(raw, "72E"))
+        assertEquals(VIN.substring(0, 3), String(first.takeLast(3).toByteArray(), Charsets.US_ASCII))
+        files.forEach { (name, text) -> assertNoVin(name, text) }
+    }
+
     private fun f190(): Map<String, String> {
         DiagnosticLogger.logObdFrame(0x72E, byteArrayOf(0x10, 0x14, 0x62, 0xF1.toByte(), 0x90.toByte()) + hexBytes(VIN.substring(0, 3)))
         DiagnosticLogger.logObdFrame(0x72E, byteArrayOf(0x21) + hexBytes(VIN.substring(3, 10)))

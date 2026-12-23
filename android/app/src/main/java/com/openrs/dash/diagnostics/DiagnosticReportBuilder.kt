@@ -1,10 +1,15 @@
 package com.openrs.dash.diagnostics
 
+import com.openrs.dash.ui.TempAvail
+import com.openrs.dash.ui.tempAvail
 import com.openrs.dash.ui.units.region
 import com.openrs.dash.BuildConfig
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.NrcTracker
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.data.BoostRule
+import com.openrs.dash.data.dutyValue
+import com.openrs.dash.data.MapF40b
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -254,22 +259,52 @@ internal object DiagnosticReportBuilder {
         // ── Vehicle state snapshot
         if (vs != null) {
             appendLine("─── VEHICLE STATE SNAPSHOT ─────────────────────────────────")
-            appendLine("  RPM        : ${vs.rpm.toInt()}")
-            appendLine("  Speed      : ${"%.1f".format(vs.speedKph)} kph / ${"%.1f".format(vs.speedKph * 0.621371)} mph")
-            // Boost source rule (#207), judged at export time: what the gauge shows now and why
             val nowMs = System.currentTimeMillis()
-            val boost = com.openrs.dash.data.BoostSession.read(vs, nowMs)
-            fun age(tag: String) = vs.fieldLastUpdateMs[tag]?.let { "${(nowMs - it) / 1000} s ago" } ?: "never"
+            fun lastReading(value: String, at: Long?, current: Boolean, ageMs: Long? = null): String {
+                if (at == null || at <= 0) return "unavailable"
+                val age = ageMs ?: (nowMs - at)
+                val stale = if (current && age >= 0L) "" else "stale, "
+                val timing = if (age < 0L) "clock changed" else "${age / 1000} s ago"
+                return "last $value ($stale$timing)"
+            }
+            fun lastCan(value: String, at: Long?, age: Long?) =
+                lastReading(value, at, vs.isConnected && age != null && age in 0L..BoostRule.LINK_FRESH_MS, age)
+            fun lastPolled(tag: String, value: Double, unit: String) = lastReading(
+                (if (tag == "wgdcDesired") dutyValue(value, 1) else "%.1f".format(Locale.ROOT, value)) + unit,
+                vs.fieldLastUpdateMs[tag],
+                com.openrs.dash.data.PolledFreshness.isLive(vs, tag, nowMs), vs.fieldAgeMs(tag, nowMs))
+            val speed = "%.1f km/h / %.1f mph".format(Locale.ROOT, vs.speedKph, vs.speedKph * 0.621371)
+            appendLine("  RPM        : ${lastCan(vs.rpm.toInt().toString(), vs.baroReceiptMs, vs.rpmAgeMs(nowMs))}")
+            appendLine("  Speed      : ${lastCan(speed, vs.speedReceiptMs, vs.speedAgeMs(nowMs))}")
+            // Boost source rule (#207), judged at export time: what the gauge shows now and why
+            val boost = com.openrs.dash.data.BoostSession.gauge(vs, nowMs)
+            fun age(tag: String): String {
+                val ms = vs.fieldAgeMs(tag, nowMs)
+                return when {
+                    ms == null -> "never"
+                    ms < 0 -> "clock changed"
+                    else -> "${ms / 1000} s ago"
+                }
+            }
             appendLine("  Boost      : " + (boost.gaugeKpa?.let { "%.1f kPa gauge (%.1f PSI), source %s".format(it, it * 0.14503773, boost.source.name) }
                 ?: "no fresh source") + " · policy ${com.openrs.dash.data.BoostRule.POLICY}")
-            appendLine("  Boost src  : CAN 0x0F8 ${"%.0f".format(vs.boostKpa - 101.325)} kPa gauge (received ${age("boostKpa")}) · " +
-                "MAP ${com.openrs.dash.data.MapF40b.kpa(vs)?.let { "%.0f".format(it) } ?: "—"} kPa abs (decoded ${age(com.openrs.dash.data.MapF40b.TAG)}) · " +
-                "TIP ${"%.1f".format(vs.tipActualKpa)} kPa abs (decoded ${age("tipActualKpa")}) · baro ${"%.1f".format(vs.barometricPressure)} kPa")
-            appendLine("  Coolant    : ${"%.0f".format(vs.coolantTempC)} °C")
-            appendLine("  Oil Temp   : ${"%.0f".format(vs.oilTempC)} °C  (0x0F8 byte 7 − 60, #229)")
-            appendLine("  Intake     : ${"%.0f".format(vs.intakeTempC)} °C")
-            appendLine("  Ambient    : ${"%.1f".format(vs.ambientTempC)} °C")
-            appendLine("  Baro       : ${"%.1f".format(vs.barometricPressure)} kPa")
+            val baro = BoostRule.baroKpa(vs, nowMs)?.let { "%.1f kPa abs".format(it) } ?: "unavailable"
+            val can = BoostRule.canGaugeKpa(vs, nowMs)?.let { "%.0f kPa gauge".format(it) } ?: "unavailable"
+            val map = MapF40b.kpa(vs)?.let { if (MapF40b.isSaturated(it)) "≥255 (saturated)" else "%.0f".format(it) } ?: "—"
+            appendLine("  Boost src  : CAN 0x0F8 $can (stamp ${age(BoostRule.CAN_TAG)}) · " +
+                "MAP $map kPa abs (decoded ${age(MapF40b.TAG)}) · baro $baro")
+            // This is the last logged snapshot. Its connection flag may precede a later link drop.
+            fun lastTemp(c: Double, tag: String, digits: Int = 0): String {
+                if (c <= -90 || !c.isFinite() || (vs.fieldLastUpdateMs[tag] ?: 0L) <= 0L) return "unavailable"
+                val stale = if (vs.tempAvail(c, tag, nowMs) == TempAvail.AVAILABLE) "" else "stale, "
+                val timing = if (vs.fieldLastUpdateMs.getValue(tag) > nowMs) "clock changed" else age(tag)
+                return "last ${"%.${digits}f".format(Locale.ROOT, c)} °C ($stale$timing)"
+            }
+            appendLine("  Coolant    : ${lastTemp(vs.coolantTempC, "coolantTempC")}  (0x2F0)")
+            appendLine("  Oil Temp   : ${lastTemp(vs.oilTempC, "oilTempC")}  (0x0F8 byte 7 − 60, #229)")
+            appendLine("  Intake     : ${lastTemp(vs.intakeTempC, "intakeTempC", 2)}")
+            appendLine("  Ambient    : ${lastTemp(vs.ambientTempC, "ambientTempC", 2)}")
+            appendLine("  Baro       : $baro (CAN 0x090 received ${age(CanDecoder.RPM_TAG)})")
             appendLine("  Lat G      : ${"%.3f".format(vs.lateralG)} g")
             appendLine("  Lon G      : ${"%.3f".format(vs.longitudinalG)} g")
             appendLine("  Drive Mode : ${vs.driveMode.label}${modeProvenance(vs, nowMs)}")
@@ -279,24 +314,47 @@ internal object DiagnosticReportBuilder {
             appendLine("  Fuel       : ${"%.0f".format(vs.fuelLevelPct)} %")
             appendLine("  Throttle   : ${"%.1f".format(vs.throttlePct)} %  (0x076 ${if (vs.throttleHasSource) "seen" else "absent — pedal ${"%.1f".format(vs.accelPedalPct)} % used"})")
             appendLine("  Torque     : ${"%.0f".format(vs.torqueAtTrans)} Nm")
-            appendLine("  TPMS LF/RF : ${"%.0f".format(vs.tirePressLF)} / ${"%.0f".format(vs.tirePressRF)} PSI")
-            appendLine("  TPMS LR/RR : ${"%.0f".format(vs.tirePressLR)} / ${"%.0f".format(vs.tirePressRR)} PSI")
+            fun lastTyre(wheel: String, psi: Double): String {
+                val tag = "tirePress$wheel"
+                val at = vs.fieldLastUpdateMs[tag] ?: 0L
+                if (psi < 0 || !psi.isFinite() || at <= 0L) return "$wheel unavailable"
+                val stale = if (com.openrs.dash.data.PointGap.tyreCurrent(vs, tag, nowMs)) "" else "stale, "
+                val timing = if (at > nowMs) "clock changed" else age(tag)
+                return "$wheel last ${"%.2f".format(Locale.ROOT, psi)} PSI ($stale$timing)"
+            }
+            appendLine("  TPMS (BCM reply age)")
+            appendLine("    ${lastTyre("LF", vs.tirePressLF)} / ${lastTyre("RF", vs.tirePressRF)}")
+            appendLine("    ${lastTyre("LR", vs.tirePressLR)} / ${lastTyre("RR", vs.tirePressRR)}")
             appendLine("  AWD L/R    : ${"%.0f".format(vs.awdLeftTorque)} / ${"%.0f".format(vs.awdRightTorque)} Nm")
             appendLine("  RDU Temp   : ${"%.0f".format(vs.rduTempC)} °C")
-            appendLine("  PTU Temp   : ${"%.0f".format(vs.ptuTempC)} °C  (0x0F8 byte 1 − 50, #229)")
-            appendLine("  ETC Act/Des: ${"%.1f".format(vs.etcAngleActual)}° / ${"%.1f".format(vs.etcAngleDesired)}°")
-            appendLine("  WGDC       : ${"%.1f".format(vs.wgdcDesired)} %")
-            appendLine("  KR Cyl1-4  : ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl1)} / ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl2)} / ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl3)} / ${com.openrs.dash.ui.formatKr(vs.ignCorrCyl4)}")
+            appendLine("  PTU Temp   : ${lastTemp(vs.ptuTempC, "ptuTempC")}  (0x0F8 byte 1 − 50, #229)")
+            appendLine("  ETC Act/Des: ${lastPolled("etcAngleActual", vs.etcAngleActual, "°")} / " +
+                lastPolled("etcAngleDesired", vs.etcAngleDesired, "°"))
+            appendLine("  WGDC       : ${lastPolled("wgdcDesired", vs.wgdcDesired, " %")}")
+            // #824: research values only. A default zero has no stamp and says nothing about a cylinder.
+            fun research(tag: String, value: Double) =
+                if (tag in vs.fieldLastUpdateMs) "$value (${age(tag)})" else "—"
+            val candidates = listOf(
+                research("ignCorrCyl1", vs.ignCorrCyl1),
+                research("ignCorrCyl2", vs.ignCorrCyl2),
+                research("ignCorrCyl3", vs.ignCorrCyl3),
+            )
+            appendLine("  PCM 03EC/ED/EE (unverified, signed / -512) : ${candidates.joinToString(" / ")}")
+            // #222: 0x03EF is not identified — raw, never as cylinder-4 knock
+            appendLine("  PCM 0x03EF : ${if (vs.pcm03EfRaw >= 0) "0x%04X raw, unidentified (%s)".format(vs.pcm03EfRaw.toInt(), age("pcm03EfRaw")) else "— (not received)"}")
             appendLine("  Load/Timing: ${"%.1f".format(vs.calcLoad)} % / ${"%.1f".format(vs.timingAdvance)}°")
             appendLine("  Spark Adv  : ${if (vs.sparkAdvance > -90) "%.1f°".format(vs.sparkAdvance) else "— (not received)"}")
             appendLine("  Cmd λ / O2 : ${"%.3f".format(vs.commandedAfr)} / ${"%.3f".format(vs.o2Voltage)} V")
             appendLine("  OAR        : ${"%.4f".format(vs.octaneAdjustRatio)}")
-            appendLine("  TIP Act/Des: ${"%.1f".format(vs.tipActualKpa)} / ${"%.1f".format(vs.tipDesiredKpa)} kPa")
+            fun lastTip(tag: String, kpa: Double) = if (tag !in vs.fieldLastUpdateMs) "—"
+                else "${"%.1f".format(kpa)} kPa abs (decoded ${age(tag)})"
+            appendLine("  TIP Act/Des: ${lastTip(BoostRule.TIP_TAG, vs.tipActualKpa)} / ${lastTip("tipDesiredKpa", vs.tipDesiredKpa)}")
             appendLine("  VCT I/E    : ${"%.1f".format(vs.vctIntakeAngle)}° / ${"%.1f".format(vs.vctExhaustAngle)}°")
             appendLine("  Oil Life   : ${"%.0f".format(vs.oilLifePct)} %")
             appendLine("  HP Fuel Rl : ${"%.0f".format(vs.hpFuelRailPsi)} PSI")
             appendLine("  LP Fuel    : ${"%.0f".format(vs.fuelRailPressure)} kPa")
-            appendLine("  Charge Air : ${"%.1f".format(vs.chargeAirTempC)} °C")
+            appendLine("  IAT2       : ${lastTemp(vs.manifoldChargeTempC, "manifoldChargeTempC")} (PCM 0x03CA)")
+            appendLine("  Charge Air : ${lastTemp(vs.chargeAirTempC, "chargeAirTempC", 1)} (PCM 0x0461)")
             appendLine("  Catalyst   : ${"%.0f".format(vs.catalyticTempC)} °C")
             appendLine("  Odometer   : ${vs.odometerKm} km")
             appendLine("  Batt SOC   : ${"%.0f".format(vs.batterySoc)} %")
@@ -717,9 +775,12 @@ internal object DiagnosticReportBuilder {
  * key, a new file): readers ignore what they don't know and detect an added section by its presence. Sapphire imports every
  * number and says so when one is higher than it knows (`web/src/lib/exportSchema.ts`).
  *
+ * 5 (#528): boostSweep.maxWgdcPct and wgdcSaturated are JSON null without a loaded duty sample.
+ * 4 (#722): unknown bookmark speed and RPM are JSON null, distinct from a measured zero.
+ * 3 (#222): replace vehicleState.ignCorrCyl4 with optional unsigned pcm03EfRaw (unidentified).
  * 2 (#790): the drive profile JSON no longer carries `aggressionScore`.
  */
-internal const val EXPORT_SCHEMA_VERSION = 2
+internal const val EXPORT_SCHEMA_VERSION = 5
 
 /** LINK INTEGRITY summary lines (rc.8 #253) — counts only, never a raw line. */
 internal fun linkIntegrityText(li: DiagnosticLogger.LinkIntegrity, nrcUnattributed: Int): List<String> = listOf(
@@ -919,7 +980,7 @@ internal fun logLimitsText(l: DiagnosticLogger.LogLimits, knockDropped: Int, li:
     if (l.slcanLowSpaceLines > 0) add("  Phone storage was low: ${l.slcanLowSpaceLines} line(s) are not in the raw log")
     if (l.slcanHeldLinesDropped > 0) add("  ${l.slcanHeldLinesDropped} older request line(s) from before the first received frame are not in the raw log")
     if (l.slcanWriteFailed) add("  SLCAN log write failed: lines may be missing from the raw log")
-    if (knockDropped > 0) add("  $knockDropped older session knock event(s) rolled off: drive_knock_session holds the newest only")
+    if (knockDropped > 0) add("  $knockDropped older unverified ignition sample(s) rolled off: drive_knock_session holds the newest only")
     if (l.eventLog.queueDropped > 0) add("  ${l.eventLog.queueDropped} event log line(s) dropped while its writer was behind: gaps in seq mark them")
     if (l.eventLog.capDropped > 0) add("  ${l.eventLog.capDropped} event log line(s) past the session's size limit are not in the event log")
     if (l.eventLog.writeFailed) add("  event log write failed: this session's event log stops early")
@@ -984,7 +1045,15 @@ internal fun modeProvenance(vs: VehicleState, nowMs: Long): String {
 }
 
 /** Tags whose age the detail JSON reports (rc.8 #253): the polled voltage and the drive-mode provenance (#223, #252). */
-private val AGE_TAGS = listOf("batteryVoltage", "driveMode", com.openrs.dash.can.CanDecoder.MODE_DETAIL_TAG,
+private val AGE_TAGS = listOf(
+    "tirePressLF", "tirePressRF", "tirePressLR", "tirePressRR",
+    "tireTempLF", "tireTempRF", "tireTempLR", "tireTempRR",
+    "oilTempC", "ptuTempC", "coolantTempC",
+    "intakeTempC", "ambientTempC", "chargeAirTempC", "manifoldChargeTempC",
+    "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "pcm03EfRaw",
+    BoostRule.CAN_TAG, BoostRule.TIP_TAG, "tipDesiredKpa", MapF40b.TAG,
+    "etcAngleActual", "etcAngleDesired", "wgdcDesired",
+    "batteryVoltage", "driveMode", com.openrs.dash.can.CanDecoder.MODE_DETAIL_TAG,
     com.openrs.dash.can.CanDecoder.MODE_RESOLVED_DETAIL_TAG, com.openrs.dash.can.CanDecoder.MODE_RUN_PREV_TAG,
     com.openrs.dash.can.CanDecoder.MODE_RESOLVED_PAIR_TAG, com.openrs.dash.can.CanDecoder.ESC_FRAME_TAG, com.openrs.dash.can.CanDecoder.ESC_FRAME_PREV_TAG,
     com.openrs.dash.data.LaunchControl.TAG_420, com.openrs.dash.data.LaunchControl.TAG_225, "lcArmed", "lcRpmTarget", "assEnabled")   // #289
@@ -992,7 +1061,12 @@ private val AGE_TAGS = listOf("batteryVoltage", "driveMode", com.openrs.dash.can
 internal fun VehicleState.toJsonObject(nowMs: Long = System.currentTimeMillis()): JSONObject = JSONObject().apply {
     // Additive (rc.8 #253): ages at export time, never absolute times
     put("fieldAgesMs", JSONObject().apply {
-        AGE_TAGS.forEach { t -> fieldLastUpdateMs[t]?.let { put(t, nowMs - it) } }
+        rpmAgeMs(nowMs)?.let {
+            put("barometricPressure", it)
+            put(CanDecoder.RPM_TAG, it)
+        }
+        speedAgeMs(nowMs)?.let { put(CanDecoder.SPEED_TAG, it) }
+        AGE_TAGS.forEach { t -> fieldAgeMs(t, nowMs)?.let { put(t, it) } }
         // The current run's tag (#252): with the run's previous report and the resolved pair, what a confirmation rested on
         fieldLastUpdateMs.forEach { (t, at) -> if (t.startsWith(com.openrs.dash.can.CanDecoder.MODE_RUN_PREFIX)) put(t, nowMs - at) }
     })
@@ -1007,7 +1081,8 @@ internal fun VehicleState.toJsonObject(nowMs: Long = System.currentTimeMillis())
     put("oilPtuMapping", com.openrs.dash.data.OilPtuMapping.CURRENT)   // this build's 0x0F8 decoder (#229)
     put("intakeTempC", intakeTempC)
     put("ambientTempC", ambientTempC)
-    put("barometricPressure", barometricPressure)
+    put("barometricPressure", barometricPressure) // retain the original last decode
+    if (baroReceiptMs != null) put("baroCurrent", BoostRule.baroKpa(this@toJsonObject, nowMs) != null)
     put("throttlePct", throttlePct)
     put("accelPedalPct", accelPedalPct)
     put("torqueAtTrans", torqueAtTrans)
@@ -1046,10 +1121,11 @@ internal fun VehicleState.toJsonObject(nowMs: Long = System.currentTimeMillis())
     put("etcAngleActual", etcAngleActual)
     put("etcAngleDesired", etcAngleDesired)
     put("wgdcDesired", wgdcDesired)
+    // #824: legacy research values. Check fieldAgesMs for reception, including a measured zero.
     put("ignCorrCyl1", ignCorrCyl1)
     put("ignCorrCyl2", ignCorrCyl2)
     put("ignCorrCyl3", ignCorrCyl3)
-    put("ignCorrCyl4", ignCorrCyl4)
+    if (pcm03EfRaw >= 0) put("pcm03EfRaw", pcm03EfRaw.toInt())   // #222: absent until received
     put("sparkAdvance", sparkAdvance)
     put("commandedAfr", commandedAfr)
     put("o2Voltage", o2Voltage)
@@ -1057,6 +1133,8 @@ internal fun VehicleState.toJsonObject(nowMs: Long = System.currentTimeMillis())
     put("fuelRailPressureKpa", fuelRailPressure)
     put("octaneAdjustRatio", octaneAdjustRatio)
     put("chargeAirTempC", chargeAirTempC)
+    if ("manifoldChargeTempC" in fieldLastUpdateMs && manifoldChargeTempC > -90)
+        put("manifoldChargeTempC", manifoldChargeTempC) // #270 IAT2, separate from the legacy cooler field
     put("catalyticTempC", catalyticTempC)
     put("tipActualKpa", tipActualKpa)
     put("tipDesiredKpa", tipDesiredKpa)

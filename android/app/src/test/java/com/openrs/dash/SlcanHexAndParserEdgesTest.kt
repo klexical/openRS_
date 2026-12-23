@@ -80,7 +80,11 @@ class SlcanHexAndParserEdgesTest {
         val state = MutableStateFlow(VehicleState(isConnected = true))
         init {
             val own = LinkOwnership()
-            val session = LinkSession(own, own.begin(), com.openrs.dash.data.LiveTelemetry(state), NoRecorder, onFrameCounted = {}, perfRunSink = { _: PerfRunEntity -> })
+            // Compare all receipt stamps against the same replay timeline, independent of host scheduling.
+            val start = scope.testScheduler.currentTime
+            val session = LinkSession(own, own.begin(), com.openrs.dash.data.LiveTelemetry(state), NoRecorder,
+                onFrameCounted = {}, perfRunSink = { _: PerfRunEntity -> },
+                clock = { 1_000_000L + (scope.testScheduler.currentTime - start) })
             val transport = ReplayTransport(scope.backgroundScope, lines.mapIndexed { i, l -> ReplayRow(100L + i * stepMs, "RX", l) })
             val conn = SlcanConnection(
                 transportFactory = { factories++; transport }, maxRetries = 3, rpmProvider = { 0.0 },

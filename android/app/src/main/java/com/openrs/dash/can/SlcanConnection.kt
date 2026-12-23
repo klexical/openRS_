@@ -78,8 +78,8 @@ class SlcanConnection(
     },
 ) {
     /**
-     * What the `OPENRS?` probe has established (#220): [probing] while probes are outstanding, [openRs] once an
-     * `OPENRS:<version>` reply arrived (at any time — a late reply still counts). Not detected after every probe is a
+     * What the `OPENRS?` probe has established (#220): [probing] during initial discovery, [openRs] once an
+     * `OPENRS:<version>` reply arrived (at any time — a late reply still counts). No recognized reply is a
      * capability statement about this connection, not proof the firmware is stock.
      */
     data class FirmwareStatus(val openRs: Boolean, val probing: Boolean, val label: String)
@@ -114,6 +114,13 @@ class SlcanConnection(
     /** Active transport reference — used by BleFirmwareApi to send AT+FRS commands. */
     val transport: SlcanTransport? get() = _transport
 
+    // A reconnect keeps this SlcanConnection, but must earn its own permission to send controls.
+    @Volatile internal var frameAttempt = 0
+        private set
+    @Volatile private var verifiedTransport: SlcanTransport? = null
+    internal val commandTransport: SlcanTransport?
+        get() = verifiedTransport?.takeIf { !aborted && it === _transport }
+
     // ── Firmware command response channel (AT+FRS over BLE/TCP/WS) ────────────
     // Lines starting with "+FRS:" are routed here instead of to the SLCAN parser.
     // BleFirmwareApi reads from this channel with a timeout.
@@ -121,7 +128,7 @@ class SlcanConnection(
 
     // ── DTC scan infrastructure ───────────────────────────────────────────────
     @Volatile private var _transport: SlcanTransport? = null
-    private val _dtcChannel    = Channel<Pair<Int, ByteArray>>(128)
+    private val _dtcChannel    = Channel<ReceivedFrame>(128)
     private val _dtcMutex      = Mutex()
     @Volatile private var _dtcWatchIds: Set<Int> = emptySet()
     @Volatile private var _dtcScanActive: Boolean = false
@@ -184,6 +191,8 @@ class SlcanConnection(
     private class ProbeQuery(val responseId: Int, val did: Int, val ledger: PcmRequestLedger) {
         /** A `7F 22 78` came while this PCM probe waited: its capture timeout line says so (#209). */
         @Volatile var pending = false
+        var writtenAt = 0L
+        var submittedNanos = 0L // set before publishing through volatile _probe
         val reply = CompletableDeferred<ByteArray>()
         /** A `7F 22` arrived while another request could own it (charged to nobody). */
         @Volatile var ambiguousNrc: Int? = null
@@ -198,6 +207,7 @@ class SlcanConnection(
     private val captureGate = Mutex()
     /** The poller's request waiting under the capture: ended by its DID's positive reply or any final `7F 22` (not 78). */
     private class CaptureWait(val did: Int) {
+        var submittedNanos = 0L
         val answered = kotlinx.coroutines.CompletableDeferred<Unit>()
         /** A `7F 22 78` came: the timeout line then says the answer was pending (the spec review's N3). */
         @Volatile var pending = false
@@ -211,7 +221,6 @@ class SlcanConnection(
     private val captureTimedOut: MutableSet<Int> = java.util.Collections.synchronizedSet(mutableSetOf())
     /** The capture this connection's turns belong to ([RequestCapture.switchOns]) and the clock when its first turn came. */
     @Volatile private var captureSeen = -1
-    @Volatile private var captureFloor = 0L
     /** The last PCM probe, read after it returns: whether a response pending came for it. */
     @Volatile private var lastPcmProbe: ProbeQuery? = null
 
@@ -224,11 +233,15 @@ class SlcanConnection(
         if (rest > 0) delay(rest)
         // The first turn of a capture marks its start: only requests sent before it are waited for (the capture's own
         // requests can stay outstanding after an unattributable rejection, and are not waited for again)
-        if (captureSeen != capture.switchOns) { captureSeen = capture.switchOns; captureFloor = clock() }
-        _ledgerFor?.invoke(ObdConstants.PCM_RESPONSE_ID)?.outstandingRequests()?.filter { it.sentAtMs < captureFloor }?.forEach { r ->
+        val turn = capture.switchOns
+        if (captureSeen == turn) return
+        // The gate also covers a poll already queued at switch-on. Its submission can share
+        // this millisecond, so take the ledger snapshot instead of comparing wall timestamps.
+        _ledgerFor?.invoke(ObdConstants.PCM_RESPONSE_ID)?.outstandingRequests()?.forEach { r ->
             val left = r.sentAtMs + RequestCapture.WAIT_MS - clock()
-            if (left > 0) withTimeoutOrNull(left) { r.reply.await() }
+            if (left > 0) withTimeoutOrNull(left.coerceAtMost(RequestCapture.WAIT_MS)) { r.reply.await() }
         }
+        captureSeen = turn
     }
 
     /** A capture request for [did], written at [writtenAt], got no answer in time: the late-answer pause starts (C1). */
@@ -250,7 +263,7 @@ class SlcanConnection(
     private val possiblyDeliveredNoted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
-     * A frame write outside the tracked requests (flow control, a DTC clear, a freeze-frame read): its `# TX` line too, with
+     * A frame write outside the tracked requests (flow control, a DTC clear): its `# TX` line too, with
      * what the write established (#209). Through [SlcanTransport.write], never `writeLine`: on Bluetooth `writeLine` returns
      * normally for a possibly delivered write and drops that outcome.
      */
@@ -307,39 +320,66 @@ class SlcanConnection(
         responseId: Int,
         frame: String,
         timeoutMs: Long = 1_500L
-    ): RawReply? = _dtcMutex.withLock {
-        // While the capture is on, a PCM probe waits for the poller's request and holds the poller off (#209 Step B)
-        // While the capture is on, a PCM probe waits for the poller's request and holds the poller off, waits up to
-        // max(its timeout, the capture's set time), and marks no answer as the poller does (#209 Step B, the spec review's C3)
-        if (responseId == ObdConstants.PCM_RESPONSE_ID && capture.on.value) captureGate.withLock {
-            awaitCaptureTurn()
-            val waitMs = maxOf(timeoutMs, RequestCapture.WAIT_MS)
-            val writtenAt = clock()
-            probeOnce(responseId, frame, waitMs).also {
-                if (it == null && _transport != null) {
-                    DiagnosticLogger.logCaptureTimeout(frame, DiagnosticLogger.txStamp(), waitMs, lastPcmProbe?.pending == true)
-                    Mode22.request(frame)?.second?.let { did -> captureTimedOut(did, writtenAt) }
-                }
-            }
-        }
-        else probeOnce(responseId, frame, timeoutMs)
+    ): RawReply? {
+        val transport = _transport ?: throw java.io.IOException(com.openrs.dash.diagnostics.QUERY_NOT_CONNECTED)
+        return _dtcMutex.withLock { queryOnLink(transport, responseId, frame, timeoutMs) }
     }
 
-    private suspend fun probeOnce(responseId: Int, frame: String, timeoutMs: Long): RawReply? {
-        val transport = _transport ?: throw java.io.IOException(com.openrs.dash.diagnostics.QUERY_NOT_CONNECTED)
+    private suspend fun queryOnLink(transport: SlcanTransport, responseId: Int, frame: String, timeoutMs: Long): RawReply? {
+        if (responseId != ObdConstants.PCM_RESPONSE_ID) return probeOnce(transport, responseId, frame, timeoutMs)
+        // Choose the policy after acquiring the gate. Capture can switch on behind a poll.
+        // Ordinary probes release after sending, captured ones after the reply or timeout (#209).
+        captureGate.lock()
+        var held = true
+        fun release() {
+            if (held) {
+                held = false
+                captureGate.unlock()
+            }
+        }
+        try {
+            if (!capture.on.value) return probeOnce(transport, responseId, frame, timeoutMs, ::release)
+            awaitCaptureTurn()
+            val waitMs = maxOf(timeoutMs, RequestCapture.WAIT_MS)
+            return probeOnce(transport, responseId, frame, waitMs).also {
+                if (it == null && _transport != null) {
+                    DiagnosticLogger.logCaptureTimeout(frame, DiagnosticLogger.txStamp(), waitMs, lastPcmProbe?.pending == true)
+                    lastPcmProbe?.let { captureTimedOut(it.did, it.writtenAt) }
+                }
+            }
+        } finally {
+            release()
+        }
+    }
+
+    private suspend fun probeOnce(
+        transport: SlcanTransport, responseId: Int, frame: String, timeoutMs: Long, afterWrite: () -> Unit = {},
+    ): RawReply? {
+        if (transport !== _transport) throw java.io.IOException(com.openrs.dash.diagnostics.QUERY_NOT_CONNECTED)
         val ledgerFor = _ledgerFor ?: throw java.io.IOException(com.openrs.dash.diagnostics.QUERY_NOT_CONNECTED)
         val did = Mode22.request(frame)?.second ?: throw WriteFailure.notSent("not a Mode 22 read request")
         val ledger = ledgerFor(responseId)
         val probe = ProbeQuery(responseId, did, ledger)
         if (responseId == ObdConstants.PCM_RESPONSE_ID) lastPcmProbe = probe
-        val req = ledger.sent(did, clock())
-        _probe = probe
+        var req: PcmRequestLedger.Request? = null
         try {
-            val at = DiagnosticLogger.txStamp()
-            try { noteWrite(frame, at, transport.write(frame)) } catch (e: Exception) {
+            var at = DiagnosticLogger.txStamp()
+            try {
+                val outcome = transport.writeDiagnostic(frame) {
+                    if (transport !== _transport || ledgerFor !== _ledgerFor) throw WriteFailure.notSent("Adapter changed")
+                    at = DiagnosticLogger.txStamp()
+                    probe.writtenAt = clock()
+                    val submitted = ledger.sent(did, probe.writtenAt)
+                    req = submitted
+                    probe.submittedNanos = submitted.submittedNanos
+                    _probe = probe
+                }
+                afterWrite()
+                noteWrite(frame, at, outcome)
+            } catch (e: Exception) {
                 noteWriteFailure(frame, at, e)
                 // Withdrawn only when certainly not sent — an uncertain or cancelled write may have reached CAN (#248)
-                if (e !is CancellationException && !WriteFailure.isUncertain(e)) ledger.withdraw(req)
+                if (e !is CancellationException && !WriteFailure.isUncertain(e)) req?.let(ledger::withdraw)
                 throw e
             }
             return withTimeoutOrNull(timeoutMs) { probe.reply.await() }?.let { RawReply.Frame(it) }
@@ -367,7 +407,8 @@ class SlcanConnection(
 
     fun connectHybrid(
         onObdUpdate: (VehicleState) -> Unit,
-        getCurrentState: () -> VehicleState
+        getCurrentState: () -> VehicleState,
+        onHandshake: () -> Unit = {},
     ): Flow<ReceivedFrame> = channelFlow<ReceivedFrame> {
 
         var failedAttempts = 0
@@ -425,20 +466,20 @@ class SlcanConnection(
                 val handshakeDeadline = System.currentTimeMillis() + HANDSHAKE_TIMEOUT_MS
                 var handshakeOk = false
                 var firstLine: String? = null
-                var firstLineAtRelMs = 0L
+                var firstReceipt: ReceivedLine? = null
                 while (System.currentTimeMillis() < handshakeDeadline) {
                     val remaining = handshakeDeadline - System.currentTimeMillis()
                     if (remaining <= 0) break
-                    val line = withTimeoutOrNull(remaining) {
-                        try { transport.readLine() } catch (_: Exception) { null }
-                    }
-                    if (line == null) break  // transport closed or timed out
+                    val receipt = withTimeoutOrNull(remaining) {
+                        try { transport.readReceivedLine() } catch (_: Exception) { null }
+                    } ?: break
+                    val line = receipt.text.removePrefix("\n") // an earlier CR LF must not consume the first CAN frame
                     // Accept firmware probe response OR any SLCAN data frame, plain or timestamped (#251: the framing
                     // mode is decided by the frame loop)
-                    if (line.startsWith("OPENRS:") || SlcanParser.shape(line) != null) {
+                    if (isFirmwareReply(line) || SlcanParser.shape(line) != null) {
                         handshakeOk = true
                         firstLine = line
-                        firstLineAtRelMs = DiagnosticLogger.sessionRelMs()
+                        firstReceipt = receipt
                         break
                     }
                     // A refused frame line counts here as in the frame loop; the handshake never logs a line (#253)
@@ -457,6 +498,10 @@ class SlcanConnection(
                 }
                 addDebugLine("SLCAN handshake OK")
 
+                frameAttempt++
+                // The phase and frame collectors run independently. Retire old readings before
+                // either sees this attempt, including its already received handshake frame.
+                onHandshake()
                 _state.value = AdapterState.Connected
                 _transport = transport
                 captureToken = capture.linkUp()                        // every connection starts with request capture off (#209)
@@ -467,6 +512,8 @@ class SlcanConnection(
                 failedAttempts = 0
                 synchronized(dropLock) { unreportedDropAtMs = null }   // the connection is back: no loss to report (#316)
                 firmwareVersion = transport.stockFirmwareLabel
+                var bcmReadings: Long? = null
+                val engine = EngineAtIngress()
                 val bcmIsoTp = IsoTpBuffer { DiagnosticLogger.countIsoTpRefused() }
                 val nrcTracker = NrcTracker()
                 val nrcLog = UnattributedNrcLog()
@@ -489,12 +536,21 @@ class SlcanConnection(
                 /** Writes [q]; a Mode 22 read ([target]) is registered first and returned, null if withdrawn or not a read. */
                 suspend fun rawPollWrite(q: String, target: Pair<Int, Int>?): PcmRequestLedger.Request? {
                     val ledger = target?.let { ledgerFor(it.first + 8) }
-                    val req = target?.let { ledger!!.sent(it.second, clock()) }
-                    val at = DiagnosticLogger.txStamp()
-                    try { noteWrite(q, at, transport.write(q)) } catch (e: Exception) {
+                    var req: PcmRequestLedger.Request? = null
+                    var at = DiagnosticLogger.txStamp()
+                    try {
+                        val outcome = transport.writeDiagnostic(q) {
+                            at = DiagnosticLogger.txStamp()
+                            if (target != null) req = ledger!!.sent(target.second, clock())
+                        }
+                        noteWrite(q, at, outcome)
+                    } catch (e: Exception) {
                         noteWriteFailure(q, at, e)
-                        if (req != null && !WriteFailure.isUncertain(e)) ledger!!.withdraw(req)
-                        else if (target != null) DiagnosticLogger.countDidSent(target.first + 8, target.second)   // may have gone out
+                        if (WriteFailure.isUncertain(e) && target != null) {
+                            // A failure before the final chunk still leaves the earlier bytes uncertain.
+                            if (req == null) ledger!!.sent(target.second, clock())
+                            DiagnosticLogger.countDidSent(target.first + 8, target.second)
+                        } else req?.let { ledger!!.withdraw(it) }
                         throw e
                     }
                     target?.let { DiagnosticLogger.countDidSent(it.first + 8, it.second) }                     // inventory (#253)
@@ -530,12 +586,12 @@ class SlcanConnection(
                     }
                 }
                 /** Keeps a non-PCM module's ledger in step with its replies; true = the frame is the prober's NRC (taken). */
-                fun moduleReply(ledger: PcmRequestLedger, id: Int, d: ByteArray, atRelMs: Long): Boolean {
-                    Mode22.positiveDid(d)?.let { ledger.positive(it); return false }
+                fun moduleReply(ledger: PcmRequestLedger, id: Int, d: ByteArray, atRelMs: Long, nanos: Long): Boolean {
+                    Mode22.positiveDid(d)?.let { ledger.positive(it, nanos); return false }
                     val code = Mode22.negativeCode(d) ?: return false
-                    if (code == NrcTracker.NRC_RESPONSE_PENDING) { ledger.pending(clock()); return false }
-                    val owner = ledger.negative(clock())
-                    val probing = _probe?.takeIf { it.responseId == id }
+                    if (code == NrcTracker.NRC_RESPONSE_PENDING) { ledger.pending(clock(), nanos); return false }
+                    val owner = ledger.negative(clock(), nanos)
+                    val probing = _probe?.takeIf { it.responseId == id && nanos - it.submittedNanos > 0L }
                     if (owner != null && owner != probing?.did) DiagnosticLogger.countDidNrc(id, owner)          // inventory (#253)
                     probing ?: return false
                     if (owner == probing.did) { DiagnosticLogger.logObdFrame(id, d, atRelMs); probing.reply.complete(d); return true }
@@ -590,16 +646,33 @@ class SlcanConnection(
                             // certainly didn't reach the bus (#216) — a BLE write that failed after it was handed to the
                             // stack may have, so it keeps its request (it lapses) and is never resent (#248)
                             val start = clock()
-                            suspend fun writeAndWait() {
-                                var req = did?.let { pcmRequests.sent(it, clock()) }
+                            suspend fun writeAndWait(capturing: Boolean) {
+                                var req: PcmRequestLedger.Request? = null
                                 // Before the write, so an instant answer finds it (#209 Step B)
-                                val wait = if (capturing) CaptureWait(did!!).also { captureWait = it } else null
+                                val wait = if (capturing) CaptureWait(did!!) else null
                                 var outcome: WriteOutcome? = null
-                                val at = DiagnosticLogger.txStamp()
-                                val writtenAt = clock()
-                                try { outcome = transport.write(q); noteWrite(q, at, outcome) } catch (e: Exception) {
+                                var at = DiagnosticLogger.txStamp()
+                                var writtenAt = clock()
+                                try {
+                                    outcome = transport.writeDiagnostic(q) {
+                                        writtenAt = clock()
+                                        at = DiagnosticLogger.txStamp()
+                                        req = did?.let { pcmRequests.sent(it, writtenAt) }
+                                        if (wait != null) {
+                                            wait.submittedNanos = System.nanoTime()
+                                            captureWait = wait
+                                        }
+                                    }
+                                    noteWrite(q, at, outcome)
+                                } catch (e: Exception) {
                                     noteWriteFailure(q, at, e)
-                                    if (!WriteFailure.isUncertain(e)) { req?.let { pcmRequests.withdraw(it) }; req = null }
+                                    if (!WriteFailure.isUncertain(e)) {
+                                        req?.let { pcmRequests.withdraw(it) }
+                                        req = null
+                                    } else if (req == null && did != null) {
+                                        writtenAt = clock()
+                                        req = pcmRequests.sent(did, writtenAt)
+                                    }
                                 }
                                 if (did != null && req != null) DiagnosticLogger.countDidSent(ObdConstants.PCM_RESPONSE_ID, did)   // inventory (#253)
                                 if (wait != null) {
@@ -618,11 +691,17 @@ class SlcanConnection(
                                 // wait cost every reply's Bluetooth latency and halved the fast group's rate (#333). Replies
                                 // slower than the gap then overlap, and the ledger charges their NRCs to nobody.
                                 } else if (req != null && outcome != WriteOutcome.POSSIBLY_DELIVERED) {
-                                    withTimeoutOrNull(PcmRequestLedger.REPLY_WINDOW_MS) { req.paced.await() }
+                                    withTimeoutOrNull(PcmRequestLedger.REPLY_WINDOW_MS) { req?.paced?.await() }
                                 }
                             }
                             awaitDtcQuiet()
-                            if (capturing) captureGate.withLock { awaitCaptureTurn(); writeAndWait() } else writeAndWait()
+                            // Reserve the writer before waiting for GATT, keeping response ownership
+                            // separate until submission. A capture switched on meanwhile waits its turn.
+                            captureGate.withLock {
+                                val active = did != null && capture.on.value
+                                if (active) awaitCaptureTurn()
+                                writeAndWait(active)
+                            }
                             sentAny = true
                             delay((batch.gapMs - (clock() - start)).coerceAtLeast(0L))
                         }
@@ -682,7 +761,7 @@ class SlcanConnection(
                 var debugTimer = System.currentTimeMillis()
 
                 // ── Firmware capability probe (#220) ──────────────────────
-                // OPENRS? went out with the SLCAN init. Up to PROBE_TIMES_MS.size + 1 probes; the stock label shows
+                // OPENRS? went out with the SLCAN init. The initial round has PROBE_TIMES_MS.size + 1 probes. The stock label shows
                 // after the first window as before, but a reply at any time still upgrades the capability (a late
                 // reply was ignored and nothing retried, so a slow adapter stayed VIEW ONLY for the session).
                 val probeStartMs = clock()
@@ -690,6 +769,7 @@ class SlcanConnection(
                 // write threw is logged as failed and doesn't count as written.
                 val probesSent = java.util.concurrent.atomic.AtomicInteger(1)
                 val probesWritten = java.util.concurrent.atomic.AtomicInteger(1)
+                val recoveryProbe = java.util.concurrent.atomic.AtomicInteger(0)
                 val firmwareDetected = java.util.concurrent.atomic.AtomicBoolean(false)
                 val stockShown = java.util.concurrent.atomic.AtomicBoolean(false)
                 val verdictDone = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -707,11 +787,15 @@ class SlcanConnection(
                 fun detected(line: String) = synchronized(firmwareDetected) {
                     if (!firmwareDetected.compareAndSet(false, true)) return@synchronized
                     val version = LogText.sanitize(line.removePrefix("OPENRS:").trim(), 40)   // adapter text, in every export (#263)
+                    verifiedTransport = transport
                     publish(FirmwareStatus(openRs = true, probing = false, label = "openRS_ $version"))
                     val ms = clock() - probeStartMs
-                    addDebugLine("Firmware: openRS_ $version \u2713 (${ms} ms, probe ${probesSent.get()})")
-                    DiagnosticLogger.event("FIRMWARE", "Reply recognized: openRS_ $version after probe " +
-                        "${probesSent.get()} of $probeTotal ($kind, +${fromAttempt()} ms" +
+                    val round = recoveryProbe.get()
+                    val last = if (round == 0) "probe ${probesSent.get()} of $probeTotal"
+                        else "recovery probe $round of ${RECOVERY_TIMES_MS.size}"
+                    addDebugLine("Firmware: openRS_ $version \u2713 (${ms} ms, $last)")
+                    DiagnosticLogger.event("FIRMWARE", "Reply recognized: openRS_ $version after $last " +
+                        "($kind, +${fromAttempt()} ms" +
                         "${if (verdictDone.get()) ", late reply after the verdict" else ""})")
                     if (FirmwareStartupRestore.mayRestoreModes("openRS_ $version")) {
                         DiagnosticLogger.event("FIRMWARE", "Older than USB v1.62 / PRO v1.3: may change the drive mode " +
@@ -719,7 +803,7 @@ class SlcanConnection(
                     }
                 }
                 publish(FirmwareStatus(openRs = false, probing = true, label = transport.stockFirmwareLabel))
-                if (firstLine != null && firstLine.startsWith("OPENRS:")) detected(firstLine)
+                if (firstLine != null && isFirmwareReply(firstLine)) detected(firstLine)
                 // The retry / give-up schedule runs on its own clock (#220): inside the read loop it only advanced when
                 // a line arrived, so an adapter that went quiet after the handshake never got a retry or a verdict
                 val probeJob = launch {
@@ -751,6 +835,31 @@ class SlcanConnection(
                         "(${probesSent.get()} attempted) in ${PROBE_GIVE_UP_MS / 1000} s ($kind)$ignored — capability unknown " +
                         "(no reply is not proof of stock firmware); drive mode / ESC stay view-only; " +
                         "a later reply still enables them")
+
+                    // #220: keep the gate closed and the UI steady after the initial verdict. Delay between
+                    // slots so a stalled write or a wall-clock jump cannot trigger a burst of catch-up writes.
+                    var previous = PROBE_GIVE_UP_MS
+                    for ((index, at) in RECOVERY_TIMES_MS.withIndex()) {
+                        delay(at - previous)
+                        previous = at
+                        if (aborted || firmwareDetected.get()) return@launch
+                        val slot = index + 1
+                        val name = "Recovery probe $slot of ${RECOVERY_TIMES_MS.size}"
+                        if (_dtcScanActive || _probe != null || capture.on.value) {
+                            DiagnosticLogger.event("FIRMWARE", "$name skipped during diagnostics ($kind, +${fromAttempt()} ms)")
+                            continue
+                        }
+                        recoveryProbe.set(slot)
+                        try {
+                            transport.writeLine("OPENRS?\r")
+                            DiagnosticLogger.event("FIRMWARE", "$name written ($kind, +${fromAttempt()} ms)")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            DiagnosticLogger.event("FIRMWARE", "$name write FAILED ($kind, +${fromAttempt()} ms): " +
+                                LogText.sanitizeReason(e))
+                        }
+                    }
                 }
 
                 // ── Main frame loop ───────────────────────────────────────
@@ -759,22 +868,23 @@ class SlcanConnection(
                 var readEnded = false
                 // The frame that ended the handshake is the connection's first frame: it is applied and logged like any
                 // other, with the time it was read (#767). Before: it was dropped, so no export held a connection's first frame
-                var handedOver: String? = firstLine?.takeIf { !it.startsWith("OPENRS:") }
+                var handedOver = firstReceipt?.takeIf { firstLine?.startsWith("OPENRS:") == false }
                 try {
                     while (currentCoroutineContext().isActive) {
                         val first = handedOver
                         handedOver = null
-                        val raw = first ?: try { transport.readLine() } catch (e: Exception) {
+                        val raw = first ?: try { transport.readReceivedLine() } catch (e: Exception) {
                             android.util.Log.d("SLCAN", "readLine failed", e); readFailure = e; null
                         }
                         if (raw == null) { readEnded = true; break }
                         // When this line was read, on the session clock: the frame's time in the raw log (#767). What
                         // follows (the buffer to the collector, the readings' update) makes "now" at the log call later
-                        val atRelMs = if (first != null) firstLineAtRelMs else DiagnosticLogger.sessionRelMs()
+                        val receivedMs = raw.wallMs
+                        val atRelMs = (receivedMs - DiagnosticLogger.sessionStartMs).coerceAtLeast(0L)
                         lastLineAt = monotonicClock()
-                        val line = raw.removePrefix("\n")     // the firmware ends OPENRS: with CR LF: the LF leads the next line
+                        val line = raw.text.removePrefix("\n")     // the firmware ends OPENRS: with CR LF: the LF leads the next line
 
-                        if (line.startsWith("OPENRS:")) {
+                        if (isFirmwareReply(line)) {
                             detected(line)
                             continue
                         }
@@ -804,13 +914,16 @@ class SlcanConnection(
                             DiagnosticLogger.logRefusedShortFrame(frame.first, frame.second, atRelMs)   // its bytes, as a comment line (#767)
                             continue
                         }
+                        if (frame.first == CanDecoder.ID_ENGINE_RPM) {
+                            engine.accept(frame.second, receivedMs, raw, getCurrentState())
+                        }
                         gaps.onFrame(monotonicClock()).let { if (it.isNotEmpty()) logGaps(it) }
 
                         // The prober's own positive reply: response ID + 62 + DID (#250); anything else takes the normal path
-                        val probing = _probe
+                        val probing = _probe?.takeIf { raw.nanos - it.submittedNanos > 0L }
                         if (probing != null && frame.first == probing.responseId &&
                             Mode22.positiveDid(frame.second) == probing.did) {
-                            probing.ledger.positive(probing.did)
+                            probing.ledger.positive(probing.did, raw.nanos)
                             DiagnosticLogger.logObdFrame(frame.first, frame.second, atRelMs)
                             probing.reply.complete(frame.second)
                             continue
@@ -819,38 +932,49 @@ class SlcanConnection(
                         if (_dtcScanActive && frame.first in _dtcWatchIds && divertToDtc(frame.first, frame.second)) {
                             DiagnosticLogger.logObdFrame(frame.first, frame.second, atRelMs)   // the reply itself, once (#215)
                             // Full: a lost frame leaves the reply incomplete, so the module ends unread — counted, never OK
-                            if (_dtcChannel.trySend(frame).isFailure) DiagnosticLogger.countDtcFrameDropped()
+                            val received = ReceivedFrame(frame.first, frame.second, atRelMs, receivedMs, frameAttempt, raw.nanos, raw.elapsedNanos)
+                            if (_dtcChannel.trySend(received).isFailure) DiagnosticLogger.countDtcFrameDropped()
                             continue
                         }
 
                         if (frame.first != ObdConstants.PCM_RESPONSE_ID) {
                             val ledger = moduleLedgers[frame.first]
-                            if (ledger != null && moduleReply(ledger, frame.first, frame.second, atRelMs)) continue
+                            if (ledger != null && moduleReply(ledger, frame.first, frame.second, atRelMs, raw.nanos)) continue
                         }
 
                         if (frame.first in ObdConstants.OBD_RESPONSE_IDS) {
                             DiagnosticLogger.logObdFrame(frame.first, frame.second, atRelMs)
                             // Inventory (#253): a positive answer (single or first frame) to a poll — the prober's own answers aren't counted
                             Mode22.positiveDid(frame.second)?.let { did ->
-                                val probing = _probe
                                 if (probing == null || probing.responseId != frame.first || probing.did != did)
                                     DiagnosticLogger.countDidPositive(frame.first, did)
                             }
                         }
 
+                        // A queued line may predate Reset. Parse against the exact snapshot checked
+                        // here so another reset before the posted merge also invalidates this reply.
+                        fun snapshot() = getCurrentState().takeIf { it.acceptsReceipt(raw.nanos) }?.let {
+                            it.copy(controlReceipts = it.controlReceipts.copy(obdNanos = raw.nanos, obdElapsedNanos = raw.elapsedNanos))
+                        }
                         if (frame.first == ObdConstants.BCM_RESPONSE_ID) {
+                            val current = snapshot() ?: continue
+                            val readings = current.decodeSeq[VehicleState.READINGS_ID]
+                            if (readings != bcmReadings) {
+                                bcmIsoTp.abandon()
+                                bcmReadings = readings
+                            }
                             tpmsIdReads.bcmAnswered()               // the BCM is answering: re-reads may be spent (#518)
                             val (reassembled, isFF, isSF) = bcmIsoTp.feed(frame.second)
                             if (isFF) {
                                 try { writeLogged(transport, ObdConstants.BCM_FLOW_CONTROL) } catch (_: Exception) {}
                             }
                             // A single frame goes to its parser even when the buffer refused it: the parser counts a truncated reply
-                            if (isSF) ObdResponseParser.parseBcmResponse(frame.second, getCurrentState(), onObdUpdate)
-                            else if (reassembled != null) ObdResponseParser.parseBcmReassembled(reassembled, getCurrentState(), onObdUpdate)
+                            if (isSF) ObdResponseParser.parseBcmResponseAt(frame.second, current, receivedMs, onObdUpdate)
+                            else if (reassembled != null) ObdResponseParser.parseBcmReassembledAt(reassembled, current, receivedMs, onObdUpdate)
                             continue
                         }
                         if (frame.first == ObdConstants.AWD_RESPONSE_ID) {
-                            ObdResponseParser.parseAwdResponse(frame.second, getCurrentState(), onObdUpdate)
+                            ObdResponseParser.parseAwdResponseAt(frame.second, snapshot() ?: continue, receivedMs, onObdUpdate)
                             continue
                         }
                         if (frame.first == ObdConstants.PCM_RESPONSE_ID) {
@@ -860,24 +984,24 @@ class SlcanConnection(
                                 val nrcCode = d[3].toInt() and 0xFF
                                 // 0x78 = response pending: the real reply follows (no time bound assumed), still outstanding
                                 if ((d[2].toInt() and 0xFF) == 0x22 && nrcCode == NrcTracker.NRC_RESPONSE_PENDING) {
-                                    pcmRequests.pending(clock())
-                                    captureWait?.pending = true
-                                    _probe?.takeIf { it.responseId == ObdConstants.PCM_RESPONSE_ID }?.pending = true
+                                    pcmRequests.pending(clock(), raw.nanos)
+                                    captureWait?.takeIf { raw.nanos - it.submittedNanos > 0L }?.pending = true
+                                    probing?.takeIf { it.responseId == ObdConstants.PCM_RESPONSE_ID }?.pending = true
                                 } else if ((d[2].toInt() and 0xFF) == 0x22) {
                                     // A final rejection ends a capture's wait even when the ledger can't charge it (#209 Step B);
                                     // inside the late-answer pause, with nothing waiting, it is the timed-out request's (C1)
-                                    val waitingNow = captureWait
+                                    val waitingNow = captureWait?.takeIf { raw.nanos - it.submittedNanos > 0L }
                                     if (waitingNow == null && clock() < captureLateUntil) {
                                         captureLateDid?.let { captureTimedOut.remove(it) }
                                         DiagnosticLogger.countCaptureLate(inWindow = true)
                                     }
                                     waitingNow?.answered?.complete(Unit)
-                                    val waiting = pcmRequests.waiting(clock())
-                                    val unresolved = pcmRequests.unresolved(clock())
-                                    val did = pcmRequests.negative(clock())
-                                    val probing = _probe?.takeIf { it.responseId == ObdConstants.PCM_RESPONSE_ID }
-                                    if (probing != null && did == null) probing.ambiguousNrc = nrcCode
-                                    if (probing != null && did == probing.did) probing.reply.complete(d)
+                                    val waiting = pcmRequests.waiting(clock(), raw.nanos)
+                                    val unresolved = pcmRequests.unresolved(clock(), raw.nanos)
+                                    val did = pcmRequests.negative(clock(), raw.nanos)
+                                    val pcmProbe = probing?.takeIf { it.responseId == ObdConstants.PCM_RESPONSE_ID }
+                                    if (pcmProbe != null && did == null) pcmProbe.ambiguousNrc = nrcCode
+                                    if (pcmProbe != null && did == pcmProbe.did) pcmProbe.reply.complete(d)
                                     if (did == null) {
                                         // Same policy; the LINE is rate-limited per (NRC, reason) and totals kept (#216)
                                         DiagnosticLogger.countUnattributedNrc()
@@ -892,10 +1016,10 @@ class SlcanConnection(
                                             ?.let { DiagnosticLogger.event("NRC_UNATTRIBUTED", it) }
                                     } else {
                                         DiagnosticLogger.countAttributedNrc()
-                                        if (probing == null || did != probing.did) DiagnosticLogger.countDidNrc(ObdConstants.PCM_RESPONSE_ID, did)
+                                        if (pcmProbe == null || did != pcmProbe.did) DiagnosticLogger.countDidNrc(ObdConstants.PCM_RESPONSE_ID, did)
                                         // No rejection counts toward suppression while request capture is on (#209: the
                                         // owner's "suppression off in the mode"); it resumes from where it was afterwards
-                                        if (!capture.on.value && (probing == null || did != probing.did || did in PCM_POLLED_DIDS) &&
+                                        if (!capture.on.value && (pcmProbe == null || did != pcmProbe.did || did in PCM_POLLED_DIDS) &&
                                             nrcTracker.recordNrc(did, nrcCode, clock())) {
                                             DiagnosticLogger.event("NRC_SUPPRESS",
                                                 "DID 0x%04X suppressed: NRC 0x%02X (%s), the only request waiting; re-probed after %d s".format(
@@ -908,39 +1032,48 @@ class SlcanConnection(
                             }
                             // A single frame or the first frame of a multi-frame reply: either way the DID answered (no flow control is sent)
                             Mode22.positiveDid(d)?.let { did ->
-                                val waitingNow = captureWait
+                                val waitingNow = captureWait?.takeIf { raw.nanos - it.submittedNanos > 0L }
                                 if (waitingNow != null && waitingNow.did == did) { waitingNow.answered.complete(Unit); captureTimedOut.remove(did) }
                                 // A timed-out request's answer, late: inside the pause or after it (C1); never another DID's wait
                                 else if (captureTimedOut.remove(did)) DiagnosticLogger.countCaptureLate(inWindow = clock() < captureLateUntil)
-                                pcmRequests.positive(did)
+                                pcmRequests.positive(did, raw.nanos)
                                 if (nrcTracker.recordPositive(did)) {
                                     DiagnosticLogger.event("NRC_RECOVER", "DID 0x%04X answered — no longer suppressed".format(did))
                                     DiagnosticLogger.snapshotNrc(nrcTracker)
                                 }
                             }
-                            ObdResponseParser.parsePcmResponse(frame.second, getCurrentState(), onObdUpdate)
+                            val current = snapshot() ?: continue
+                            // 0x0304 qualifies the charging target. 0x033E pairs TIP with RPM and baro.
+                            val did = Mode22.positiveDid(d)
+                            val context = if (did == 0x0304 || did == 0x033E) engine.snapshot(current) else current
+                            val running = if (did == 0x0304) {
+                                context.rpmAgeMs(receivedMs, raw.elapsedNanos)?.let {
+                                    it in 0L..com.openrs.dash.data.BoostRule.LINK_FRESH_MS
+                                } == true && context.rpm > ObdConstants.FAST_POLL_MIN_RPM
+                            } else null
+                            ObdResponseParser.parsePcmResponseAt(d, context, receivedMs, running, onObdUpdate)
                             continue
                         }
                         if (frame.first == ObdConstants.PSCM_RESPONSE_ID) {
-                            ObdResponseParser.parsePscmResponse(frame.second, getCurrentState(), onObdUpdate)
+                            ObdResponseParser.parsePscmResponse(frame.second, snapshot() ?: continue, onObdUpdate)
                             continue
                         }
                         if (frame.first == ObdConstants.HVAC_RESPONSE_ID) {
-                            ObdResponseParser.parseHvacResponse(frame.second, getCurrentState(), onObdUpdate)
+                            ObdResponseParser.parseHvacResponse(frame.second, snapshot() ?: continue, onObdUpdate)
                             continue
                         }
                         if (frame.first == ObdConstants.IPC_RESPONSE_ID) {
-                            ObdResponseParser.parseIpcResponse(frame.second, getCurrentState(), onObdUpdate)
+                            ObdResponseParser.parseIpcResponse(frame.second, snapshot() ?: continue, onObdUpdate)
                             continue
                         }
                         if (frame.first == ObdConstants.FENG_RESPONSE_ID) {
                             fengMisses.set(0)
-                            ObdResponseParser.parseFengResponse(frame.second, getCurrentState(), onObdUpdate)
+                            ObdResponseParser.parseFengResponse(frame.second, snapshot() ?: continue, onObdUpdate)
                             continue
                         }
                         if (frame.first == ObdConstants.RSPROT_RESPONSE_ID) {
                             rsprotMisses.set(0)
-                            ObdResponseParser.parseRsprotResponse(frame.second, getCurrentState(), onObdUpdate) { addDebugLine(it) }
+                            ObdResponseParser.parseRsprotResponse(frame.second, snapshot() ?: continue, onObdUpdate) { addDebugLine(it) }
                             continue
                         }
 
@@ -949,7 +1082,7 @@ class SlcanConnection(
                             addDebugLine("new ID: 0x%03X".format(frame.first))
                         }
 
-                        send(ReceivedFrame(frame.first, frame.second, atRelMs))
+                        send(ReceivedFrame(frame.first, frame.second, atRelMs, receivedMs, frameAttempt, raw.nanos, raw.elapsedNanos))
                         trackFps()
                         debugCount++
 
@@ -983,7 +1116,9 @@ class SlcanConnection(
                 _state.value = AdapterState.Error(why)
                 addDebugLine("Error: $why")
             } finally {
+                verifiedTransport = null
                 _transport = null
+                _probe?.reply?.completeExceptionally(WriteFailure.uncertain("Adapter disconnected during probe"))
                 // A link drop ends a capture, never silently; only this attempt's link: a late end of an old one is ignored (#209)
                 if (captureToken != null) capture.linkDown(captureToken, RequestCapture.REASON_LINK_ENDED)
                 _ledgerFor = null
@@ -1048,22 +1183,29 @@ class SlcanConnection(
     ): DtcRawScan =
         dtcOperation {
             val transport = _transport ?: return DtcRawScan()
+            val attempt = frameAttempt
+            val requestedAt = mutableMapOf<Int, Long>()
             val results = mutableMapOf<String, ByteArray>()
             val pending = mutableSetOf<String>()
             val failures = LinkedHashMap<String, DtcSendFailure>()   // first failed write per module (#215)
             // A scan write, logged as TX in the private SLCAN log; a failure is kept with its stage, never swallowed
-            suspend fun send(module: String, stage: DtcStage, frame: String): Boolean {
-                val at = DiagnosticLogger.txStamp()
+            suspend fun send(module: DtcModuleSpec, stage: DtcStage, frame: String): Boolean {
+                var at = DiagnosticLogger.txStamp()
                 return try {
-                    val outcome = transport.write(frame)                          // write, not writeLine: keeps the outcome (#209)
+                    val outcome = transport.writeDiagnostic(frame) {
+                        at = DiagnosticLogger.txStamp()
+                        if (_transport !== transport || frameAttempt != attempt) throw WriteFailure.notSent("Adapter changed")
+                        if (stage == DtcStage.REQUEST) requestedAt[module.responseId] = System.nanoTime()
+                    }
                     DiagnosticLogger.logTxLine(frame, at, outcomeKind(outcome))
                     true
                 } catch (e: Exception) {
                     DiagnosticLogger.logTxLine(frame, at, failureKind(e))         // #209: a failed write is a line too, never "sent"
                     if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (stage == DtcStage.REQUEST && WriteFailure.isNotSent(e)) requestedAt.remove(module.responseId)
                     val f = DtcSendFailure(stage, LogText.sanitizeReason(e))
                     // Request > flow control > extended session (DtcRawScan.keeps) — the failure that explains the module
-                    if (DtcRawScan.keeps(failures[module], f)) failures[module] = f
+                    if (DtcRawScan.keeps(failures[module.name], f)) failures[module.name] = f
                     false
                 }
             }
@@ -1075,7 +1217,7 @@ class SlcanConnection(
                 // Phase 1: establish extended diagnostic session for modules that need it
                 val extModules = modules.filter { it.needsExtSession && it.extSessionFrame != null }
                 for (m in extModules) {
-                    send(m.name, DtcStage.EXTENDED_SESSION, m.extSessionFrame!!)
+                    send(m, DtcStage.EXTENDED_SESSION, m.extSessionFrame!!)
                     delay(ObdConstants.EXT_SESSION_GAP_MS)
                 }
                 if (extModules.isNotEmpty()) delay(200L)
@@ -1094,30 +1236,33 @@ class SlcanConnection(
                 // One reply frame: flow control at once after a first frame, a final reply recorded, "pending" extends
                 val scanStart = System.currentTimeMillis()
                 var deadline = scanStart + 3_500L
-                suspend fun handle(frame: Pair<Int, ByteArray>) {
-                    val buf = buffers[frame.first] ?: return
-                    val (payload, isFF, isSF) = buf.feed(frame.second)
+                suspend fun handle(frame: ReceivedFrame) {
+                    // All IDs are watched during the burst. An earlier reply can still be buffered when
+                    // its module is queried, so compare arrival at the transport with actual submission.
+                    val submitted = requestedAt[frame.id] ?: return
+                    if (frame.attempt != attempt || frame.receivedNanos - submitted <= 0L) return
+                    val mod = moduleByResp[frame.id] ?: return
+                    if (mod.name in results) return
+                    val buf = buffers[frame.id] ?: return
+                    val (payload, isFF, isSF) = buf.feed(frame.data)
 
                     // Send flow control if we got a First Frame
-                    if (isFF && frame.first !in fcSent) {
-                        val mod = moduleByResp[frame.first] ?: return
+                    if (isFF && frame.id !in fcSent) {
                         val fcFrame = "t%03X83000000000000000\r".format(mod.requestId)
                         // Marked sent only when it was: a failed flow control means the rest never comes (#215)
-                        if (send(mod.name, DtcStage.FLOW_CONTROL, fcFrame)) fcSent += frame.first
+                        if (send(mod, DtcStage.FLOW_CONTROL, fcFrame)) fcSent += frame.id
                         else if (mod.name !in results) onModuleProgress?.invoke(mod.name, ModuleScanStatus.ERROR)
                     }
 
                     // Check for completed payload
                     if (payload != null || isSF) {
                         val completedPayload = payload ?: return
-                        val mod = moduleByResp[frame.first] ?: return
-                        if (mod.name in results) return                    // already final
                         val reply = DtcReply.classify(completedPayload)
                         if (reply == DtcReply.Pending) {
                             // Real answer follows: fresh buffer, wait P2* more (never past the cap)
                             pending += mod.name
-                            buffers[frame.first] = IsoTpBuffer { DiagnosticLogger.countIsoTpRefused() }
-                            fcSent -= frame.first
+                            buffers[frame.id] = IsoTpBuffer { DiagnosticLogger.countIsoTpRefused() }
+                            fcSent -= frame.id
                             deadline = minOf(maxOf(deadline, System.currentTimeMillis() + DTC_P2_STAR_MS), scanStart + DTC_SCAN_CAP_MS)
                             return
                         }
@@ -1131,7 +1276,7 @@ class SlcanConnection(
                 // then, not after the last module's request (the PCM's waited ~0.45 s over Bluetooth)
                 for (module in modules) {
                     val reqFrame = "t%03X8031902FF00000000\r".format(module.requestId)
-                    if (!send(module.name, DtcStage.REQUEST, reqFrame)) onModuleProgress?.invoke(module.name, ModuleScanStatus.ERROR)
+                    if (!send(module, DtcStage.REQUEST, reqFrame)) onModuleProgress?.invoke(module.name, ModuleScanStatus.ERROR)
                     var gap = DTC_REQUEST_GAP_MS
                     while (gap > 0) {
                         val before = System.currentTimeMillis()
@@ -1202,8 +1347,8 @@ class SlcanConnection(
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0) break
             val frame = withTimeoutOrNull(remaining) { _dtcChannel.receive() } ?: break
-            if (frame.first != responseId) continue
-            val data = frame.second; if (data.isEmpty()) continue
+            if (frame.id != responseId) continue
+            val data = frame.data; if (data.isEmpty()) continue
             when ((data[0].toInt() and 0xF0) shr 4) {
                 0 -> {
                     if (totalLen > 0) DiagnosticLogger.countIsoTpRefused()   // a partial reply superseded by a single frame (#253 L1)
@@ -1238,56 +1383,92 @@ class SlcanConnection(
 
     // ── Freeze frame reads ─────────────────────────────────────────────────
 
-    /**
-     * Read freeze frame snapshot identification (UDS 0x19/04) from a module.
-     * Returns raw payload or null on timeout.
-     */
-    suspend fun performFreezeFrameIdentification(
-        module: DtcModuleSpec
-    ): ByteArray? = dtcOperation {
-        val transport = _transport ?: return null
-        beginDtcOperation(setOf(module.responseId), sid = DtcReply.SID)
-        while (_dtcChannel.tryReceive().isSuccess) { /* drain */ }
-        try {
-            // UDS 0x19/04: reportDTCSnapshotIdentification
-            val req = "t%03X8031904FF00000000\r".format(module.requestId)
-            try { writeLogged(transport, req) } catch (_: Exception) { return null }
-            assembleIsotpResponse(transport, module.responseId, module.requestId, 3_000L)
-        } finally {
-            endDtcOperation()
-        }
-    }
+    internal fun isCurrentAttempt(attempt: Int) = frameAttempt == attempt && _transport != null && !aborted
 
-    /**
-     * Read a specific freeze frame record (UDS 0x19/05) for a given DTC.
-     * [dtcBytes] = 3-byte DTC (high, mid, status), [recordNumber] = snapshot record.
-     */
+    /** ISO 14229 reportDTCSnapshotIdentification. */
+    suspend fun performFreezeFrameIdentification(module: DtcModuleSpec, attempt: Int = frameAttempt): ByteArray? =
+        snapshotRequest(module, attempt, "t%03X80219030000000000\r".format(module.requestId))
+
+    /** Request one snapshot of the full fault, including its failure type. Never request all records. */
     suspend fun performFreezeFrameRead(
         module: DtcModuleSpec,
         dtcBytes: ByteArray,
-        recordNumber: Int
-    ): ByteArray? = dtcOperation {
+        recordNumber: Int,
+        attempt: Int = frameAttempt
+    ): ByteArray? {
+        if (dtcBytes.size != 3 || recordNumber !in 0..0xFE) return null
+        val request = "t%03X8061904%02X%02X%02X%02X00\r".format(
+            module.requestId, dtcBytes[0].toInt() and 0xFF, dtcBytes[1].toInt() and 0xFF,
+            dtcBytes[2].toInt() and 0xFF, recordNumber
+        )
+        return snapshotRequest(module, attempt, request)
+    }
+
+    private suspend fun snapshotRequest(module: DtcModuleSpec, attempt: Int, request: String): ByteArray? = dtcOperation {
         val transport = _transport ?: return null
+        fun current() = _transport === transport && isCurrentAttempt(attempt)
+        if (!current()) return null
+        var submitted: Long? = null
+        suspend fun send(frame: String, start: Boolean): Boolean {
+            var at = DiagnosticLogger.txStamp()
+            return try {
+                val outcome = transport.writeDiagnostic(frame) {
+                    at = DiagnosticLogger.txStamp()
+                    if (!current()) throw WriteFailure.notSent("Adapter changed")
+                    if (start) submitted = System.nanoTime()
+                }
+                DiagnosticLogger.logTxLine(frame, at, outcomeKind(outcome))
+                true
+            } catch (e: Exception) {
+                DiagnosticLogger.logTxLine(frame, at, failureKind(e))
+                if (e is CancellationException) throw e
+                false
+            }
+        }
+
+        val buffer = IsoTpBuffer { DiagnosticLogger.countIsoTpRefused() }
         beginDtcOperation(setOf(module.responseId), sid = DtcReply.SID)
-        while (_dtcChannel.tryReceive().isSuccess) { /* drain */ }
         try {
-            // UDS 0x19/05: reportDTCSnapshotRecordByDTCNumber
-            // Frame: [SID=19, SF=05, DTC_high, DTC_mid, DTC_low, RecordNum]
-            val req = "t%03X8061905%02X%02X%02X%02X00\r".format(
-                module.requestId,
-                dtcBytes[0].toInt() and 0xFF,
-                dtcBytes[1].toInt() and 0xFF,
-                dtcBytes[2].toInt() and 0xFF,
-                recordNumber
-            )
-            try { writeLogged(transport, req) } catch (_: Exception) { return null }
-            assembleIsotpResponse(transport, module.responseId, module.requestId, 3_000L)
+            while (_dtcChannel.tryReceive().isSuccess) { /* drain stale */ }
+            if (!send(request, true)) return null
+            val started = submitted ?: return null
+            suspend fun receive(): ByteArray? {
+                while (current()) {
+                    val frame = _dtcChannel.receive()
+                    if (!current()) return null
+                    if (frame.id != module.responseId || frame.attempt != attempt || frame.receivedNanos - started <= 0) continue
+                    val (reply, first, _) = buffer.feed(frame.data)
+                    if (first && !send("t%03X83000000000000000\r".format(module.requestId), false)) return null
+                    if (reply != null) return reply
+                }
+                return null
+            }
+            withTimeoutOrNull(DTC_SCAN_CAP_MS) {
+                var payload = withTimeoutOrNull(3_000L) { receive() }
+                while (payload != null && DtcReply.classify(payload) == DtcReply.Pending) {
+                    payload = withTimeoutOrNull(DTC_P2_STAR_MS) { receive() }
+                }
+                payload
+            }
         } finally {
+            buffer.abandon()
             endDtcOperation()
         }
     }
 
     private companion object {
+        // #220: accept legacy version replies and the target/release/stamp from firmware/patches/fw_version.py.
+        // A bare prefix or arbitrary adapter text must never open the command gate.
+        val FIRMWARE_VERSION = Regex("""(?:(?:USB|PRO) )?v?\d+\.\d+(?:\.\d+)?(?:-rc\.\d+)?(?:\+\d{1,5}\.g[0-9a-f]{7,10}(?:\.dirty)?)?""")
+        fun isFirmwareReply(line: String): Boolean {
+            if (!line.startsWith("OPENRS:")) return false
+            val version = line.substringAfter(':').trim()
+            return version.length <= 40 && FIRMWARE_VERSION.matches(version)
+        }
+
+        // The degraded Bluetooth connection in #220 lasted 435 s. Three extra chances, then listen only.
+        val RECOVERY_TIMES_MS = listOf(30_000L, 120_000L, 480_000L)
+
         /** UDS P2*: how long a module may take after "response pending" (7F xx 78). */
         const val DTC_P2_STAR_MS = 5_000L
         /** A scan never waits longer than this in total, however often modules report pending. */
@@ -1302,7 +1483,7 @@ class SlcanConnection(
 
     // ── NRC helpers ─────────────────────────────────────────────────────────
 
-    // Firmware probe timing (#220): re-send OPENRS? at these offsets after the first, give up after PROBE_GIVE_UP_MS
+    // Firmware probe timing (#220): re-send OPENRS? at these offsets after the first, report the initial verdict at PROBE_GIVE_UP_MS
     private val PROBE_TIMES_MS = listOf(3_000L, 8_000L)
     private val PROBE_GIVE_UP_MS = 13_000L
 

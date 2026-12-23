@@ -27,11 +27,11 @@ ui/
                             HIGH / HEAT RISING › other alerts (3 s hold) › rest of the ThermalVerdict; temps come only from
                             the verdict — "OVERHEATING  oil 268°F ↑  +4"),
                             InstrumentHero row (RPM/BOOST/MPH), gear module (shift lights, brake | gear | throttle;
-                            fixed height per screen — never resizes with speed/gear), VEHICLE panel (oil/coolant/fuel/CHG, 2×2 under 340 dp,
+                            fixed height per screen — never resizes with speed/gear), VEHICLE panel (oil/coolant/fuel/CHG, 2×2 below the font-adjusted 340 dp threshold,
                             alert chips, tap → THERMAL), chassis panel (AWD REAR TORQUE L / R Nm + G + torque). vehicleStatus() is
                             the single alert list for banner + panel. Disconnected → "—"
   PerfPage.kt              — PERF tab: G-force plot + dynamics numeric readout + PowerPageContent
-                            (AFR, throttle/boost, engine mgmt, fuel trims, knock sensors). When offline,
+                            (AFR, throttle/boost, engine mgmt, fuel trims, unidentified 0x03EF raw word). When offline,
                             sections force-collapse + a "CONNECT ADAPTER TO POPULATE" hint renders at top
   PowerPage.kt             — PowerPageContent composable shared by PERF + CustomDash
   ChassisPage.kt           — UnifiedChassisSection (THERMAL): TYRES panel (TyreCells around the original CarDiagram
@@ -69,7 +69,7 @@ ui/
   CustomDashPage.kt        — Custom dashboard overlay: user-configurable gauge rows from DashLayout (instrument cells,
                             limit-only colours, temps on ThresholdBar); hides the bottom nav, takes every touch, Back
                             closes it; title carries the header pill's link state (DEMO · RCN / RCN / OFF)
-  KnockScatter.kt         — RPM × boost scatter + aggregate card for PerfPage knock events section
+  KnockScatter.kt         — Research scatter and aggregate card, withheld from PERF pending validation (#824)
                             rc.6: tap-to-select dot → KnockEventDetail; PULLS cell; KnockScatterMath = shared projection/hit-test
   BoostSweepChart.kt      — POWER THROTTLE & BOOST chart: RPM x-axis, target (dashed) / actual / WGDC; BoostSweepMath =
                             pure 250-rpm binning (1,500–7,000), null bins = gaps, min 40 kPa Y span
@@ -137,7 +137,7 @@ ui/
                             2-way adapter picker (MeatPi USB / Pro) + connection method toggle (WiFi / Bluetooth)
                             Design pass: instrument-panel sections, SettingsPicker (accent tint + actionInk; stacked full
                             width where options don't fit at 360 dp), 48 dp rows / actions; every exit except SAVE reverts
-                            the live theme / font / paint preview (`cancel()`). Public SegmentedPicker (PERF's knock scope too):
+                            the live theme / font / paint preview (`cancel()`). Public SegmentedPicker:
                             options are radio buttons in a selectable group, short Region names spoken in full (#504); a
                             full-width row widens an option that an equal share would wrap (`FillRow`, #507)
   anim/

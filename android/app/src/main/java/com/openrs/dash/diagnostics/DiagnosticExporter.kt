@@ -177,8 +177,9 @@ object DiagnosticExporter {
                 val sessionKnocks = com.openrs.dash.data.KnockSessionLog.events.value
                 // Demo knock events are simulated — never exported as vehicle data.
                 if (sessionKnocks.isNotEmpty() && !com.openrs.dash.demo.DemoMode.isActive) {
-                    addEntry("drive_knock_session_$ts.csv",
-                        DriveExportBuilder.buildKnockCsv(sessionKnocks).toByteArray(Charsets.UTF_8))
+                    DriveExportBuilder.buildKnockCsv(sessionKnocks).takeIf { it.isNotEmpty() }?.let { csv ->
+                        addEntry("drive_knock_session_$ts.csv", csv.toByteArray(Charsets.UTF_8))
+                    }
                 }
 
                 // Crash telemetry files
@@ -282,9 +283,8 @@ object DiagnosticExporter {
                 if (ExportComponent.DRIVE_CSV in components) {
                     val dao = DriveDatabase.getInstance(ctx).driveDao()
                     val knockEvents = try { dao.getKnockEvents(drive.id) } catch (_: Exception) { emptyList() }
-                    if (knockEvents.isNotEmpty()) {
-                        addEntry("drive_knock_$ts.csv",
-                            DriveExportBuilder.buildKnockCsv(knockEvents).toByteArray(Charsets.UTF_8))
+                    DriveExportBuilder.buildKnockCsv(knockEvents).takeIf { it.isNotEmpty() }?.let { csv ->
+                        addEntry("drive_knock_$ts.csv", csv.toByteArray(Charsets.UTF_8))
                     }
                 }
 
@@ -423,9 +423,8 @@ object DiagnosticExporter {
                     if (ExportComponent.DRIVE_CSV in components) {
                         val dao = DriveDatabase.getInstance(ctx).driveDao()
                         val knockEvents = try { dao.getKnockEvents(drive.id) } catch (_: Exception) { emptyList() }
-                        if (knockEvents.isNotEmpty()) {
-                            addEntry("${prefix}_knock.csv",
-                                DriveExportBuilder.buildKnockCsv(knockEvents).toByteArray(Charsets.UTF_8))
+                        DriveExportBuilder.buildKnockCsv(knockEvents).takeIf { it.isNotEmpty() }?.let { csv ->
+                            addEntry("${prefix}_knock.csv", csv.toByteArray(Charsets.UTF_8))
                         }
                     }
                 }
@@ -705,6 +704,8 @@ object DiagnosticExporter {
             arr.put(JSONObject().apply {
                 put("name", name)
                 put("type", type)
+                // #824: preserve the v2 table and filenames for research, without claiming ECU events.
+                if (type == "knock_csv") put("researchOnly", true)
             })
         }
         root.put("files", arr)

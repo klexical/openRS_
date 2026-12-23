@@ -1,0 +1,1 @@
+- **Recording through partial signal loss** — Expired temperatures and fuel readings leave gaps in new drives. Lap crossings require current speed. Fuel economy restarts after a signal gap. Bookmarks preserve unavailable speed and RPM as unknown in export schema 4. ([#722](https://github.com/klexical/openRS_/issues/722))

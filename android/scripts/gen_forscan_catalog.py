@@ -36,16 +36,12 @@ MODULES = [
 # FORScan PID name → (DID hex, module) for PIDs the app actively queries.
 # Only first occurrence per module is matched (some names repeat across modules).
 MONITORED = {
-    # PCM (0x7E0)
+    # PCM (0x7E0). #824: the knock counters have no verified DID mapping.
     ("PCM",  "ETC_ACT"):        "0x093C",
     ("PCM",  "ETC_DSD"):        "0x091A",
     ("PCM",  "TURBO_WGATE"):    "0x0462",
-    ("PCM",  "KNK_CNTR_CYL1"):  "0x03EC",
-    ("PCM",  "KNK_CNTR_CYL2"):  "0x03ED",
-    ("PCM",  "KNK_CNTR_CYL3"):  "0x03EE",
-    ("PCM",  "KNK_CNTR_CYL4"):  "0x03EF",
     ("PCM",  "OCTADJ_R_LRND"):  "0x03E8",
-    ("PCM",  "CAC_T"):          "0x0461",
+    ("PCM",  "IAT2"):           "0x03CA",  # #270: separate from legacy CAC_T
     ("PCM",  "CATEMP11"):       "0xF43C",
     ("PCM",  "EQ_RAT11"):       "0xF434",
     ("PCM",  "EQRAT11_CMD"):    "0xF444",
@@ -81,13 +77,9 @@ DECODE_INFO = {
     # PCM standard poll group
     ("PCM", "0x093C"):  {"bytes": 2, "formula": "(A*256+B)/512.0",                 "field": "etcAngleActual",   "poll_group": "pcm_standard"},
     ("PCM", "0x091A"):  {"bytes": 2, "formula": "(A*256+B)/512.0",                 "field": "etcAngleDesired",  "poll_group": "pcm_standard"},
-    ("PCM", "0x0462"):  {"bytes": 1, "formula": "A*100.0/128.0",                  "field": "wgdcDesired",      "poll_group": "pcm_standard"},
-    ("PCM", "0x03EC"):  {"bytes": 2, "formula": "signed(A*256+B)/-512.0",         "field": "ignCorrCyl1",      "poll_group": "pcm_standard"},
-    ("PCM", "0x03ED"):  {"bytes": 2, "formula": "signed(A*256+B)/-512.0",         "field": "ignCorrCyl2",      "poll_group": "pcm_standard"},
-    ("PCM", "0x03EE"):  {"bytes": 2, "formula": "signed(A*256+B)/-512.0",         "field": "ignCorrCyl3",      "poll_group": "pcm_standard"},
-    ("PCM", "0x03EF"):  {"bytes": 2, "formula": "signed(A*256+B)/-512.0",         "field": "ignCorrCyl4",      "poll_group": "pcm_standard"},
+    ("PCM", "0x0462"):  {"bytes": 2, "formula": "(A*256+B)*100.0/32768.0",        "field": "wgdcDesired",      "poll_group": "pcm_standard"},
     ("PCM", "0x03E8"):  {"bytes": 2, "formula": "signed(A*256+B)/16384.0",        "field": "octaneAdjustRatio","poll_group": "pcm_standard"},
-    ("PCM", "0x0461"):  {"bytes": 2, "formula": "signed(A*256+B)/64.0",           "field": "chargeAirTempC",   "poll_group": "pcm_standard"},
+    ("PCM", "0x03CA"):  {"bytes": 1, "formula": "A-40", "field": "manifoldChargeTempC", "poll_group": "pcm_standard"},
     ("PCM", "0xF43C"):  {"bytes": 2, "formula": "(A*256+B)/10.0-40.0",            "field": "catalyticTempC",   "poll_group": "pcm_standard"},
     ("PCM", "0xF434"):  {"bytes": 2, "formula": "(A*256+B)*0.0004486",            "field": "afrActual",        "poll_group": "pcm_standard"},
     ("PCM", "0xF444"):  {"bytes": 2, "formula": "(A*256+B)*0.0004486",            "field": "afrDesired",       "poll_group": "pcm_standard"},

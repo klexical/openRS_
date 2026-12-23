@@ -94,6 +94,17 @@ class DiagnosticExporterTest {
     // buildManifest tests
     // ═══════════════════════════════════════════════════════════════════════
 
+    @Test fun `manifest labels drive batch and session knock tables as research only`() {
+        val names = listOf("drive_knock_20240101_120000.csv", "drive_42_20240101_120000_knock.csv",
+            "drive_knock_session_20240101_120000.csv", "drive_20240101_120000.csv")
+        val files = JSONObject(buildManifest(names.map { it to inferType(it) })).getJSONArray("files")
+        for (i in 0..2) {
+            assertEquals("knock_csv", files.getJSONObject(i).getString("type"))
+            assertTrue(files.getJSONObject(i).getBoolean("researchOnly"))
+        }
+        assertFalse(files.getJSONObject(3).has("researchOnly"))
+    }
+
     @Test fun `manifest has correct version`() {
         val json = JSONObject(buildManifest(emptyList()))
         assertEquals(1, json.getInt("version"))

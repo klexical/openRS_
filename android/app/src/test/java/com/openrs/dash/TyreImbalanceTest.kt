@@ -21,4 +21,9 @@ class TyreImbalanceTest {
         assertEquals("PRESSURE IMBALANCE 0.28 bar", tyreImbalanceText(vs.maxTirePressSpread, bar))
     }
 
+    @Test fun `exact four psi BCM spread also counts when the two doubles subtract to just under four`() {
+        val vs = VehicleState(tirePressLR = 31.8, tirePressRF = 35.8)
+        assertEquals(4.0, vs.maxTirePressSpread, 0.0)
+        assertEquals("PRESSURE IMBALANCE 4.0 psi", tyreImbalanceText(vs.maxTirePressSpread, UserPrefs(tireUnit = "PSI")))
+    }
 }

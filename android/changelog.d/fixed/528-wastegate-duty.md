@@ -1,0 +1,1 @@
+- **Wastegate duty keeps both bytes** — A drive without a valid duty reading under load shows an unknown maximum. Invalid historical duty values no longer trigger a high command. Android export schema 5 distinguishes that gap from a measured zero and preserves the command in CSV. ([#528](https://github.com/klexical/openRS_/issues/528))

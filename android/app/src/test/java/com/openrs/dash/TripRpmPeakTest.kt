@@ -1,0 +1,697 @@
+package com.openrs.dash
+
+import android.database.sqlite.SQLiteFullException
+import android.location.Location
+import android.os.SystemClock
+import com.openrs.dash.data.DriveDao
+import com.openrs.dash.data.DriveEntity
+import com.openrs.dash.data.DrivePhase
+import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.data.DriveState
+import com.openrs.dash.data.PeakType
+import com.openrs.dash.data.rpmReading
+import com.openrs.dash.diagnostics.DriveExportBuilder
+import com.openrs.dash.service.CanDataService
+import com.openrs.dash.service.DriveRecorder
+import com.openrs.dash.service.LinkSession
+import com.openrs.dash.service.WeatherRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
+
+/** Synthetic 0x090 frames through the service's LinkSession, the real recorder and in-memory Room. */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = OpenRSDashApp::class)
+class TripRpmPeakTest {
+    private val h = RecorderHarness()
+    private val live get() = OpenRSDashApp.instance.liveTelemetry
+    private val rec = DriveRecorder(h.app, live.readings, WeatherRepository(""), h.db, geocode = { _, _ -> null },
+        locationSource = h.gps, clock = { h.now })
+    private lateinit var session: LinkSession
+
+    @Before fun connect() {
+        CanDataService.link.requireManualConnect()
+        CanDataService.recorderProvider = { rec }
+        session = TestServices.create().newLinkSession(CanDataService.link.begin())
+        live.setLink(true, false)
+        session.onConnectionBack()
+    }
+
+    @After fun close() {
+        TestServices.destroyAll()
+        CanDataService.link.clearManualConnect()
+        rec.cancel()
+        h.close()
+    }
+
+    private fun start(): Long {
+        val opened = h.gps.opened.get()
+        with(h) { rec.recording() }
+        check(h.waitUntil { h.gps.opened.get() > opened })
+        return rec.driveState.value.driveId
+    }
+
+    private fun rpm(value: Int, nanos: Long = System.nanoTime(), at: Long = h.now,
+                    elapsed: Long = SystemClock.elapsedRealtimeNanos()) {
+        val word = value / 2
+        session.onCanFrame(0x090, byteArrayOf(0, 0, 0, 0, (word shr 8).toByte(), word.toByte(), 0, 0),
+            75.0, receivedMs = at, receivedNanos = nanos, elapsedNanos = elapsed)
+    }
+
+    private fun fix() {
+        val n = rec.driveState.value.totalPointCount
+        check(h.gps.current!!.trySend(Location("test").apply { time = h.now }).isSuccess)
+        check(h.waitUntil { rec.driveState.value.totalPointCount == n + 1 })
+    }
+
+    private fun stop(id: Long): DriveEntity {
+        h.join(rec.stopDrive())
+        return h.dao.getDrive(id)!!
+    }
+
+    /** The service has published the frame to DRIVE but has not yet called the recorder. */
+    private fun <T> duringPeakDelivery(value: Int = 1678, at: Long = h.now, nanos: Long = System.nanoTime(),
+                                       phase: DrivePhase = DrivePhase.RECORDING,
+                                       command: () -> T): T = runBlocking {
+        val hold = RecorderHarness.Hold("RPM callback")
+        val delivery = async(Dispatchers.Default) {
+            val worker = Thread.currentThread()
+            val previous = live.readings.value
+            CanDataService.recorderProvider = {
+                // The recorder also supplies the interval before decode. Hold only the delivery
+                // of this published report, including a second line with the same receipt time.
+                val published = live.readings.value
+                if (Thread.currentThread() === worker && published !== previous && published.controlReceipts.rpmReceiptNanos == nanos &&
+                    published.rpm == value.toDouble()) {
+                    hold.entered.countDown()
+                    check(hold.release.await(10, TimeUnit.SECONDS))
+                }
+                rec
+            }
+            try { rpm(value, nanos, at) } finally { CanDataService.recorderProvider = { rec } }
+        }
+        try {
+            hold.awaitEntered()
+            assertEquals(value.toDouble(), live.readings.value.rpm, 0.0)
+            if (value == 1678) assertEquals(1678.0, live.readings.value.session.peakRpm, 0.0)
+            assertEquals(phase, rec.driveState.value.phase)
+            command()
+        } finally {
+            hold.release.countDown()
+            delivery.await()
+        }
+    }
+
+    @Test fun activeExportAndStopIncludeTheSamePublishedPeakWithoutGps() {
+        val id = start()
+        rpm(810)
+        h.now += 10
+        val (snapshot, saving) = duringPeakDelivery {
+            val active = runBlocking { checkNotNull(rec.snapshotActiveDrive()) }
+            active to rec.stopDrive()
+        }
+        h.join(saving)
+        assertEquals(1678, h.dao.getDrive(id)!!.peakRpm)
+        assertEquals(1678.0, rec.driveState.value.peakRpm, 0.0)
+        assertTrue(snapshot.second.isEmpty())
+        assertEquals(1678, snapshot.first.peakRpm)
+        val profile = JSONObject(DriveExportBuilder.buildProfileJson(snapshot.first, snapshot.second))
+        assertEquals(1678, profile.getJSONObject("drive").getInt("peakRpm"))
+        assertTrue(DriveExportBuilder.buildSummary(snapshot.first, snapshot.second).contains("Peak RPM    : 1678"))
+    }
+
+    @Test fun publishedPeakSurvivesPeakResetThenStop() = resetWhilePublished(false, false)
+    @Test fun publishedPeakSurvivesSessionResetThenStop() = resetWhilePublished(true, false)
+    @Test fun publishedPeakSurvivesPeakResetThenPause() = resetWhilePublished(false, true)
+    @Test fun publishedPeakSurvivesSessionResetThenPause() = resetWhilePublished(true, true)
+
+    private fun resetWhilePublished(sessionReset: Boolean, pause: Boolean) {
+        val id = start()
+        rpm(810)
+        h.now += 10
+        val saving = duringPeakDelivery {
+            if (sessionReset) live.userReset() else live.resetPeaks()
+            assertEquals(0.0, live.readings.value.session.peakRpm, 0.0)
+            if (pause) {
+                rec.pauseDrive()
+                assertEquals(DrivePhase.PAUSED, rec.driveState.value.phase)
+            }
+            rec.stopDrive()
+        }
+        h.join(saving)
+        assertEquals(1678, h.dao.getDrive(id)!!.peakRpm)
+    }
+
+    @Test fun aResetAfterDeliveryKeepsTheDrivePeakButNotAnOlderQueuedFrame() {
+        val id = start()
+        rpm(810)
+        rpm(1678)
+        val beforePeaks = System.nanoTime()
+        live.resetPeaks()
+        rpm(3600, beforePeaks)
+        fix()
+        val beforeSession = System.nanoTime()
+        live.userReset()
+        rpm(4800, beforeSession)
+        h.now++
+        fix()
+        assertEquals(1678, stop(id).peakRpm)
+        assertTrue(h.dao.getPoints(id).all { it.rpmReading() == null })
+    }
+
+    @Test fun aRejectedFutureReceiptCannotReturnViaAFixOrCheckpoint() {
+        val id = start()
+        rpm(810)
+        rpm(1550, at = h.now + 1)
+        assertEquals(810.0, rec.driveState.value.peakRpm, 0.0)
+        h.now++
+        fix()
+        check(h.waitUntil { h.dao.getDrive(id)!!.peakRpm > 0 })
+        val checkpoint = h.dao.getDrive(id)!!.peakRpm
+        val active = runBlocking { checkNotNull(rec.snapshotActiveDrive()).first.peakRpm }
+        val saved = stop(id).peakRpm
+        assertEquals(listOf(810, 810, 810), listOf(checkpoint, active, saved))
+        assertEquals(null, h.dao.getPoints(id).single().rpmReading())
+    }
+
+    @Test fun sameRpmInAFreshReportAfterARejectedFutureReceiptCanBeSaved() {
+        val id = start()
+        rpm(810)
+        rpm(1550, at = h.now + 1)
+        h.now++
+        fix()
+        rpm(1550)
+        h.now++
+        fix()
+        assertEquals(1550, stop(id).peakRpm)
+        assertEquals(listOf(null, 1550), h.dao.getPoints(id).map { it.rpmReading() })
+    }
+
+    @Test fun aDelayedCallbackCannotCrossStopAndTheNextStart() {
+        val id = start()
+        rpm(810)
+        val second = duringPeakDelivery {
+            h.join(rec.stopDrive())
+            start()
+        }
+        fix()
+        rpm(1400)
+        assertEquals(1400, stop(second).peakRpm)
+        assertEquals(1678, h.dao.getDrive(id)!!.peakRpm)
+        assertEquals(null, h.dao.getPoints(second).single().rpmReading())
+    }
+
+    @Test fun anExportFinishingDuringTheNextDriveKeepsItsOwnClosingPeak() = runBlocking {
+        val hold = RecorderHarness.Hold("getPoints")
+        val active = h.recorder(hold)
+        CanDataService.recorderProvider = { active }
+        active.onConnectionBack()
+        with(h) { active.recording() }
+        val first = active.driveState.value.driveId
+        rpm(810)
+        val export = async(Dispatchers.IO) { active.snapshotActiveDrive() }
+        try {
+            hold.awaitEntered()
+            rpm(1678)
+            h.join(active.stopDrive())
+            with(h) { active.recording() }
+            rpm(3400)
+        } finally {
+            hold.release.countDown()
+        }
+        val second = active.driveState.value.driveId
+        val snapshot = export.await()?.first
+        h.join(active.stopDrive())
+        assertEquals(1678, h.dao.getDrive(first)!!.peakRpm)
+        assertEquals(3400, h.dao.getDrive(second)!!.peakRpm)
+        assertEquals(first, snapshot?.id)
+        assertEquals(1678, snapshot?.peakRpm)
+    }
+
+    @Test fun admittedPeakSurvivesResetButDoesNotBecomeAFreshPoint() {
+        val id = start()
+        rpm(810)
+        val saving = duringPeakDelivery {
+            live.resetPeaks()
+            fix()
+            check(h.waitUntil { h.dao.getDrive(id)!!.peakRpm > 0 })
+            assertEquals(1678, h.dao.getDrive(id)!!.peakRpm)
+            live.userReset()
+            assertEquals(1678, runBlocking { checkNotNull(rec.snapshotActiveDrive()).first.peakRpm })
+            rec.stopDrive()
+        }
+        h.join(saving)
+        assertEquals(null, h.dao.getPoints(id).single().rpmReading())
+        assertEquals(1678, h.dao.getDrive(id)!!.peakRpm)
+    }
+
+    @Test fun anAdmittedReportCanAgeOutOfPointsWithoutLosingThePeak() {
+        val id = start()
+        rpm(810)
+        duringPeakDelivery {
+            h.now += 2001
+            fix()
+        }
+        assertEquals(1678, stop(id).peakRpm)
+        assertEquals(null, h.dao.getPoints(id).single().rpmReading())
+    }
+
+    private enum class Delivery { BEFORE, ACROSS, QUEUED }
+    @Test fun rpmDeliveredBeforeRecordingPublicationCannotSeedTheDrive() = atRecordingBoundary(Delivery.BEFORE)
+    @Test fun rpmPublishedBeforeRecordingWithCallbackAfterItCannotSeedTheDrive() = atRecordingBoundary(Delivery.ACROSS)
+    @Test fun receiptQueuedRightBeforeRecordingPublicationCannotSeedTheDrive() = atRecordingBoundary(Delivery.QUEUED)
+
+    /** Stop immediately before the real STARTING to RECORDING compare-and-set, after the insert.
+     * Delegate to the original store so existing observers see exactly the production transitions. */
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    private fun atRecordingBoundary(delivery: Delivery) {
+        val hold = RecorderHarness.Hold("publish RECORDING")
+        val field = DriveRecorder::class.java.getDeclaredField("_driveState").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val store = field.get(rec) as MutableStateFlow<DriveState>
+        field.set(rec, object : MutableStateFlow<DriveState> by store {
+            override fun compareAndSet(expect: DriveState, update: DriveState): Boolean {
+                if (expect.isStarting && update.phase == DrivePhase.RECORDING) {
+                    hold.entered.countDown()
+                    check(hold.release.await(10, TimeUnit.SECONDS))
+                }
+                return store.compareAndSet(expect, update)
+            }
+        })
+        fun publish() {
+            hold.release.countDown()
+            check(h.waitUntil { h.gps.opened.get() > 0 })
+            assertEquals(DrivePhase.RECORDING, rec.driveState.value.phase)
+        }
+        rpm(810)
+        try {
+            rec.startDrive()
+            hold.awaitEntered()
+            assertTrue(rec.driveState.value.isStarting)
+            val receipt = System.nanoTime()
+            when (delivery) {
+                Delivery.BEFORE -> { rpm(1678, receipt); publish() }
+                Delivery.ACROSS -> duringPeakDelivery(nanos = receipt, phase = DrivePhase.STARTING) { publish() }
+                Delivery.QUEUED -> { publish(); rpm(1678, receipt) }
+            }
+        } finally {
+            hold.release.countDown()
+        }
+        val id = rec.driveState.value.driveId
+        fix()
+        rpm(1400)
+        assertEquals(1400, stop(id).peakRpm)
+        assertEquals(null, h.dao.getPoints(id).single().rpmReading())
+    }
+
+    @Test fun afterRecordingIsVisibleTheFirstPeakBelongsToTheDriveEvenIfAnObserverBlocks() = runBlocking {
+        val hold = RecorderHarness.Hold("first recording observer")
+        val observer = async(Dispatchers.Unconfined) {
+            rec.driveState.first { it.phase == DrivePhase.RECORDING }
+            hold.entered.countDown()
+            check(hold.release.await(10, TimeUnit.SECONDS))
+        }
+        val id: Long
+        val saving = try {
+            rec.startDrive()
+            hold.awaitEntered()
+            id = rec.driveState.value.driveId
+            assertEquals(0, h.gps.opened.get())
+            rpm(1678)
+            assertEquals(1678.0, live.readings.value.session.peakRpm, 0.0)
+            rec.stopDrive()
+        } finally {
+            hold.release.countDown()
+            observer.cancel()
+        }
+        h.join(saving)
+        assertEquals(1678, h.dao.getDrive(id)!!.peakRpm)
+    }
+
+    @Test fun manualStopKeepsThePublishedPeakWithoutGpsOrWaitingForTheCallback() {
+        val id = start()
+        rpm(810)
+        h.now += 10
+        val saving = duringPeakDelivery { rec.stopDrive() }
+        rpm(3900) // after STOP
+        h.join(saving)
+        assertTrue(h.dao.getPoints(id).isEmpty())
+        val saved = h.dao.getDrive(id)!!
+        assertEquals(1678, saved.peakRpm)
+        assertTrue(DriveExportBuilder.buildSummary(saved, emptyList()).contains("Peak RPM    : 1678"))
+    }
+
+    @Test fun manualPauseKeepsThePublishedPeakAndStopIgnoresLaterPausedFrames() {
+        val id = start()
+        rpm(810)
+        h.now += 10
+        duringPeakDelivery { rec.pauseDrive() }
+        rpm(3900)
+        assertEquals(1678, stop(id).peakRpm)
+    }
+
+    @Test fun stopKeepsTheSecondRpmLineOfOneBluetoothNotification() {
+        val id = start()
+        // BleGattCore.onNotify stamps every complete line in a notification with the same clocks.
+        val receipt = System.nanoTime()
+        rpm(810, receipt)
+        val saving = duringPeakDelivery(nanos = receipt) { rec.stopDrive() }
+        h.join(saving)
+        assertEquals(1678, h.dao.getDrive(id)!!.peakRpm)
+    }
+
+    @Test fun resumeRetainsTheClosingPeakAndRequiresANewReceiptEvenForIdenticalRpm() {
+        val id = start()
+        rpm(810)
+        h.now += 10
+        duringPeakDelivery { rec.pauseDrive(); rec.resumeDrive() }
+        rpm(1400)
+        assertEquals(1678.0, rec.driveState.value.peakRpm, 0.0)
+        rec.pauseDrive()
+        val queued = System.nanoTime()
+        rec.resumeDrive()
+        rpm(2500, queued)
+        assertEquals(1678.0, rec.driveState.value.peakRpm, 0.0)
+        rpm(2500)
+        assertEquals(2500, stop(id).peakRpm)
+    }
+
+    @Test fun pauseAndStopCannotPromoteIneligibleOrAlreadyRejectedReceipts() {
+        val id = start()
+        rpm(810)
+        duringPeakDelivery(7950) {
+            assertTrue(!live.readings.value.recordRpm)
+            rec.pauseDrive()
+        }
+        rec.resumeDrive()
+        rpm(810)
+        duringPeakDelivery(1450, at = h.now - 2001) { rec.pauseDrive() }
+        rec.resumeDrive()
+        val queued = System.nanoTime()
+        live.resetPeaks()
+        duringPeakDelivery(1500, nanos = queued) { rec.pauseDrive() }
+        rec.resumeDrive()
+        rpm(1550, at = h.now + 1)
+        h.now++ // the command must not reconsider a callback already rejected as future-dated
+        assertEquals(810, stop(id).peakRpm)
+    }
+
+    @Test fun acceptedBetweenFixesReachesExportAndStopWhileTheIsolatedSpikeDoesNot() {
+        val id = start()
+        rpm(810)
+        fix()
+        h.now += 10
+        rpm(1678)
+        h.now++
+        rpm(810)
+        h.now += 10
+        rpm(7950)
+        assertEquals(7950.0, live.readings.value.rpm, 0.0)
+        assertEquals(1678.0, live.readings.value.session.peakRpm, 0.0)
+        h.now++
+        rpm(844)
+        assertEquals(1678.0, rec.driveState.value.peakRpm, 0.0)
+        h.now += 978
+        fix()
+        val exported = runBlocking { rec.snapshotActiveDrive() }!!
+        val markers = rec.driveState.value.peakEvents
+        val saved = stop(id)
+        assertEquals(listOf(810, 844), h.dao.getPoints(id).map { it.rpmReading() })
+        assertEquals("STOP", 1678, saved.peakRpm)
+        assertEquals("active export", 1678, exported.first.peakRpm)
+        val profile = JSONObject(DriveExportBuilder.buildProfileJson(exported.first, exported.second))
+        assertEquals(1678, profile.getJSONObject("drive").getInt("peakRpm"))
+        assertTrue(DriveExportBuilder.buildSummary(saved, exported.second).contains("Peak RPM    : 1678"))
+        assertEquals(844.0, markers.single { it.type == PeakType.RPM }.value, 0.0)
+    }
+
+    @Test fun tripOwnsOnlyFramesReceivedDuringItsActiveIntervals() {
+        rpm(4200)
+        val id = start()
+        fix() // recent, but from before START
+        rpm(1300)
+        rec.pauseDrive()
+        rpm(4700)
+        val queued = System.nanoTime()
+        rec.resumeDrive()
+        rpm(4900, queued) // drained after RESUME in the same wall millisecond
+        h.now++
+        fix()
+        rpm(1500)
+        val beforeReset = System.nanoTime()
+        live.resetPeaks()
+        rpm(5200, beforeReset)
+        h.now++
+        fix()
+        rpm(5300, at = h.now - 2_001)
+        rpm(5400, elapsed = SystemClock.elapsedRealtimeNanos() - 2_000_000_001L)
+        session.onCanFrame(0x090, ByteArray(5), 75.0)
+        rpm(5450, at = h.now + 1)
+        val beforeUserReset = System.nanoTime()
+        live.userReset()
+        rpm(5460, beforeUserReset)
+        live.setLink(false, true)
+        rpm(5500)
+        session.onConnectionLost(h.now)
+        val offline = System.nanoTime()
+        live.setLink(true, false)
+        session.onConnectionBack()
+        rpm(5600, offline)
+        val saving = rec.stopDrive()
+        rpm(5700)
+        val next = start()
+        rpm(1400)
+        assertEquals(1400, runBlocking { rec.snapshotActiveDrive() }!!.first.peakRpm)
+        h.join(saving)
+        assertEquals(1500, h.dao.getDrive(id)!!.peakRpm)
+        assertTrue(h.dao.getPoints(id).all { it.rpmReading() == null })
+        assertEquals(1400, stop(next).peakRpm)
+        assertTrue(h.dao.getPoints(next).isEmpty())
+    }
+
+    @Test fun checkpointAndOrphanKeepTheAcceptedPeakWithoutInventingAPoint() {
+        val id = start()
+        rpm(2500)
+        rpm(1400)
+        fix()
+        check(h.waitUntil { h.dao.getDrive(id)!!.peakRpm > 0 })
+        val checkpoint = h.dao.getDrive(id)!!
+        assertEquals(0L, checkpoint.endTime)
+        assertEquals(2500, checkpoint.peakRpm)
+        rec.cancel() // the open checkpoint and the sampled point are all the next recorder can see
+        h.now++
+        h.recorder()
+        check(h.waitUntil { h.dao.getDrive(id)!!.endTime != 0L })
+        assertEquals(1400, h.dao.getPoints(id).single().rpmReading())
+        assertEquals(2500, h.dao.getDrive(id)!!.peakRpm)
+    }
+
+    @Test fun reconnectWaitsForResumeAndStoppingPausedKeepsTheEarlierHigh() {
+        val id = start()
+        rec.onAutoRecordSwitched(true)
+        rpm(2900)
+        session.onConnectionLost(h.now)
+        assertEquals(DrivePhase.PAUSED, rec.driveState.value.phase)
+        session.onConnectionBack()
+        rpm(4800)
+        session.onVehicleState(live.readings.value) { 0L }
+        assertEquals(DrivePhase.RECORDING, rec.driveState.value.phase)
+        fix()
+        rpm(1400)
+        rec.pauseDrive()
+        rpm(5100)
+        assertEquals(2900, stop(id).peakRpm)
+        assertEquals(null, h.dao.getPoints(id).single().rpmReading())
+    }
+
+    @Test fun reconnectDuringRecordingPublicationResumesOnceAndNeedsAFreshReceipt() = runBlocking {
+        val insert = RecorderHarness.Hold("insertDrive")
+        val published = RecorderHarness.Hold("first recording observer")
+        val active = h.recorder(insert, autoRecord = true)
+        CanDataService.recorderProvider = { active }
+        active.onConnectionBack()
+        val observer = async(Dispatchers.Unconfined) {
+            active.driveState.first { it.phase == DrivePhase.RECORDING }
+            published.entered.countDown()
+            check(published.release.await(10, TimeUnit.SECONDS))
+        }
+        try {
+            active.startDrive()
+            insert.awaitEntered()
+            session.onConnectionLost(h.now)
+            session.onConnectionBack()
+            insert.release.countDown()
+            published.awaitEntered()
+            rpm(4800) // the engine report that ends the link pause cannot seed the peak
+            session.onVehicleState(live.readings.value) { 0L }
+        } finally {
+            insert.release.countDown()
+            published.release.countDown()
+            observer.cancel()
+        }
+        check(h.waitUntil { h.gps.opened.get() == 1 })
+        assertEquals(DrivePhase.RECORDING, active.driveState.value.phase)
+        assertEquals(1L, active.driveState.value.recordingInterval)
+        rpm(1400)
+        val id = active.driveState.value.driveId
+        h.join(active.stopDrive())
+        assertEquals(1400, h.dao.getDrive(id)!!.peakRpm)
+    }
+
+    @Test fun framesFromTheStartingPhaseCannotSeedTheTripEvenWhenDrainedLater() {
+        val hold = RecorderHarness.Hold("insertDrive")
+        val held = h.recorder(hold)
+        CanDataService.recorderProvider = { held }
+        held.onConnectionBack()
+        held.startDrive()
+        hold.awaitEntered()
+        val queued = try {
+            assertEquals(DrivePhase.STARTING, held.driveState.value.phase)
+            rpm(3500)
+            System.nanoTime()
+        } finally {
+            hold.release.countDown()
+        }
+        check(h.waitUntil { held.driveState.value.phase == DrivePhase.RECORDING })
+        rpm(4500, queued)
+        rpm(1600)
+        val id = held.driveState.value.driveId
+        h.join(held.stopDrive())
+        assertEquals(1600, h.dao.getDrive(id)!!.peakRpm)
+    }
+
+    @Test fun aBlockedPointInsertCannotExtendTheRecoveryCheckpointBeyondItsLastFix() {
+        val hold = RecorderHarness.Hold("insertPoints")
+        val held = h.recorder(hold)
+        CanDataService.recorderProvider = { held }
+        held.onConnectionBack()
+        with(h) { held.recording() }
+        val id = held.driveState.value.driveId
+        check(h.waitUntil { h.gps.current != null })
+        rpm(2100)
+        h.vs.value = live.readings.value
+        check(h.gps.current!!.trySend(Location("test").apply { time = h.now }).isSuccess)
+        hold.awaitEntered()
+        try {
+            h.now += 100
+            rpm(4600)
+            assertEquals(4600.0, held.driveState.value.peakRpm, 0.0)
+        } finally {
+            hold.release.countDown()
+        }
+        check(h.waitUntil { h.dao.getDrive(id)!!.peakRpm > 0 })
+        val checkpoint = h.dao.getDrive(id)!!
+        h.join(held.stopDrive())
+        assertEquals(4600, h.dao.getDrive(id)!!.peakRpm)
+        assertEquals(2100, checkpoint.peakRpm)
+    }
+
+    private enum class AfterLoss { RESTART, STOP, NEXT_FIX }
+
+    @Test fun failedPointInsertCannotAdvanceTheRecoveredPeak() = loseSecondFix(AfterLoss.RESTART)
+
+    @Test fun anInterruptedOutsideDrainCannotAdvanceTheRecoveredPeak() = loseSecondFix(AfterLoss.RESTART, external = true)
+
+    @Test fun aFailedPointDoesNotDiscardTheLivePeakAtStop() = loseSecondFix(AfterLoss.STOP)
+
+    @Test fun nextDurableFixCanCheckpointThePeakAfterAnInsertFailure() = loseSecondFix(AfterLoss.NEXT_FIX)
+
+    /** The first fix and its checkpoint land. Only the second point write is lost. */
+    private fun loseSecondFix(after: AfterLoss, external: Boolean = false) = runBlocking {
+        val hold = RecorderHarness.Hold("outside point insert")
+        val firstAt = h.now
+        val dao = object : DriveDao by h.dao {
+            override fun insertPoints(points: List<DrivePointEntity>) {
+                if (points.single().timestamp != firstAt + DriveRecorder.CHECKPOINT_MS) return h.dao.insertPoints(points)
+                if (external) {
+                    hold.entered.countDown()
+                    check(hold.release.await(10, TimeUnit.SECONDS))
+                }
+                throw SQLiteFullException("test: second fix lost")
+            }
+        }
+        // emit returns after the loop finishes its checkpoint decision, even when it skips the write.
+        val processed = Channel<Unit>(Channel.UNLIMITED)
+        val gps = object : DriveRecorder.LocationSource by h.gps {
+            override fun updates() = flow {
+                h.gps.updates().collect {
+                    emit(it)
+                    processed.send(Unit)
+                }
+            }
+        }
+        val active = DriveRecorder(h.app, live.readings, WeatherRepository(""), h.db, dao,
+            geocode = { _, _ -> null }, locationSource = gps, clock = { h.now })
+        CanDataService.recorderProvider = { active }
+        suspend fun writeFix() {
+            h.gps.current!!.send(Location("test").apply { time = h.now })
+            withTimeout(5_000) { processed.receive() }
+        }
+        try {
+            active.onConnectionBack()
+            with(h) { active.recording() }
+            val id = active.driveState.value.driveId
+            check(h.waitUntil { h.gps.current != null })
+            rpm(2100)
+            writeFix()
+            assertEquals(2100, h.dao.getDrive(id)!!.peakRpm)
+            // Run inline when the loop publishes the second point, before its own flush.
+            val drain = if (external) async(Dispatchers.Unconfined) {
+                active.driveState.first { it.totalPointCount == 2 }
+                val job = checkNotNull(active.durabilityBarrier())
+                hold.awaitEntered()
+                job
+            } else null
+            h.now += DriveRecorder.CHECKPOINT_MS
+            rpm(4600)
+            rpm(1400)
+            writeFix()
+            val checkpoint = h.dao.getDrive(id)!!
+            assertEquals(0L, checkpoint.endTime)
+            assertEquals(firstAt, h.dao.getPoints(id).single().timestamp)
+            assertEquals(4600.0, active.driveState.value.peakRpm, 0.0)
+            if (after == AfterLoss.RESTART) {
+                val writer = drain?.await()
+                active.cancel()
+                hold.release.countDown()
+                writer?.join()
+                h.now++
+                h.recorder()
+                check(h.waitUntil { h.dao.getDrive(id)!!.endTime != 0L })
+                val recovered = h.dao.getDrive(id)!!
+                assertEquals(firstAt, recovered.endTime)
+                assertEquals("recovered peak at the first fix", 2100, recovered.peakRpm)
+            } else {
+                if (after == AfterLoss.NEXT_FIX) {
+                    h.now += 1000
+                    rpm(1400)
+                    writeFix()
+                    assertEquals(h.now, h.dao.getLastPointTimestamp(id))
+                    assertEquals(4600, h.dao.getDrive(id)!!.peakRpm)
+                }
+                h.join(active.stopDrive())
+                assertEquals(4600, h.dao.getDrive(id)!!.peakRpm)
+            }
+            assertEquals("open row while the second fix is missing", 2100, checkpoint.peakRpm)
+        } finally {
+            hold.release.countDown()
+            active.cancel()
+        }
+    }
+}

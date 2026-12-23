@@ -451,42 +451,30 @@ fun SettingsDialog(
             UnitSearch.TPMS,
         ) {
             SettingsSection("TPMS THRESHOLDS") {
-                // At large font sizes the 90 dp field cut its own value ("30.C") and left its label a column too narrow
-                // for "(over-inflated)": the field goes under its label, as wide as its value needs
-                val stackTpms = LocalDensity.current.fontScale > 1.5f
-                val tpmsFieldWidth = if (stackTpms) 140.dp else 90.dp
-                SettingsRow("Low (critical)", stacked = stackTpms) {
-                    OutlinedTextField(
-                        value = tireLow.text, onValueChange = { tireLow = tireLow.edit(it); error = null },
-                        label = { Text(tyreUnitText(tireUnit), fontFamily = ShareTechMono, fontSize = 10.sp) },
-                        singleLine = true, modifier = Modifier.width(tpmsFieldWidth),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        colors = outlinedFieldColors(),
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost),
+                val staged = remember(tireUnit, tireLow, tireWarn, tireHigh) {
+                    current.copy(
+                        tireUnit = tireUnit,
+                        tireLowPsi = tireLow.resolvePsi(tireUnit) ?: tireLow.psi,
+                        tireWarnPsi = tireWarn.resolvePsi(tireUnit) ?: tireWarn.psi,
+                        tireHighPsi = tireHigh.resolvePsi(tireUnit) ?: tireHigh.psi,
                     )
                 }
-                SettingsRow("Warn (getting low)", stacked = stackTpms) {
-                    OutlinedTextField(
-                        value = tireWarn.text, onValueChange = { tireWarn = tireWarn.edit(it); error = null },
-                        label = { Text(tyreUnitText(tireUnit), fontFamily = ShareTechMono, fontSize = 10.sp) },
-                        singleLine = true, modifier = Modifier.width(tpmsFieldWidth),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        colors = outlinedFieldColors(),
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost),
-                    )
+                val unit = tyreUnitText(tireUnit)
+                val low = tireLow.editorText(staged)
+                val warn = tireWarn.editorText(staged)
+                val high = tireHigh.editorText(staged)
+                val length = maxOf(low.length, warn.length, high.length)
+                TyreLimitRow("Low (critical)", low, unit, length) {
+                    tireLow = tireLow.edit(it)
+                    error = null
                 }
-                SettingsRow("High (over-inflated)", stacked = stackTpms) {
-                    OutlinedTextField(
-                        value = tireHigh.text, onValueChange = { tireHigh = tireHigh.edit(it); error = null },
-                        label = { Text(tyreUnitText(tireUnit), fontFamily = ShareTechMono, fontSize = 10.sp) },
-                        singleLine = true, modifier = Modifier.width(tpmsFieldWidth),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        colors = outlinedFieldColors(),
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost),
-                    )
+                TyreLimitRow("Warn (getting low)", warn, unit, length) {
+                    tireWarn = tireWarn.edit(it)
+                    error = null
+                }
+                TyreLimitRow("High (over-inflated)", high, unit, length) {
+                    tireHigh = tireHigh.edit(it)
+                    error = null
                 }
                 Spacer(Modifier.height(6.dp))
                 SettingsNote(
@@ -1544,6 +1532,41 @@ private fun SettingsRow(
         }
         if (help != null) HelpText(help, helpOpen)
         if (stacked) content()
+    }
+}
+
+/** A converted limit next to a sensor reading can need ten characters. Keep the three fields aligned.
+ * Let the editor move below the label without losing focus when its width changes. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TyreLimitRow(label: String, value: String, unit: String, length: Int, onEdit: (String) -> Unit) {
+    val style = androidx.compose.ui.text.TextStyle(fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost)
+    val digits = "8".repeat(length.coerceAtMost(10))
+    val measured = androidx.compose.ui.text.rememberTextMeasurer().measure(digits, style)
+    val density = LocalDensity.current
+    // 16 dp each end and room for the cursor. Longer edits scroll inside the field.
+    val required = with(density) { measured.size.width.toDp() + 34.dp }
+    val stacked = density.fontScale > 1.5f || required > 90.dp
+    val fieldWidth = if (stacked) maxOf(140.dp, required) else 90.dp
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        maxItemsInEachRow = if (stacked) 1 else 2,
+    ) {
+        Box(
+            Modifier.weight(1f).heightIn(min = 48.dp).align(Alignment.CenterVertically),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(label, fontSize = 13.sp, color = Frost, fontFamily = ShareTechMono)
+        }
+        OutlinedTextField(
+            value = value, onValueChange = onEdit, singleLine = true,
+            label = { Text(unit, fontFamily = ShareTechMono, fontSize = 10.sp) },
+            modifier = Modifier.width(fieldWidth).align(Alignment.CenterVertically),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            colors = outlinedFieldColors(),
+            textStyle = style,
+        )
     }
 }
 

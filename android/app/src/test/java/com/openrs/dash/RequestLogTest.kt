@@ -135,12 +135,12 @@ class RequestLogTest {
 
     /**
      * A write the adapter reports as possibly delivered (Bluetooth GATT 13) reads so on every path, never `sent`: the
-     * freeze-frame request goes through the untracked-write helper, the DTC scan request through the scan's own send.
+     * freeze-frame request goes through the snapshot sender, the DTC scan request through the scan's own send.
      * On Bluetooth `writeLine` returns normally for such a write and drops its outcome, so a path that logs from
      * `writeLine` would call it sent.
      */
     @Test fun `a possibly delivered freeze-frame or DTC scan request is never logged as sent`() = runTest {
-        val pd = { f: String -> if (f.contains("031904FF") || f.contains("031902FF")) WriteOutcome.POSSIBLY_DELIVERED else WriteOutcome.SENT }
+        val pd = { f: String -> if (f.contains("02190300") || f.contains("031902FF")) WriteOutcome.POSSIBLY_DELIVERED else WriteOutcome.SENT }
         val conn = connect(Adapter(outcome = pd), rpm = 0.0)
         advanceTimeBy(100L)
         val pcm = com.openrs.dash.diagnostics.DtcScanner.MODULES.first { it.name == "PCM" }
@@ -149,9 +149,9 @@ class RequestLogTest {
         backgroundScope.launch { com.openrs.dash.diagnostics.DtcScanner.runScan(conn, listOf(pcm)) { _, _ -> } }
         advanceTimeBy(10_000L)
         val l = tx("7E0")
-        assertTrue("freeze-frame request: $l", l.any { it.contains("#031904FF") && it.endsWith(" possiblyDelivered") })
+        assertTrue("freeze-frame request: $l", l.any { it.contains("#02190300") && it.endsWith(" possiblyDelivered") })
         assertTrue("DTC scan request: $l", l.any { it.contains("#031902FF") && it.endsWith(" possiblyDelivered") })
-        assertTrue("never sent: $l", l.none { (it.contains("#031904FF") || it.contains("#031902FF")) && it.endsWith(" sent") })
+        assertTrue("never sent: $l", l.none { (it.contains("#02190300") || it.contains("#031902FF")) && it.endsWith(" sent") })
     }
 
     /** A BCM flow control (`writeLogged`) and a DTC clear request reported possibly delivered read so, never `sent`. */
@@ -173,10 +173,10 @@ class RequestLogTest {
 
     /**
      * QA's T1 on the paths #366 measures, on a virtual clock: the PCM poller, `pollWrite` (BCM), the DTC scan's send and
-     * `writeLogged` (a freeze-frame request). Each write suspends 40 ms, so every line's time must be the clock as its
+     * a freeze-frame request. Each write suspends 40 ms, so every line's time must be the clock as its
      * write began; a time taken after the write reads 40 ms later.
      */
-    @Test fun `on the PCM poller, pollWrite, the DTC scan and writeLogged a request's time is the clock as its write began`() = runTest {
+    @Test fun `on the PCM poller, pollWrite, the DTC scan and snapshot reads a request's time is the clock as its write began`() = runTest {
         DiagnosticLogger.sessionClock = { 1_000_000L + testScheduler.currentTime }
         DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = dir)
         val a = Adapter(writeDelayMs = 40L)
@@ -192,7 +192,7 @@ class RequestLogTest {
         val began = a.began.filter { it.first.startsWith("t") }
             .groupBy({ it.first.substring(1, 4) + "#" + it.first.substring(5) }, { it.second })
         for ((path, prefix) in listOf("PCM poller" to "7E0#0322", "pollWrite (BCM)" to "726#0322",
-                                      "DTC scan" to "7E0#031902FF", "writeLogged (freeze frame)" to "7E0#031904FF")) {
+                                      "DTC scan" to "7E0#031902FF", "snapshot request" to "7E0#02190300")) {
             val keys = logged.keys.filter { it.startsWith(prefix) }
             assertTrue("$path: no TX line in ${logged.keys}", keys.isNotEmpty())
             for (k in keys) {

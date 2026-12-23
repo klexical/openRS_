@@ -3,7 +3,6 @@ package com.openrs.dash.ui
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import com.openrs.dash.data.DtcProgressCallback
-import com.openrs.dash.data.DtcResult
 import com.openrs.dash.data.DtcScanResult
 import com.openrs.dash.data.VehicleState
 
@@ -25,7 +24,6 @@ fun GaragePage(
     onScanDtcs: (suspend (DtcProgressCallback?) -> DtcScanResult)? = null,
     onClearDtcs: (suspend () -> Map<String, Boolean>)? = null,
     onRetryScanModule: (suspend (String) -> com.openrs.dash.data.DtcModuleRetry)? = null,
-    onFetchFreezeFrames: (suspend (List<DtcResult>) -> List<DtcResult>)? = null,
     onSendRawQuery: (suspend (Int, String, Long) -> com.openrs.dash.can.RawReply?)? = null,
     requestCaptureOn: Boolean = false,
     onRequestCapture: ((Boolean) -> Boolean)? = null,
@@ -40,7 +38,6 @@ fun GaragePage(
         onScanDtcs = onScanDtcs,
         onClearDtcs = onClearDtcs,
         onRetryScanModule = onRetryScanModule,
-        onFetchFreezeFrames = onFetchFreezeFrames,
         onSendRawQuery = onSendRawQuery,
         requestCaptureOn = requestCaptureOn,
         onRequestCapture = onRequestCapture,

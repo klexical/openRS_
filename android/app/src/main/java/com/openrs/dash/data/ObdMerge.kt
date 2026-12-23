@@ -8,12 +8,16 @@ import com.openrs.dash.can.CanDecoder
  * so the copy's other fields can be older than the live ones: a second reply parsed before the first one's merge still
  * holds the first one's old value. Every stamped field is therefore taken only when this reply stamped it — see
  * [carried] — and its value and its stamp always come from the same reply (#226, #223, #271, and every other polled field:
- * `ObdSnapshotMergeTest`). A field no decoder writes is never taken from a reply. The TPMS sensor IDs carry no stamp and
- * keep the sentinel rule. Freshness stamps merge per key.
+ * `ObdSnapshotMergeTest`). A field no decoder writes is never taken from a reply. Sensor mappings follow the same rule.
+ * Freshness stamps merge per key.
  */
 object ObdMerge {
     /** Prefix of every drive-mode stamp key — all written by CanDecoder.stampFresh only (#252); OBD never stamps one. */
     private const val DRIVE_MODE_KEYS = "driveMode"
+    private val eventTags = listOf("shortFuelTrim", "longFuelTrim") + KnockCapture.KR_TAGS
+    private val canOnly = CanDecoder.canStampTags + StartStop.TAG + CanDecoder.ESC_REPORT_TICK_TAG
+    private fun polledKey(tag: String) = tag !in canOnly && tag != VehicleState.READINGS_ID &&
+        !tag.startsWith(DRIVE_MODE_KEYS) && !tag.startsWith(CanDecoder.ESC_FRAME_PREFIX)
 
     /**
      * Whether the reply decoded [tag]. The reply is a copy of the live-state snapshot, and a decode gives its tag a number
@@ -28,8 +32,42 @@ object ObdMerge {
         return incoming > (current.decodeSeq[tag] ?: 0L)
     }
 
-    fun merge(current: VehicleState, obd: VehicleState): VehicleState =
-        current.copy(
+    fun merge(current: VehicleState, obd: VehicleState): VehicleState {
+        // Only 0x280B stamps a tyre temperature. The mapping may have changed while its
+        // callback waited on Main. Reject that complete report, including its stamps.
+        fun lostWheel(tag: String, parsedId: Long, currentId: Long) =
+            carried(tag, current, obd) && (parsedId != currentId || !current.hasUniqueTpmsSensor(parsedId))
+        if (lostWheel("tireTempLF", obd.tpmsSensorIdLF, current.tpmsSensorIdLF) ||
+            lostWheel("tireTempRF", obd.tpmsSensorIdRF, current.tpmsSensorIdRF) ||
+            lostWheel("tireTempRR", obd.tpmsSensorIdRR, current.tpmsSensorIdRR) ||
+            lostWheel("tireTempLR", obd.tpmsSensorIdLR, current.tpmsSensorIdLR)) return current
+        val rdu = carried("rduTempC", current, obd)
+        val tip = carried("tipActualKpa", current, obd)
+        val map = carried(MapF40b.TAG, current, obd)
+        val target = carried("tipDesiredKpa", current, obd)
+        val duty = carried("wgdcDesired", current, obd)
+        val actualAngle = carried("etcAngleActual", current, obd)
+        val desiredAngle = carried("etcAngleDesired", current, obd)
+        val prior = current.controlReceipts
+        val reply = obd.controlReceipts
+        var events = prior.eventElapsedNanos
+        for (tag in eventTags) {
+            if (carried(tag, current, obd)) {
+                events = reply.obdElapsedNanos?.let { events + (tag to it) } ?: (events - tag)
+            }
+        }
+        return current.copy(
+            controlReceipts = if (rdu || tip || map || target || duty || actualAngle || desiredAngle ||
+                    events !== prior.eventElapsedNanos) prior.copy(
+                eventElapsedNanos = events,
+                rduReceiptNanos = if (rdu) reply.obdNanos else prior.rduReceiptNanos,
+                tipElapsedNanos = if (tip) reply.obdElapsedNanos else prior.tipElapsedNanos,
+                mapElapsedNanos = if (map) reply.obdElapsedNanos else prior.mapElapsedNanos,
+                targetElapsedNanos = if (target) reply.obdElapsedNanos else prior.targetElapsedNanos,
+                dutyElapsedNanos = if (duty) reply.obdElapsedNanos else prior.dutyElapsedNanos,
+                actualAngleElapsedNanos = if (actualAngle) reply.obdElapsedNanos else prior.actualAngleElapsedNanos,
+                desiredAngleElapsedNanos = if (desiredAngle) reply.obdElapsedNanos else prior.desiredAngleElapsedNanos,
+            ) else prior,
             calcLoad = if (carried("calcLoad", current, obd)) obd.calcLoad else current.calcLoad,
             shortFuelTrim = if (carried("shortFuelTrim", current, obd)) obd.shortFuelTrim else current.shortFuelTrim,
             longFuelTrim = if (carried("longFuelTrim", current, obd)) obd.longFuelTrim else current.longFuelTrim,
@@ -38,39 +76,39 @@ object ObdMerge {
             commandedAfr = if (carried("commandedAfr", current, obd)) obd.commandedAfr else current.commandedAfr,
             o2Voltage = if (carried("o2Voltage", current, obd)) obd.o2Voltage else current.o2Voltage,
             afrSensor1 = if (carried("afrSensor1", current, obd)) obd.afrSensor1 else current.afrSensor1,
+            manifoldChargeTempC = if (carried("manifoldChargeTempC", current, obd)) obd.manifoldChargeTempC else current.manifoldChargeTempC,
             chargeAirTempC = if (carried("chargeAirTempC", current, obd)) obd.chargeAirTempC else current.chargeAirTempC,
             octaneAdjustRatio = if (carried("octaneAdjustRatio", current, obd)) obd.octaneAdjustRatio else current.octaneAdjustRatio,
             catalyticTempC = if (carried("catalyticTempC", current, obd)) obd.catalyticTempC else current.catalyticTempC,
             afrActual = if (carried("afrActual", current, obd)) obd.afrActual else current.afrActual,
             afrDesired = if (carried("afrDesired", current, obd)) obd.afrDesired else current.afrDesired,
             lambdaActual = if (carried("lambdaActual", current, obd)) obd.lambdaActual else current.lambdaActual,
-            etcAngleActual = if (carried("etcAngleActual", current, obd)) obd.etcAngleActual else current.etcAngleActual,
-            etcAngleDesired = if (carried("etcAngleDesired", current, obd)) obd.etcAngleDesired else current.etcAngleDesired,
-            tipActualKpa = if (carried("tipActualKpa", current, obd)) obd.tipActualKpa else current.tipActualKpa,
-            tipDesiredKpa = if (carried("tipDesiredKpa", current, obd)) obd.tipDesiredKpa else current.tipDesiredKpa,
-            wgdcDesired = if (carried("wgdcDesired", current, obd)) obd.wgdcDesired else current.wgdcDesired,
+            etcAngleActual = if (actualAngle) obd.etcAngleActual else current.etcAngleActual,
+            etcAngleDesired = if (desiredAngle) obd.etcAngleDesired else current.etcAngleDesired,
+            tipActualKpa = if (tip) obd.tipActualKpa else current.tipActualKpa,
+            tipDesiredKpa = if (target) obd.tipDesiredKpa else current.tipDesiredKpa,
+            wgdcDesired = if (duty) obd.wgdcDesired else current.wgdcDesired,
             vctIntakeAngle = if (carried("vctIntakeAngle", current, obd)) obd.vctIntakeAngle else current.vctIntakeAngle,
             vctExhaustAngle = if (carried("vctExhaustAngle", current, obd)) obd.vctExhaustAngle else current.vctExhaustAngle,
             oilLifePct = if (carried("oilLifePct", current, obd)) obd.oilLifePct else current.oilLifePct,
             ignCorrCyl1 = if (carried("ignCorrCyl1", current, obd)) obd.ignCorrCyl1 else current.ignCorrCyl1,
             ignCorrCyl2 = if (carried("ignCorrCyl2", current, obd)) obd.ignCorrCyl2 else current.ignCorrCyl2,
             ignCorrCyl3 = if (carried("ignCorrCyl3", current, obd)) obd.ignCorrCyl3 else current.ignCorrCyl3,
-            ignCorrCyl4 = if (carried("ignCorrCyl4", current, obd)) obd.ignCorrCyl4 else current.ignCorrCyl4,
+            pcm03EfRaw = if (carried("pcm03EfRaw", current, obd)) obd.pcm03EfRaw else current.pcm03EfRaw,
             tirePressLF = if (carried("tirePressLF", current, obd)) obd.tirePressLF else current.tirePressLF,
             tirePressRF = if (carried("tirePressRF", current, obd)) obd.tirePressRF else current.tirePressRF,
             tirePressLR = if (carried("tirePressLR", current, obd)) obd.tirePressLR else current.tirePressLR,
             tirePressRR = if (carried("tirePressRR", current, obd)) obd.tirePressRR else current.tirePressRR,
-            // The TPMS sample time (#232): a newly decoded reply refreshes it even for an equal pressure; an unrelated or
-            // older reply carries a time ≤ the live one and can't move it back
-            tpmsLastUpdate = maxOf(current.tpmsLastUpdate, obd.tpmsLastUpdate),
+            // The latest pressure reply by decode order (#232), including after a wall-clock correction.
+            tpmsLastUpdate = if (carried("tpmsLastUpdate", current, obd)) obd.tpmsLastUpdate else current.tpmsLastUpdate,
             tireTempLF = if (carried("tireTempLF", current, obd)) obd.tireTempLF else current.tireTempLF,
             tireTempRF = if (carried("tireTempRF", current, obd)) obd.tireTempRF else current.tireTempRF,
             tireTempLR = if (carried("tireTempLR", current, obd)) obd.tireTempLR else current.tireTempLR,
             tireTempRR = if (carried("tireTempRR", current, obd)) obd.tireTempRR else current.tireTempRR,
-            tpmsSensorIdLF = if (obd.tpmsSensorIdLF >= 0) obd.tpmsSensorIdLF else current.tpmsSensorIdLF,
-            tpmsSensorIdRF = if (obd.tpmsSensorIdRF >= 0) obd.tpmsSensorIdRF else current.tpmsSensorIdRF,
-            tpmsSensorIdRR = if (obd.tpmsSensorIdRR >= 0) obd.tpmsSensorIdRR else current.tpmsSensorIdRR,
-            tpmsSensorIdLR = if (obd.tpmsSensorIdLR >= 0) obd.tpmsSensorIdLR else current.tpmsSensorIdLR,
+            tpmsSensorIdLF = if (carried("tpmsSensorIdLF", current, obd)) obd.tpmsSensorIdLF else current.tpmsSensorIdLF,
+            tpmsSensorIdRF = if (carried("tpmsSensorIdRF", current, obd)) obd.tpmsSensorIdRF else current.tpmsSensorIdRF,
+            tpmsSensorIdRR = if (carried("tpmsSensorIdRR", current, obd)) obd.tpmsSensorIdRR else current.tpmsSensorIdRR,
+            tpmsSensorIdLR = if (carried("tpmsSensorIdLR", current, obd)) obd.tpmsSensorIdLR else current.tpmsSensorIdLR,
             odometerKm   = if (carried("odometerKm", current, obd)) obd.odometerKm else current.odometerKm,
             batterySoc   = if (carried("batterySoc", current, obd)) obd.batterySoc else current.batterySoc,
             batteryTempC = if (carried("batteryTempC", current, obd)) obd.batteryTempC else current.batteryTempC,
@@ -79,7 +117,7 @@ object ObdMerge {
             batteryCurrentA = if (carried("batteryCurrentA", current, obd)) obd.batteryCurrentA else current.batteryCurrentA,
             // Negative advance is valid (#205): only the −99 "not received" sentinel keeps the current value
             sparkAdvance = if (carried("sparkAdvance", current, obd)) obd.sparkAdvance else current.sparkAdvance,
-            rduTempC     = if (carried("rduTempC", current, obd)) obd.rduTempC else current.rduTempC,
+            rduTempC     = if (rdu) obd.rduTempC else current.rduTempC,
             awdClutchTempL = if (carried("awdClutchTempL", current, obd)) obd.awdClutchTempL else current.awdClutchTempL,
             awdClutchTempR = if (carried("awdClutchTempR", current, obd)) obd.awdClutchTempR else current.awdClutchTempR,
             // A decoded 0 is a reading (#226: 0 Nm, a zero demand, a pump at 0 A) — taken by stamp, never by value
@@ -108,13 +146,13 @@ object ObdMerge {
                 current.genericValues + obd.genericValues.filterKeys { carried(it, current, obd) }
             else current.genericValues,
             lamps = Lamps.merged(current.lamps, obd.lamps),     // IPC lamps: reply, else live; SRS: live only (CAN)
-            // Freshness stamps from markFresh()/putGeneric() — previously dropped here,
-            // which left every OBD field without a stamp (UI read them as STALE).
-            // Drive-mode and ESC-frame provenance keys, and the launch-control stamps (#289), are CAN-only and partly signalled by ABSENCE (#252, #125): an OBD reply carries the
-            // snapshot it was parsed against, so they are never taken from it — the live state's set is kept exactly
-            fieldLastUpdateMs = VehicleState.mergeStamps(current.fieldLastUpdateMs,
-                obd.fieldLastUpdateMs.filterKeys { !it.startsWith(DRIVE_MODE_KEYS) && !it.startsWith(CanDecoder.ESC_FRAME_PREFIX) &&
-                    it !in LaunchControl.CAN_TAGS }),
-            decodeSeq = VehicleState.mergeStamps(current.decodeSeq, obd.decodeSeq),
+            // Receipt time belongs to the winning decode, even if the phone clock moved back.
+            // Ignore every other stamp in this reply's snapshot, including CAN-only provenance
+            // keys where absence matters (#252, #125, #289).
+            fieldLastUpdateMs = current.fieldLastUpdateMs + obd.fieldLastUpdateMs.filterKeys {
+                carried(it, current, obd) && polledKey(it)
+            },
+            decodeSeq = VehicleState.mergeStamps(current.decodeSeq, obd.decodeSeq.filterKeys(::polledKey)),
         )
+    }
 }

@@ -1,11 +1,14 @@
 package com.openrs.dash.diagnostics
 
 import com.openrs.dash.BuildConfig
+import com.openrs.dash.data.dutyLabel
 import com.openrs.dash.data.DriveBookmarkEntity
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.speedReadingKph
 import com.openrs.dash.data.rpmReading
+import com.openrs.dash.data.hasWgdcSeries
+import com.openrs.dash.data.wgdcReading
 import com.openrs.dash.data.gearReading
 import com.openrs.dash.data.throttleReading
 import com.openrs.dash.data.lateralGReading
@@ -69,7 +72,7 @@ internal object DriveExportBuilder {
      *  [com.openrs.dash.data.FuelUsed] read only a level above 0 as a reading. */
     private fun receivedFuelPct(pct: Double): Double? = pct.takeIf { it > 0.0 }
 
-    /** A polled scalar with the −1 sentinel (TPMS pressure, WGDC when not fresh at the point); 0 is a reading. */
+    /** A polled scalar with the −1 sentinel (TPMS pressure); 0 is a reading. */
     private fun receivedPolled(v: Double): Double? = v.takeIf { it >= 0.0 }
 
     /** TIP actual / desired, kPa absolute: the recorder writes 0.0 when no fresh decode is at the point. */
@@ -180,6 +183,7 @@ internal object DriveExportBuilder {
      * temperatures, TIP actual / desired and WGDC.
      */
     fun buildCsv(points: List<DrivePointEntity>, hasGps: Boolean = true, oilPtuMapping: String? = null): String = buildString {
+        val hasDuty = points.hasWgdcSeries()
         appendLine("# openrs_csv_v2 oil_ptu_mapping=${oilPtuMappingValue(oilPtuMapping)}")
         appendLine(
             "timestamp_ms,lat,lng,speed_kph,rpm,gear,boost_psi," +
@@ -209,10 +213,10 @@ internal object DriveExportBuilder {
                 "${field(receivedTempC(pt.rduTempC), "%.1f")}," +
                 "${field(receivedTempC(pt.ptuTempC), "%.1f")}," +
                 "${field(receivedFuelPct(pt.fuelLevelPct), "%.1f")}," +
-                "${field(receivedPolled(pt.tirePressLF), "%.1f")}," +
-                "${field(receivedPolled(pt.tirePressRF), "%.1f")}," +
-                "${field(receivedPolled(pt.tirePressLR), "%.1f")}," +
-                "${field(receivedPolled(pt.tirePressRR), "%.1f")}," +
+                "${field(receivedPolled(pt.tirePressLF), "%.2f")}," +
+                "${field(receivedPolled(pt.tirePressRF), "%.2f")}," +
+                "${field(receivedPolled(pt.tirePressLR), "%.2f")}," +
+                "${field(receivedPolled(pt.tirePressRR), "%.2f")}," +
                 "${field(receivedTempC(pt.tireTempLF), "%.1f")}," +
                 "${field(receivedTempC(pt.tireTempRF), "%.1f")}," +
                 "${field(receivedTempC(pt.tireTempLR), "%.1f")}," +
@@ -230,7 +234,8 @@ internal object DriveExportBuilder {
                 "${pt.isRaceReady}," +
                 "${field(receivedAbsKpa(pt.tipActualKpa), "%.2f")}," +
                 "${field(receivedAbsKpa(pt.boostTargetKpa), "%.2f")}," +
-                "${field(receivedPolled(pt.wgdcPct), "%.1f")}," +
+                // Preserve both bytes across import. Rounding to 1 decimal could turn a value below 95% into a warning.
+                "${if (hasDuty) pt.wgdcReading()?.toString().orEmpty() else ""}," +
                 "${pt.boostSource ?: ""}," +
                 "${pt.baroKpa?.let { "%.1f".format(Locale.ROOT, it) } ?: ""}," +
                 "${pt.mapKpa?.let { "%.0f".format(Locale.ROOT, it) } ?: ""}," +
@@ -240,21 +245,24 @@ internal object DriveExportBuilder {
     }
 
     /**
-     * Knock events table CSV. One row per captured KR retard event.
-     * v2 (rc.5): trailing `cylinder` column (1-4; 0 = legacy row, cylinder 1 only).
+     * Legacy research table. Neither the cylinder nor the scale of a candidate row is verified (#824).
+     * v2 (rc.5): `cylinder` column (1–3, 0 = legacy cylinder 1). Old 0x03EF rows remain in storage only (#222).
+     * An empty string means there is no table to include in the archive.
      */
     fun buildKnockCsv(events: List<com.openrs.dash.data.KnockEventEntity>): String = buildString {
+        if (events.none { it.cylinder != 4 }) return@buildString
         appendLine("# openrs_knock_csv_v2")
         appendLine("timestamp_ms,kr_deg,rpm,boost_psi,iat_c,throttle_pct,gear_est,lat,lng,cylinder,boost_source")
         events.forEach { ev ->
+            if (ev.cylinder == 4) return@forEach  // #222: withdrawn attribution, including previously saved drives
             appendLine(
                 "${ev.timestamp}," +
                 "${"%.2f".format(Locale.ROOT, ev.krDeg)}," +
-                "${ev.rpm}," +
+                "${ev.rpm.takeIf { it >= 0 }?.toString().orEmpty()}," +
                 "${if (ev.boostSource == "NONE") "" else "%.2f".format(Locale.ROOT, ev.boostPsi)}," +
                 "${field(receivedTempC(ev.iatC), "%.1f")}," +             // empty when no intake temperature was received (#750)
                 "${"%.1f".format(Locale.ROOT, ev.throttlePct)}," +
-                "${ev.gearEst}," +
+                "${ev.gearEst.takeIf { it > 0 }?.toString().orEmpty()}," +
                 "${ev.lat?.let { "%.6f".format(Locale.ROOT, it) } ?: ""}," +
                 "${ev.lng?.let { "%.6f".format(Locale.ROOT, it) } ?: ""}," +
                 "${ev.cylinder}," +
@@ -315,14 +323,18 @@ internal object DriveExportBuilder {
             appendLine("  Fuel Trims  : STFT ${pct(drive.avgStftPct)}  LTFT ${pct(drive.avgLtftPct)}  (${drive.trimSamples} warm samples)")
         }
         drive.pullCount?.let { total ->
-            val knocked = drive.knockPullCount ?: 0
-            val pct = if (total > 0) " (${"%.0f".format(java.util.Locale.ROOT, knocked * 100.0 / total)}%)" else ""
-            appendLine("  Knock Pulls : $knocked of $total WOT pulls with KR > 0$pct")
+            // #824: the legacy threshold counts samples during pulls, not confirmed ECU events.
+            val sampled = drive.knockPullCount?.takeIf { it in 0..total }
+            val pulls = sampled?.let { "$it of $total WOT pulls with research samples" }
+                ?: "$total WOT pulls, research count unavailable"
+            appendLine("  Ignition    : $pulls. Knock not checked.")
+            appendLine("  Research only. Signal identity, units and cylinder assignments are unverified.")
+            appendLine("  Stored historical counts may include withdrawn 0x03EF samples. The CSV excludes them.")
         }
         com.openrs.dash.data.BoostSweepStats.from(points)?.let { bs ->
             appendLine("  Boost Sweep : avg Δ ${"%+.1f".format(java.util.Locale.ROOT, bs.avgDeltaPsi)} PSI, worst ${"%.1f".format(java.util.Locale.ROOT, bs.worstDeltaPsi)} PSI${bs.worstRpm?.let { " @ $it rpm" } ?: ""}, " +
-                "WGDC max ${"%.0f".format(java.util.Locale.ROOT, bs.maxWgdc)}%" +
-                (bs.avgWgdcAtPeak?.let { ", ${"%.0f".format(java.util.Locale.ROOT, it)}% at peak" } ?: ""))
+                "WGDC max ${bs.maxWgdc?.let { dutyLabel(it) } ?: "unavailable"}" +
+                (bs.avgWgdcAtPeak?.let { ", ${dutyLabel(it)} at peak" } ?: ""))
             for (g in bs.byGear) {
                 appendLine("    Gear ${g.gear}    : peak TIP ≈${"%.1f".format(java.util.Locale.ROOT, g.peakBoostPsi)} PSI ${if (g.baroMeasured) "vs measured baro" else "vs std atmosphere"}, avg Δ ${"%+.1f".format(java.util.Locale.ROOT, g.avgDeltaPsi)} PSI (${g.samples} samples)")
             }
@@ -400,15 +412,9 @@ internal object DriveExportBuilder {
             if (ff != null) {
                 val ffObj = JSONObject().apply {
                     put("recordNumber", ff.recordNumber)
-                    val entries = org.json.JSONArray()
-                    for (e in ff.entries) {
-                        entries.put(JSONObject().apply {
-                            put("did", "0x%04X".format(e.did))
-                            put("label", e.label)
-                            put("value", e.value)
-                        })
-                    }
-                    put("entries", entries)
+                    put("identifierCount", ff.identifierCount)
+                    put("dataLength", ff.dataLength)
+                    put("entries", JSONArray()) // No verified snapshot layout. Keep opaque bytes local.
                 }
                 obj.put("freezeFrame", ffObj)
             }
@@ -453,6 +459,7 @@ internal object DriveExportBuilder {
             // #229: which 0x0F8 bytes oil / PTU came from — present only when saved with the drive; absent = unknown
             drive.oilPtuMapping?.let { put("oilPtuMapping", it) }
             put("fuelUsedL", drive.fuelUsedL)
+            drive.fuelSpanKm?.let { put("fuelSpanKm", it) }
             put("tags", drive.tags)
             // T5A: fuel economy averages
             if (drive.avgFuelL100km > 0) put("avgFuelL100km", drive.avgFuelL100km)
@@ -531,8 +538,8 @@ internal object DriveExportBuilder {
                 put("avgDeltaPsi", bs.avgDeltaPsi)
                 put("worstDeltaPsi", bs.worstDeltaPsi)
                 bs.worstRpm?.let { put("worstRpm", it) }   // left out when that point had no current RPM (#722)
-                put("maxWgdcPct", bs.maxWgdc)
-                put("wgdcSaturated", bs.wgdcSaturated)
+                put("maxWgdcPct", bs.maxWgdc ?: JSONObject.NULL)
+                put("wgdcSaturated", bs.wgdcSaturated ?: JSONObject.NULL)
                 put("loadedSamples", bs.sampleCount)
                 bs.avgWgdcAtPeak?.let { put("avgWgdcAtPeakPct", it) }
                 put("byGear", JSONArray().apply {
@@ -619,8 +626,8 @@ internal object DriveExportBuilder {
                     put("lat", bm.lat)
                     put("lng", bm.lng)
                     put("label", bm.label)
-                    put("speedKph", bm.speedKph)
-                    put("rpm", bm.rpm)
+                    put("speedKph", bm.speedKph.takeIf { it >= 0 } ?: JSONObject.NULL)
+                    put("rpm", bm.rpm.takeIf { it >= 0 } ?: JSONObject.NULL)
                     // no boost: bookmarks store no source (#207), so a value couldn't be named
                 })
             }
@@ -651,7 +658,7 @@ internal object DriveExportBuilder {
                     put("type", if (run.zeroTo100Ms != null) "0-100" else "0-60")
                     put("timeMs", run.zeroTo60Ms)
                     if (run.zeroTo100Ms != null) put("timeTo100Ms", run.zeroTo100Ms)
-                    if (run.launchRpm > 0) put("launchRpm", run.launchRpm)
+                    run.launchRpmReading()?.let { put("launchRpm", it) }
                     // no boost: perf_runs store no source (#207) — shown on PERF with its source, not exported
                     if (run.densityAltFt != null) put("densityAltFt", run.densityAltFt)
                     if (run.ambientTempC > -90) put("ambientTempC", run.ambientTempC)

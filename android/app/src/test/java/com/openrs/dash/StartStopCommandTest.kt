@@ -234,4 +234,16 @@ class StartStopCommandTest {
         assertEquals(StartStopCommand.Outcome.Unsupported,
             StartStopCommand.execute(null, false, { vs }, connectionId = { gen }, clock = { wall() }, supported = { true }))
     }
+
+    @Test fun queuedSwitchFlipDoesNotConfirmStartStop() = runTest {
+        wall()
+        frame(false)
+        val queuedAt = System.nanoTime()
+        launch {
+            delay(50)
+            val next = CanDecoder.decode(0x2D8, byteArrayOf(0x80.toByte(), 0), vs)!!
+            vs = CanDecoder.stampFresh(0x2D8, vs, next, wall(), queuedAt)
+        }
+        assertTrue(run(Api(), on = false) is StartStopCommand.Outcome.NotConfirmed)
+    }
 }

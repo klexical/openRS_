@@ -24,6 +24,8 @@ import kotlinx.coroutines.CompletableDeferred
  */
 class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
     class Request internal constructor(val did: Int, val sentAtMs: Long) {
+        internal val submittedNanos = System.nanoTime()
+        internal fun eligible(receivedNanos: Long?) = receivedNanos == null || receivedNanos - submittedNanos > 0L
         /** Completed when a final reply (positive, or an NRC attributed to it) arrives. */
         val reply = CompletableDeferred<Unit>()
         /**
@@ -39,7 +41,8 @@ class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
     }
 
     private val outstanding = ArrayDeque<Request>()
-    private val lapsed = ArrayDeque<Int>()            // DIDs of unanswered requests, oldest first
+    // Retain the submission boundary after a lapse. Old buffered answers must remain ineligible.
+    private val lapsed = ArrayDeque<Request>()
     private var evicted = false                       // a request was dropped unresolved (queue cap)
 
     /** [did] is being written to the bus at [nowMs]; [withdraw] it if the write fails. */
@@ -57,22 +60,22 @@ class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
      * A positive reply echoed [did]: its oldest waiting request is answered — or, if none is waiting, a lapsed one (a
      * late answer). False = neither (unsolicited, or an evicted request's).
      */
-    @Synchronized fun positive(did: Int): Boolean {
-        val i = outstanding.indexOfFirst { it.did == did }
+    @Synchronized fun positive(did: Int, receivedNanos: Long? = null): Boolean {
+        val i = outstanding.indexOfFirst { it.did == did && it.eligible(receivedNanos) }
         if (i >= 0) {
             outstanding.removeAt(i).finish()
-            outstanding.lastOrNull { it.did == did }?.paced?.complete(Unit)
+            outstanding.lastOrNull { it.did == did && it.eligible(receivedNanos) }?.paced?.complete(Unit)
             return true
         }
-        val j = lapsed.indexOf(did)
+        val j = lapsed.indexOfFirst { it.did == did && it.eligible(receivedNanos) }
         if (j >= 0) { lapsed.removeAt(j); return true }
         return false
     }
 
     /** `7F 22 78` (response pending): which request it belongs to isn't said — every waiting request keeps waiting. */
-    @Synchronized fun pending(nowMs: Long) {
+    @Synchronized fun pending(nowMs: Long, receivedNanos: Long? = null) {
         prune(nowMs)
-        outstanding.forEach { it.awaitingFinal = true }
+        outstanding.forEach { if (it.eligible(receivedNanos)) it.awaitingFinal = true }
     }
 
     /**
@@ -80,11 +83,12 @@ class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
      * for different DIDs, or an unanswered (lapsed / evicted) request may still be answering — ambiguous, it must not
      * count against any of them.
      */
-    @Synchronized fun negative(nowMs: Long): Int? {
+    @Synchronized fun negative(nowMs: Long, receivedNanos: Long? = null): Int? {
         prune(nowMs)
-        if (evicted || lapsed.isNotEmpty()) return null
-        val first = outstanding.firstOrNull() ?: return null
-        if (outstanding.any { it.did != first.did }) return null
+        if (evicted || lapsed.any { it.eligible(receivedNanos) }) return null
+        // A buffered NRC may answer a poll but cannot belong to a more recent probe.
+        val first = outstanding.firstOrNull()?.takeIf { it.eligible(receivedNanos) } ?: return null
+        if (outstanding.any { it.eligible(receivedNanos) && it.did != first.did }) return null
         outstanding.removeFirst().finish()
         return first.did
     }
@@ -93,16 +97,23 @@ class PcmRequestLedger(private val maxAgeMs: Long = 2_000L) {
     @Synchronized fun outstandingRequests(): List<Request> = outstanding.toList()
 
     /** DIDs that may own a reply at [nowMs], lapsed first (diagnostics for an ambiguous NRC). */
-    @Synchronized fun waiting(nowMs: Long): List<Int> { prune(nowMs); return lapsed.toList() + outstanding.map { it.did } }
+    @Synchronized fun waiting(nowMs: Long, receivedNanos: Long? = null): List<Int> {
+        prune(nowMs)
+        return lapsed.filter { it.eligible(receivedNanos) }.map { it.did } +
+            outstanding.filter { it.eligible(receivedNanos) }.map { it.did }
+    }
 
     /** True while an earlier request is unresolved (lapsed or evicted): NRCs are charged to nobody. */
-    @Synchronized fun unresolved(nowMs: Long): Boolean { prune(nowMs); return evicted || lapsed.isNotEmpty() }
+    @Synchronized fun unresolved(nowMs: Long, receivedNanos: Long? = null): Boolean {
+        prune(nowMs)
+        return evicted || lapsed.any { it.eligible(receivedNanos) }
+    }
 
     @Synchronized fun clear() { outstanding.clear(); lapsed.clear(); evicted = false }
 
     private fun prune(nowMs: Long) {
         val expired = outstanding.filter { !it.awaitingFinal && nowMs - it.sentAtMs > maxAgeMs }
-        expired.forEach { outstanding.remove(it); lapsed.addLast(it.did) }
+        expired.forEach { outstanding.remove(it); lapsed.addLast(it) }
         if (lapsed.size > MAX_TRACKED) { while (lapsed.size > MAX_TRACKED) lapsed.removeFirst(); evicted = true }
     }
 

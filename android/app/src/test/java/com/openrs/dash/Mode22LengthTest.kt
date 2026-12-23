@@ -40,10 +40,11 @@ class Mode22LengthTest {
         assertNull(pcm(0x03, 0x62, 0x04, 0x62, 0x00, 0x00, 0x00, 0x00))
     }
 
-    @Test fun `control - a one-byte value in a PCI 04 reply still decodes - WGDC 0x0462`() {
-        val vs = pcm(0x04, 0x62, 0x04, 0x62, 0x40, 0x00, 0x00, 0x00)
-        assertEquals(50.0, vs!!.wgdcDesired, 1e-9)                               // 0x40 × 100 / 128
-        assertTrue(vs.fieldLastUpdateMs.containsKey("wgdcDesired"))
+    @Test fun `one declared byte is enough for IAT2 but cannot refresh a wastegate command`() {
+        val vs = pcm(0x04, 0x62, 0x03, 0xCA, 0x40, 0x00, 0x00, 0x00)
+        assertEquals(24.0, vs!!.manifoldChargeTempC, 0.0)
+        assertTrue(vs.fieldLastUpdateMs.containsKey("manifoldChargeTempC"))
+        assertNull(pcm(0x04, 0x62, 0x04, 0x62, 0x40, 0x00, 0x00, 0x00))
     }
 
     @Test fun `control - a complete two-byte reply with padding decodes exactly - 0x0304`() {

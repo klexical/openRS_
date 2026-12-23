@@ -19,7 +19,8 @@ The facts use a fixed vocabulary only, so no text from the screen reaches the ru
                             checkable, focused and clickable attributes (1 true, 0 false, - absent), read from the
                             node itself (s) or its parent (p: the node is Compose's fake child), and the number of
                             nodes with its description
-With a density (the large-font passes, #293 / #508), two more facts, from the app's text nodes, window by window:
+With a density (the large-font passes, #293 / #508), also report the app's visible TRIP controls and text faults:
+  tripcontrols=<list|none>  visible PAUSE, RESUME and STOP labels with enabled 48 dp targets above the TRIP tab
   textfaults=<n>            the number of pairs of the app's texts that are drawn over each other (overlap: more than
                             2 dp each way) or run together on one line (under 3 dp apart, half a line high in common),
                             as TextFitAudit (the Robolectric screenshot tests) judges them: texts under different
@@ -85,6 +86,30 @@ def ancestry(node, parent, package):
                                         1 if cur.get("content-desc") else 0, relation(cur, node)))
         cur = parent.get(cur)
     return ">".join(out)
+
+
+def trip_controls(nodes, parent, package, dpi, tab):
+    """Only the preview's known labels. A clipped TextView can still report its entire string."""
+    bar = box(tab) if tab is not None else None
+    if not bar:
+        return "none"
+    target = int(48 * dpi / 160 + 0.5)
+    # The buttons use 13 sp. Even at the default scale a whole line needs at least that much height.
+    line = int(13 * dpi / 160)
+    found = []
+    for n in nodes:
+        name = n.get("text")
+        if name not in ("PAUSE", "RESUME", "STOP") or n.get("package") != package or n.get("enabled") != "true":
+            continue
+        control = n if n.get("clickable") == "true" else parent.get(n)
+        if (control is None or control.get("package") != package or control.get("clickable") != "true"
+                or control.get("enabled") != "true" or relation(control, n) not in ("in", "same")):
+            continue
+        l, t, r, b = box(control)
+        x, y, right, bottom = box(n)
+        if min(r - l, b - t) >= target and b <= bar[1] and min(right - x, bottom - y) >= line:
+            found.append(name)
+    return ",".join(sorted(found)) or "none"
 
 
 def text_faults(root, parent, package, dpi):
@@ -219,6 +244,7 @@ def main(argv):
     print("tabflags=%s" % (" ".join("%s:%s:%d" % (t, flags[t], seen[t]) for t in TABS if t in flags) or "none"))
     print("tabtree=%s" % (" ".join("%s:%s" % (t, tree[t]) for t in TABS if t in tree) or "none"))
     if dpi is not None:
+        print("tripcontrols=%s" % trip_controls(nodes, parent, package, dpi, tabnode.get("TRIP")))
         faults = text_faults(root, parent, package, dpi)
         print("textfaults=%d" % len(faults))
         print("textfaultat=%s" % (" ".join("%s@%d,%d,%d,%d+%d,%d,%d,%d" % ((k,) + a + b) for k, a, b in faults[:6]) or "none"))

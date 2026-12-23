@@ -136,7 +136,7 @@ class BoostSweepStatsTest {
             pt(6000, 200.0, 200.0, wgdc = 71.2)
         )
         val s = BoostSweepStats.from(pts)
-        assertEquals(88.5, s!!.maxWgdc, 0.01)
+        assertEquals(88.5, requireNotNull(s!!.maxWgdc), 0.01)
     }
 
     // ── rc.5 (#184): freshness sentinels ─────────────────────────────────────
@@ -167,14 +167,18 @@ class BoostSweepStatsTest {
             pt(4500, 248.0, 250.0, wgdc = 62.5)
         )
         val stats = BoostSweepStats.from(pts)!!
-        assertEquals(62.5, stats.maxWgdc, 1e-9)
-        assertTrue(!stats.wgdcSaturated)
+        assertEquals(62.5, requireNotNull(stats.maxWgdc), 1e-9)
+        assertEquals(false, stats.wgdcSaturated)
     }
 
     @Test
-    fun `all wgdc sentinels yield zero max, not negative`() {
+    fun `no WGDC reading means unknown maximum and saturation`() {
         val stats = BoostSweepStats.from(listOf(pt(4000, 245.0, 250.0, wgdc = -1.0)))!!
-        assertEquals(0.0, stats.maxWgdc, 1e-9)
+        assertNull(stats.maxWgdc)
+        assertNull(stats.wgdcSaturated)
+        val zero = BoostSweepStats.from(listOf(pt(4000, 245.0, 250.0, wgdc = 0.0)))!!
+        assertEquals(0.0, requireNotNull(zero.maxWgdc), 1e-9)
+        assertEquals(false, zero.wgdcSaturated)
     }
 
     // ── rc.6 (#175): WGDC at peak + boost by gear ────────────────────────────

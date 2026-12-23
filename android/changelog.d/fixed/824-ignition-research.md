@@ -1,0 +1,1 @@
+- **Ignition research** — Drive summaries no longer describe unverified ignition samples as confirmed knock. Export manifests identify research tables. ([#824](https://github.com/klexical/openRS_/issues/824))

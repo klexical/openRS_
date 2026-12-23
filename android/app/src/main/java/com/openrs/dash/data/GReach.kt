@@ -1,5 +1,6 @@
 package com.openrs.dash.data
 
+import com.openrs.dash.can.CanDecoder
 import androidx.compose.runtime.Immutable
 import kotlin.math.PI
 import kotlin.math.abs
@@ -33,12 +34,31 @@ data class GReach(
     val steerLeft: Float = 0f,
     val steerRight: Float = 0f,
 ) {
+    internal fun afterFrame(vs: VehicleState, id: Int?): GReach {
+        if (id == null) return updatedFrom(vs.lateralG, vs.longitudinalG, vs.yawRate, vs.steeringAngle)
+        if (id == CanDecoder.ID_STEERING) return updatedFrom(0.0, 0.0, 0.0, vs.steeringAngle, false)
+        val lateral = id == CanDecoder.ID_LAT_ACCEL
+        if (!lateral && id != CanDecoder.ID_LONG_ACCEL) return this
+        val receipts = vs.controlReceipts
+        val other = if (lateral) receipts.longitudinalMs else receipts.lateralMs
+        val otherNanos = if (lateral) receipts.longitudinalNanos else receipts.lateralNanos
+        val nanos = if (lateral) receipts.lateralNanos else receipts.longitudinalNanos
+        // Transport time survives collector stalls. Use decode time only for synchronous sources.
+        val paired = when {
+            nanos != null && otherNanos != null -> nanos - otherNanos in 0L..BoostRule.LINK_FRESH_MS * 1_000_000L
+            nanos == null && otherNanos == null && other != null -> vs.lastUpdate - other in 0L..BoostRule.LINK_FRESH_MS
+            else -> false
+        }
+        return updatedFrom(if (lateral || paired) vs.lateralG else 0.0, if (!lateral || paired) vs.longitudinalG else 0.0,
+            if (lateral) vs.yawRate else 0.0, 0.0, paired)
+    }
+
     /** This reach after one reading; this same instance when nothing grew. */
-    fun updatedFrom(lateralG: Double, longitudinalG: Double, yawRate: Double, steeringAngle: Double): GReach {
+    fun updatedFrom(lateralG: Double, longitudinalG: Double, yawRate: Double, steeringAngle: Double, paired: Boolean = true): GReach {
         val lat = lateralG.toFloat()
         val lon = longitudinalG.toFloat()
         if (!lat.isFinite() || !lon.isFinite()) return this
-        val combined = hypot(lat, lon)
+        val combined = if (paired) hypot(lat, lon) else 0f
         val yaw = abs(yawRate.toFloat()).takeIf { it.isFinite() } ?: 0f
         val steer = steeringAngle.toFloat().takeIf { it.isFinite() } ?: 0f
         val sector = sectorOf(lat, lon)

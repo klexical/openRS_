@@ -94,6 +94,7 @@ import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DriveThermalReview
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.DriveState
+import com.openrs.dash.data.PointGap
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.diagnostics.DiagnosticExporter
 import com.openrs.dash.diagnostics.ExportProgress
@@ -451,7 +452,9 @@ private fun TripPageContent(
     // While the replay covers the page, TalkBack must not reach the page under it (its texts read as if on screen)
     val replayShown = replayDrive != null && replayPoints.isNotEmpty()
     BoxWithConstraints(Modifier.fillMaxSize().then(if (replayShown) Modifier.clearAndSetSemantics {} else Modifier)) {
-    val liveMapH = if (isLive) liveMapHeight(maxHeight - navClearance - TRIP_PANEL_SWITCH_HEIGHT) else null
+    // In debug previews the sample banner can wrap. Let Column measure it and the panel switch first,
+    // then share the remaining space between the map and the HUD so the recording buttons stay visible.
+    val liveMapH = if (isLive && preview == null) liveMapHeight(maxHeight - navClearance - TRIP_PANEL_SWITCH_HEIGHT) else null
     Column(Modifier.fillMaxSize().background(Bg).padding(bottom = navClearance)) {
         // ── Map section ──────────────────────────────────────────────
         // pointerInput tracks touch state so the parent HorizontalPager
@@ -947,7 +950,8 @@ private fun LiveHud(
             val (amb, _) = temp("AMBIENT", vehicleState.ambientTempC, "ambientTempC")
             val (rdu, rduL) = temp("RDU", vehicleState.rduTempC, "rduTempC", prefs.rduWarnC, prefs.rduCritC)
             val (ptu, ptuL) = temp("PTU", vehicleState.ptuTempC, "ptuTempC", prefs.ptuWarnC, prefs.ptuCritC)
-            val hasFuel = vehicleState.fuelLevelPct > 0
+            val hasFuel = if (live) PointGap.liveFuel(vehicleState, boostClockMs) != null else vehicleState.fuelLevelPct > 0
+            val liveSpeed = PointGap.liveSpeed(vehicleState, boostClockMs)
             val fuelLow = hasFuel && vehicleState.fuelLevelPct < 10.0          // DRIVE "LOW FUEL" rule
             val fuel = Readout("FUEL", if (hasFuel) "%.0f%%".format(vehicleState.fuelLevelPct) else ph,
                 color = if (fuelLow && live) Warn else Color.Unspecified,
@@ -960,7 +964,7 @@ private fun LiveHud(
 
             // #802: the open drive's own figures as a fourth row (they were lines of the map's stats card). Altitude and
             // heading read the placeholder in a GPS gap and before the drive's first fix (#318)
-            val tripRow = if (driveState.isRecording) fixReadout(driveState, vehicleState.speedKph, prefs, boostClockMs).let { fix ->
+            val tripRow = if (driveState.isRecording) fixReadout(driveState, liveSpeed ?: 0.0, prefs, boostClockMs).let { fix ->
                 val dte = driveState.distanceToEmptyKm
                 listOf(
                     Readout("AVG SPEED", prefs.speed(driveState.avgSpeedKph).text),
@@ -976,9 +980,9 @@ private fun LiveHud(
             ReadoutGrid(
                 rows = listOf(
                     listOf(
-                        Readout("SPEED", if (live) "${prefs.displaySpeed(vehicleState.speedKph)} ${prefs.speedLabel}" else ph),
-                        Readout("RPM", if (live) "%.0f".format(vehicleState.rpm) else ph),
-                        Readout("GEAR", if (live) vehicleState.gearDisplay else ph),
+                        Readout("SPEED", liveSpeed?.let { "${prefs.displaySpeed(it)} ${prefs.speedLabel}" } ?: ph),
+                        Readout("RPM", PointGap.liveRpm(vehicleState, boostClockMs)?.let { "%.0f".format(it) } ?: ph),
+                        Readout("GEAR", PointGap.liveGear(vehicleState, boostClockMs) ?: ph),
                         // Value + the user's pressure unit; DAY reads the darker paint (actionInk) like the map labels.
                         com.openrs.dash.data.BoostSession.gauge(vehicleState, boostClockMs).let { b ->
                             Readout(com.openrs.dash.ui.liveGaugeLabel(b), if (live) b.gaugeKpa?.let { g -> prefs.displayGauge(g).let { (v, u) -> "$v $u" } } ?: ph else ph,

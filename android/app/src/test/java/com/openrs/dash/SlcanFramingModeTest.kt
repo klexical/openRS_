@@ -72,9 +72,23 @@ class SlcanFramingModeTest {
     @Test fun `a Z1-style stream decodes normally once the connection locks to timestamped`() = runTest {
         val vs = replay((0 until 20).map { ts(oil(if (it < 19) 70 else 80), it * 50) })
         assertEquals(80.0, vs.oilTempC, 0.0)
-        assertEquals(80.0, vs.session.peakOilTempC, 0.0)
+        assertEquals("#251 timestamped jumps also need confirmation", 70.0, vs.session.peakOilTempC, 0.0)
         assertEquals(framingEvents().toString(), 1, framingEvents().size)
         assertTrue(framingEvents().single().contains("timestamp"))
+        assertEquals(true, DiagnosticLogger.linkIntegrity.framingTimestamped)
+    }
+
+    @Test fun `a second timestamped report confirms the new peak`() = runTest {
+        // Force a shared wall-clock millisecond. Distinct transport receipts still corroborate.
+        val previous = DiagnosticLogger.sessionClock
+        val vs = try {
+            DiagnosticLogger.sessionClock = { DiagnosticLogger.sessionStartMs }
+            replay((0 until 21).map { ts(oil(if (it < 19) 70 else 80), it * 50) })
+        } finally {
+            DiagnosticLogger.sessionClock = previous
+        }
+        assertEquals(80.0, vs.oilTempC, 0.0)
+        assertEquals(80.0, vs.session.peakOilTempC, 0.0)
         assertEquals(true, DiagnosticLogger.linkIntegrity.framingTimestamped)
     }
 

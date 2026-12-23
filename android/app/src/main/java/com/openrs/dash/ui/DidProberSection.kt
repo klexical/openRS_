@@ -113,7 +113,16 @@ fun DidProberSection(
                             if (isSelected) accent.copy(0.5f) else Brd,
                             RoundedCornerShape(6.dp)
                         )
-                        .clickable(enabled = !probing) { selectedIdx = idx }
+                        .clickable(enabled = !probing) {
+                            if (!probing && selectedIdx != idx) {
+                                selectedIdx = idx
+                                scanEnd = null
+                                results.clear()
+                                progress = 0
+                                total = 0
+                                expanded = false
+                            }
+                        }
                         .heightIn(min = 44.dp)
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center
@@ -152,11 +161,13 @@ fun DidProberSection(
                     .clickable(enabled = canProbe) {
                         if (probing) return@clickable
                         val sendFn = onSendRawQuery ?: return@clickable
+                        val epoch = com.openrs.dash.service.CanDataService.link.connectionEpoch
                         probing = true
                         cancelled = false
                         scanEnd = null
                         results.clear()
                         progress = 0
+                        expanded = false
                         probeStartMs = System.currentTimeMillis()
 
                         val dids = generateCandidateDids(selectedModule)
@@ -167,7 +178,12 @@ fun DidProberSection(
                                 scanEnd = runDidProbeScan(
                                     selectedModule.id, requestId, responseId, dids,
                                     sendRawQuery = { id, frame, timeout ->
-                                        withContext(Dispatchers.IO) { sendFn(id, frame, timeout) }
+                                        withContext(Dispatchers.IO) {
+                                            if (epoch != com.openrs.dash.service.CanDataService.link.connectionEpoch) {
+                                                throw java.io.IOException(com.openrs.dash.diagnostics.QUERY_NOT_CONNECTED)
+                                            }
+                                            sendFn(id, frame, timeout)
+                                        }
                                     },
                                     stopRequested = { cancelled },
                                     onResult = { results.add(it); progress = results.size },

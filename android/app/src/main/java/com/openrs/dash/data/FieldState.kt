@@ -31,6 +31,7 @@ sealed class FieldState<out T> {
  * @param pollIntervalMs expected poll cycle for this field (ms)
  * @param staleFactor    how many poll intervals before a field is declared stale
  * @param expected       false if this field is known not to exist on this vehicle
+ * @param receiptAgeMs   optional age including suspend. A negative age means the clocks disagree.
  */
 fun <T> fieldState(
     value: T?,
@@ -39,12 +40,15 @@ fun <T> fieldState(
     pollIntervalMs: Long = 2_000L,
     staleFactor: Int = 2,
     expected: Boolean = true,
+    receiptAgeMs: Long? = null,
 ): FieldState<T> {
     if (!expected) return FieldState.Unavailable
     if (value == null || lastUpdateMs == null || lastUpdateMs <= 0L) {
         return FieldState.NotPolled
     }
-    val age = nowMs - lastUpdateMs
+    // A backward clock step makes this sample’s age unknown. Never show a negative age as live.
+    if (lastUpdateMs > nowMs || (receiptAgeMs != null && receiptAgeMs < 0L)) return FieldState.Unavailable
+    val age = maxOf(nowMs - lastUpdateMs, receiptAgeMs ?: 0L)
     val stalenessThreshold = pollIntervalMs * staleFactor
     return if (age <= stalenessThreshold) {
         FieldState.Available(value, lastUpdateMs)
