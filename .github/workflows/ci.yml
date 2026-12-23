@@ -20,11 +20,26 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
+        id: java
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
           cache: 'gradle'
+
+      # setup-java hashes the entire Gradle script set, so a non-dependency edit can miss a warm cache.
+      # Match setup-java's Ubuntu x64 cache paths/order exactly. Restore-only: Gradle still resolves
+      # this checkout's dependency graph, and setup-java alone saves the new exact key after success.
+      - name: Restore previous Gradle cache on exact miss
+        if: steps.java.outputs.cache-hit != 'true' && runner.os == 'Linux' && runner.arch == 'X64'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /home/runner/.gradle/caches
+            /home/runner/.gradle/wrapper
+          key: setup-java-Linux-x64-gradle-fallback-v1
+          restore-keys: |
+            setup-java-Linux-x64-gradle-
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -115,11 +130,26 @@ jobs:
           persist-credentials: false
 
       - name: Set up JDK 17
+        id: java
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
           cache: 'gradle'
+
+      # setup-java hashes the entire Gradle script set, so a non-dependency edit can miss a warm cache.
+      # Match setup-java's Ubuntu x64 cache paths/order exactly. Restore-only: Gradle still resolves
+      # this checkout's dependency graph, and setup-java alone saves the new exact key after success.
+      - name: Restore previous Gradle cache on exact miss
+        if: steps.java.outputs.cache-hit != 'true' && runner.os == 'Linux' && runner.arch == 'X64'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /home/runner/.gradle/caches
+            /home/runner/.gradle/wrapper
+          key: setup-java-Linux-x64-gradle-fallback-v1
+          restore-keys: |
+            setup-java-Linux-x64-gradle-
 
       - name: Run lint
         run: chmod +x gradlew && ./gradlew lint --no-daemon

@@ -5,6 +5,7 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/ci.yml':
         - 'actions/attest-build-provenance@v2'
+        - 'actions/cache@v4'
         - 'actions/checkout@v4'
         - 'actions/download-artifact@v4'
         - 'actions/setup-java@v4'
@@ -56,6 +57,11 @@ dependencies:
         commit: 'sha1-ce27ba3b4a9a139d9a20a4a07d69fabb52f1e5bc'
         owner_id: 44036562
         repo_id: 760701061
+    'actions/cache@v4':
+        ref: 'v4'
+        commit: 'sha1-0057852bfaa89a56745cba8c7296529d2fc39830'
+        owner_id: 44036562
+        repo_id: 215566462
     'actions/checkout@v4':
         ref: 'v4'
         commit: 'sha1-11d5960a326750d5838078e36cf38b85af677262'

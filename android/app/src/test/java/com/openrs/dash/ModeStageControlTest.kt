@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.can.EscCommand
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
@@ -38,6 +39,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 
 /**
@@ -366,8 +368,10 @@ class ModeStageControlTest {
         val live = OpenRSDashApp.instance.liveTelemetry
         live.showForTest(known.copy(escStatus = EscStatus.UNKNOWN))
         tap(a, "escButton_PARTIAL")
-        dispatcher.scheduler.advanceUntilIdle()
+        dispatcher.scheduler.runCurrent()
         val refusal = requireNotNull(snack.currentSnackbarData)
+        assertTrue(r.esc.isEmpty())
+        assertEquals("ESC state unknown — nothing sent", refusal.visuals.message)
         live.showForTest(known)
         tap(a, "escButton_PARTIAL")
         dispatcher.scheduler.runCurrent()
@@ -375,9 +379,22 @@ class ModeStageControlTest {
         refusal.dismiss()
         dispatcher.scheduler.runCurrent()
         idleFrames(200)
-        val stillBusy = disabled(a, "modeButton_TRACK")
-        dispatcher.scheduler.advanceUntilIdle()
-        assertTrue(stillBusy)
+        assertTrue(disabled(a, "modeButton_TRACK"))
+        // The command deadline reads Android elapsed time, not the coroutine scheduler. Draining only
+        // the latter spins forever in Robolectric. Advance both clocks together with a finite budget.
+        val window = EscCommand.windowMs(EscStatus.ON, EscStatus.PARTIAL)
+        var remaining = window
+        while (remaining > 0) {
+            val step = remaining.coerceAtMost(100L)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(step))
+            dispatcher.scheduler.advanceTimeBy(step)
+            dispatcher.scheduler.runCurrent()
+            remaining -= step
+        }
+        idleFrames(200)
+        assertFalse("the newer request releases at its deadline", disabled(a, "modeButton_TRACK"))
+        assertEquals("Adapter accepted ESC Sport, but the car reports ESC Normal", snack.currentSnackbarData?.visuals?.message)
+        assertEquals(listOf(EscStatus.PARTIAL.firmwareMode), r.esc)
     }
 
     @Test fun `closing before ESC dispatch records a single abandoned tap and sends nothing`() = withEventLog { h ->

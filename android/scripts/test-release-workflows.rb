@@ -707,7 +707,10 @@ check("actions.lock lists every remote action of every workflow under that workf
   why << "lockfile keys #{(locked.keys - keys).inspect} name no workflow" unless (locked.keys - keys).empty?
   files.zip(keys).each do |f, key|
     used = jobs(YAML.safe_load(File.read(f))).values.flat_map { |j| steps(j).map { |st| st['uses'] } }.compact
-    used = used.reject { |u| u.start_with?('./', 'docker://') }.uniq.sort
+    # gh actions-lock pins the official cache action's repository, including its restore-only subpath.
+    # Normalize only that reviewed subpath; other remote action refs still require exact lock coverage.
+    used = used.reject { |u| u.start_with?('./', 'docker://') }
+               .map { |u| u == 'actions/cache/restore@v4' ? 'actions/cache@v4' : u }.uniq.sort
     have = Array(locked[key]).sort
     why << "#{key}: uses #{used.inspect}, locked #{have.inspect}" unless used == have
     used.each do |u|
