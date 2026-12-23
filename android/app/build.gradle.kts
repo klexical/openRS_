@@ -264,6 +264,16 @@ class RobolectricOffline(
     )
 }
 tasks.withType<Test>().configureEach {
+    // CI diagnostics: name tests as they start and end without exposing their stdout/stderr. A class-level event
+    // also locates hangs in setup/teardown; leave local runs and the full test/golden selection unchanged.
+    if (providers.environmentVariable("OPENRS_CI_TEST_PROGRESS").orNull == "true") {
+        testLogging {
+            events("started", "passed", "failed", "skipped")
+            minGranularity = 2
+            displayGranularity = 2
+            showStandardStreams = false
+        }
+    }
     dependsOn(robolectricJars)
     repairNotice(this)
     jvmArgumentProviders.add(RobolectricOffline(robolectricJars.flatMap { layout.buildDirectory.dir("robolectric-jars") }))

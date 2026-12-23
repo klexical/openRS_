@@ -34,6 +34,10 @@ jobs:
 
       - name: Run unit tests
         id: unit-tests
+        # The full command normally finishes in minutes. Bound a stuck worker instead of waiting for the job limit.
+        timeout-minutes: 45
+        env:
+          OPENRS_CI_TEST_PROGRESS: 'true'
         # --continue: a failing variant doesn't stop the other one, so both report sets exist (the step still fails)
         run: ./gradlew test --no-daemon --continue
 
