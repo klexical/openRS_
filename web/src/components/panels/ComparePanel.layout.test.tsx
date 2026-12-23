@@ -64,3 +64,18 @@ describe('historical schema 4/5 fuel economy', () => {
     expect(getByRole('group', { name: 'Peak Speed' })).toBeDefined()
   })
 })
+
+it('a historical profile without any export metadata remains comparable without trusting economy', () => {
+  const old = structuredClone(drive)
+  old.id = 'bare'; old.name = 'Restored legacy profile'
+  delete (old as Partial<Session>).meta
+  old.trip!.summary.avgFuelEconomy = 1.04
+  const fresh = structuredClone(drive)
+  fresh.id = 'fresh'; fresh.name = 'Fresh profile'; fresh.trip!.summary.avgFuelEconomy = 10.4
+  useStore.setState(storeWithSessions([old, fresh], null, [old.id, fresh.id]))
+  const { getByText, getByRole } = render(<ComparePanel />)
+  expect(getByText(/Restored legacy profile:.*earlier Sapphire/)).toBeDefined()
+  const card = within(getByRole('group', { name: 'Fuel Economy' }))
+  expect(card.getByTestId('base').textContent).toBe('base: —')
+  expect(card.getByTestId('figure').textContent).toBe('10.4')
+})

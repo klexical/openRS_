@@ -27,7 +27,10 @@ vi.mock('recharts', async (importOriginal) => {
     ResponsiveContainer: ({ children }: { children: ReactNode }) => <>{children}</>,
     AreaChart: ({ data, children }: { data: Record<string, number | null>[]; children: ReactNode }) => {
       const areas = Children.toArray(children).filter((c) => isValidElement(c) && c.type === orig.Area) as ReactElement<{ stackId?: string }>[]
-      return <div data-testid="thermal-soak" data-stacked={areas.some((a) => !!a.props.stackId)} data-values={JSON.stringify(data)} />
+      const brush = Children.toArray(children).find(c => isValidElement(c) && c.type === orig.Brush) as ReactElement<{ startIndex?: number; endIndex?: number }> | undefined
+      const shown = brush?.props.startIndex != null && brush.props.endIndex != null
+        ? data.slice(brush.props.startIndex, brush.props.endIndex + 1) : data
+      return <div data-testid="thermal-soak" data-stacked={areas.some((a) => !!a.props.stackId)} data-values={JSON.stringify(shown)} />
     },
     LineChart: ({ data, children }: { data: Record<string, number | null>[]; children: ReactNode }) => {
       const { lines, peaks } = walk(children, { lines: [], peaks: [] })

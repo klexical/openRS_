@@ -541,7 +541,7 @@ async function fillIn(tx: IDBPTransaction<unknown, string[], 'readwrite'>, id: s
   if (filled.includes('profile')) {
     // A profile and its derived economy/bookmark readings have the incoming parser's provenance, not the first ZIP's.
     session.meta = { ...stored.meta }
-    if (incoming.meta.schema4ProfileParsed === true) session.meta.schema4ProfileParsed = true
+    if (incoming.meta?.schema4ProfileParsed === true) session.meta.schema4ProfileParsed = true
     else delete session.meta.schema4ProfileParsed
   }
   if (scanFill) {

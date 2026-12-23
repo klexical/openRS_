@@ -29,13 +29,13 @@ export function OverviewView() {
   const ranged = useMemo(() => summaryInRange(points, range, boostSource), [points, range, boostSource])
 
   if (state === 'being read' || state === 'read failed' || !session) return <div aria-busy="true" />
-  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion, session.trip ? session.meta : undefined, !!session.trip?.profile)
+  const schemaNote = exportSchemaNote(session.meta?.exportSchemaVersion, session.trip ? session.meta : undefined, !!session.trip?.profile)
   // the import's identity: the app and firmware that wrote it, a newer export than this Sapphire knows, Race Ready
   const about = (
     <div className="a-about">
       <p>
-        <span>App v{session.meta.appVersion}</span>
-        {session.meta.firmwareVersion !== 'unknown' && <span>Firmware {session.meta.firmwareVersion}</span>}
+        <span>{session.meta?.appVersion ? `App v${session.meta.appVersion}` : 'App version unknown'}</span>
+        {session.meta?.firmwareVersion && session.meta.firmwareVersion !== 'unknown' && <span>Firmware {session.meta.firmwareVersion}</span>}
         {points.some((p) => p.raceReady) && <span className="a-tag">Race Ready detected</span>}
       </p>
       {schemaNote && <p className="a-warn">{schemaNote}</p>}

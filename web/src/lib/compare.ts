@@ -204,6 +204,6 @@ export function resampleNormalized(points: NormalizedPoint[], bins: number | num
 
 /** Get a display-friendly short name for a session. */
 export function sessionShortName(session: Session): string {
-  const name = session.name
+  const name = session.name || 'Unnamed drive'
   return name.length > 25 ? name.slice(0, 22) + '...' : name
 }

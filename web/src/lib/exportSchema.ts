@@ -24,16 +24,18 @@ export function parseExportSchemaVersion(raw: unknown): number | undefined {
 }
 
 /** Compatibility note for a newer export or a prior parser with unverified schema 4/5 profile readings. */
-export function historicalProfileUnverified(meta: { exportSchemaVersion?: number; schema4ProfileParsed?: true }, hasProfile = false): boolean {
-  return (hasProfile || meta.exportSchemaVersion === 4 || meta.exportSchemaVersion === 5) && meta.schema4ProfileParsed !== true
+export function historicalProfileUnverified(meta: { exportSchemaVersion?: number; schema4ProfileParsed?: true } | undefined, hasProfile = false): boolean {
+  return (hasProfile || meta?.exportSchemaVersion === 4 || meta?.exportSchemaVersion === 5) && meta?.schema4ProfileParsed !== true
 }
 
 export function exportSchemaNote(version: number | undefined, provenance?: { schema4ProfileParsed?: true }, hasProfile = false): string | null {
-  if (provenance && historicalProfileUnverified({ ...provenance, exportSchemaVersion: version }, hasProfile)) {
-    const context = version === 4 || version === 5 ? `Export schema ${version}` : 'This stored profile'
-    return `${context} may have been imported by an earlier Sapphire: bookmark speed/RPM and fuel economy may be misread. A duplicate import does not replace stored data. If you choose to import afresh, first retain the original ZIP and record any edited name, tags and note; restoring a backup skips the matching fresh drive and does not recover these edits automatically.`
+  const notes: string[] = []
+  if (version !== undefined && version > KNOWN_EXPORT_SCHEMA_VERSION) {
+    notes.push(`Export schema ${version} is newer than this Sapphire knows (${KNOWN_EXPORT_SCHEMA_VERSION}): some values may be missing or misread`)
   }
-  return version !== undefined && version > KNOWN_EXPORT_SCHEMA_VERSION
-    ? `Export schema ${version} is newer than this Sapphire knows (${KNOWN_EXPORT_SCHEMA_VERSION}): some values may be missing or misread`
-    : null
+  if ((provenance || hasProfile) && historicalProfileUnverified({ ...provenance, exportSchemaVersion: version }, hasProfile)) {
+    const context = version === 4 || version === 5 ? `Export schema ${version}` : 'This stored profile'
+    notes.push(`${context} may have been imported by an earlier Sapphire: bookmark speed/RPM and fuel economy may be misread. A duplicate import does not replace stored data. If you choose to import afresh, first retain the original ZIP and record any edited name, tags and note; restoring a backup skips the matching fresh drive and does not recover these edits automatically.`)
+  }
+  return notes.length ? notes.join('. ') : null
 }

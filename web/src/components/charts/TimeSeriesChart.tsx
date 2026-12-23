@@ -1,3 +1,4 @@
+import { readingTooltip, repeatedReadingRows } from './readingTooltip'
 import { isolatedTemperatureDot } from './isolatedTemperatureDot'
 import { useState, useCallback, useMemo } from 'react'
 import {
@@ -83,11 +84,12 @@ export function TimeSeriesChart({
   const brushWindow = brushed ? indexWindow(xs, range) : null
   const rows = useMemo(() => (brushed || !range ? data : data.filter((_, i) => xs[i] >= range.from && xs[i] <= range.to)),
     [brushed, range, data, xs])
+  const repeated = useMemo(() => repeatedReadingRows(rows, xKey), [rows, xKey])
 
-  if (data.length === 0) {
+  if (data.length === 0 || (range && !xs.some(x => x >= range.from && x <= range.to))) {
     return (
       <div className="flex items-center justify-center h-[200px] text-dim text-sm font-mono">
-        No data
+        {range ? 'No data in this range' : 'No data'}
       </div>
     )
   }
@@ -130,6 +132,8 @@ export function TimeSeriesChart({
             width={45}
           />
           <Tooltip
+            filterNull={false}
+            content={props => readingTooltip(props, repeated, valueFormatter)}
             contentStyle={{
               backgroundColor: colors.surf,
               border: `1px solid ${colors.brd}`,

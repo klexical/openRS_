@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, cleanup, waitFor, act, fireEvent, screen, within } from '@testing-library/react'
+import { openDB } from 'idb'
 import type { Session } from './types/session'
 
 // #416 slice 3: a drive's page. Ticket 1: the page shows the drive its address names, read from the Drive library, from
@@ -71,6 +72,24 @@ beforeEach(() => {
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState(null, '', '/') })
+
+describe('legacy restored drives without export metadata', () => {
+  it.each([['engine', 'Boost control'], ['charts', 'More charts'], ['', 'Whole drive']])('opens the direct %s route of a v1 bare backup', async (view, text) => {
+    const bare = { id: 'bare', trip: drive('bare', 'unused').trip }
+    const db = await openDB('sapphire', 1, { upgrade(d) { d.createObjectStore('sessions', { keyPath: 'id' }) } })
+    await db.put('sessions', bare); db.close()
+    vi.resetModules()
+    const backup = await import('./lib/backup')
+    const storage = await import('./lib/storage')
+    const saved = await backup.makeBackup()
+    storage.closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await backup.restoreBackup(saved.blob)).toMatchObject({ added: 1 })
+    storage.closeStorage()
+    await boot(`#/drive/bare${view ? '/' + view : ''}`)
+    expect(await screen.findByRole('heading', { name: text }, { timeout: 3000 })).toBeInTheDocument()
+  })
+})
 
 describe('#416 ticket 1: the page shows the drive its address names, read from the Drive library', () => {
   it('from the list, from its address and after a reload: the same drive, in the page and in its view', async () => {

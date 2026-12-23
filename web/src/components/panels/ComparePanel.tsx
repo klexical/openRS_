@@ -92,11 +92,11 @@ export function ComparePanel() {
                 }}
               />
               <div className="flex-1 min-w-0">
-                <div className="text-sm font-mono text-frost truncate">{sess.name}</div>
+                <div className="text-sm font-mono text-frost truncate">{sess.name || 'Unnamed drive'}</div>
                 <div className="flex gap-3 text-[10px] font-mono text-dim uppercase mt-0.5">
-                  <span>{fmtDateShort(sess.importedAt)}</span>
+                  <span>{Number.isFinite(sess.importedAt) ? fmtDateShort(sess.importedAt) : 'Date unknown'}</span>
                   {sess.summary && <span>{sess.summary.distanceKm.toFixed(1)} km{estimateSuffix(sess.summary)}</span>}
-                  <span>v{sess.meta.appVersion}</span>
+                  <span>{sess.meta?.appVersion ? `v${sess.meta.appVersion}` : 'App version unknown'}</span>
                 </div>
               </div>
               {idx >= 0 && (
@@ -143,8 +143,8 @@ export function ComparePanel() {
             <p className="text-sm font-mono text-mid">{oilPtuNote(oilMappings[0])}</p>
           )}
           {compareSessions.map(s => {
-            const note = exportSchemaNote(s.meta.exportSchemaVersion, s.meta, !!s.trip?.profile)
-            return note ? <p key={s.id} className="text-sm font-mono text-mid">{s.name}: {note}</p> : null
+            const note = exportSchemaNote(s.meta?.exportSchemaVersion, s.meta, !!s.trip?.profile)
+            return note ? <p key={s.id} className="text-sm font-mono text-mid">{s.name || 'Unnamed drive'}: {note}</p> : null
           })}
           {/* KPI Deltas — show comparison against baseline */}
           {allDeltas.map((deltas, ci) => (

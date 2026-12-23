@@ -1,14 +1,15 @@
+import { readingTooltip, repeatedReadingRows } from './readingTooltip'
 import { isolatedTemperatureDot } from './isolatedTemperatureDot'
 import { useMemo } from 'react'
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip,
-  CartesianGrid, Legend,
+  CartesianGrid, Legend, Brush,
 } from 'recharts'
 import { colors, chartColors } from '../../styles/tokens'
 import type { TripPoint } from '../../types/session'
 import { useUnitFormatters } from '../../lib/format'
 import { unitChartRows } from '../../lib/units'
-import type { TimeRange } from '../../lib/selection'
+import { indexWindow, rangeOfIndices, type TimeRange } from '../../lib/selection'
 import { tempStackData } from '../../lib/readings'
 
 interface Props {
@@ -16,6 +17,8 @@ interface Props {
   syncId?: string
   /** Selected window in seconds from the original drive start. */
   range?: TimeRange | null
+  onRange?: (range: TimeRange | null) => void
+  onRangeDone?: () => void
 }
 
 const series = [
@@ -25,18 +28,22 @@ const series = [
   { key: 'ptuTempC', label: 'PTU', color: chartColors[3] },
 ] as const
 
-export function TempStackChart({ points, syncId, range = null }: Props) {
+export function TempStackChart({ points, syncId, range = null, onRange, onRangeDone }: Props) {
   const { unitSystem, tempUnit, tirePressUnit } = useUnitFormatters()
-  // Each temperature has its own baseline. Stacking would add unrelated sensor readings.
-  const data = useMemo(() => {
-    const rows = tempStackData(points)
-    return unitChartRows(range ? rows.filter(r => r.ts! >= range.from && r.ts! <= range.to) : rows, unitSystem, tirePressUnit)
-  }, [points, range, unitSystem, tirePressUnit])
+  // Every synchronized brush indexes the original rows. Use the same controlled brush on long drives;
+  // short drives have no brush and every chart consistently filters by elapsed time.
+  const rows = useMemo(() => unitChartRows(tempStackData(points), unitSystem, tirePressUnit), [points, unitSystem, tirePressUnit])
+  const xs = useMemo(() => rows.map(r => Number(r.ts)), [rows])
+  const brushed = rows.length > 100 && (syncId !== undefined || onRange !== undefined)
+  const brushWindow = brushed ? indexWindow(xs, range) : null
+  const selected = useMemo(() => range ? rows.filter(r => r.ts! >= range.from && r.ts! <= range.to) : rows, [range, rows])
+  const data = brushed ? rows : selected
+  const repeated = useMemo(() => repeatedReadingRows(data, 'ts'), [data])
 
-  if (data.length === 0) {
+  if (selected.length === 0) {
     return (
       <div className="flex items-center justify-center h-[200px] text-dim text-sm font-mono">
-        No temperature data
+        No temperature data in this range
       </div>
     )
   }
@@ -49,11 +56,11 @@ export function TempStackChart({ points, syncId, range = null }: Props) {
   }
 
   return (
-    <div className="rounded-lg border border-brd bg-surf2 p-3">
-      <ResponsiveContainer width="100%" height={240}>
-        {/* Recharts brush synchronization broadcasts indices into the original arrays.
-            A selected window is already sliced, so isolate it and remount rather than applying the indices twice. */}
-        <AreaChart key={range ? 'selected' : 'whole'} data={data} syncId={range ? undefined : syncId} syncMethod="value" margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+    <div className="rounded-lg border border-brd bg-surf2 p-3" onKeyUp={brushed ? (e) => {
+      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (e.target as Element).closest?.('.recharts-brush')) onRangeDone?.()
+    } : undefined}>
+      <ResponsiveContainer width="100%" height={240 + (brushed ? 30 : 0)}>
+        <AreaChart data={data} syncId={syncId} syncMethod="value" margin={{ top: 5, right: 10, left: 0, bottom: brushed ? 0 : 5 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={colors.brd} />
           <XAxis
             dataKey="ts"
@@ -71,6 +78,8 @@ export function TempStackChart({ points, syncId, range = null }: Props) {
             width={45}
           />
           <Tooltip
+            filterNull={false}
+            content={props => readingTooltip(props, repeated, v => `${Math.round(v)}${tempUnit}`)}
             contentStyle={{
               backgroundColor: colors.surf,
               border: `1px solid ${colors.brd}`,
@@ -102,6 +111,11 @@ export function TempStackChart({ points, syncId, range = null }: Props) {
               isAnimationActive={false}
             />
           ))}
+          {brushed && <Brush dataKey="ts" height={20} stroke={colors.accent} fill={colors.surf}
+            tickFormatter={fmtTime} travellerWidth={8}
+            startIndex={brushWindow?.startIndex} endIndex={brushWindow?.endIndex}
+            onChange={w => { if (w.startIndex != null && w.endIndex != null) onRange?.(rangeOfIndices(xs, w.startIndex, w.endIndex)) }}
+            onDragEnd={() => onRangeDone?.()} />}
         </AreaChart>
       </ResponsiveContainer>
     </div>

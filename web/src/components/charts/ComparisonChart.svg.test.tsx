@@ -45,6 +45,40 @@ describe('isolated temperature readings', () => {
     await waitFor(() => expect(container.querySelectorAll('circle.isolated-temperature')).toHaveLength(1))
   })
 
+  it('shows actual zero and gap at the same elapsed coordinate in the Compare tooltip', async () => {
+    const drive = session('a', [0, 1000, 1000, 1000, 1000, 2000], [-99, -99, 0, 0, -99, -99])
+    const { container } = render(<ComparisonChart sessions={[drive]} dataKey="coolantC" label="Coolant" />)
+    await waitFor(() => expect(container.querySelectorAll('circle.isolated-temperature')).toHaveLength(1))
+    const x = Number(container.querySelector('circle.isolated-temperature')!.getAttribute('cx'))
+    const wrapper = container.querySelector('.recharts-wrapper') as HTMLElement
+    Object.defineProperties(wrapper, { offsetWidth: { value: 960 }, offsetHeight: { value: 200 } })
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 960, bottom: 200, width: 960, height: 200, toJSON: () => ({}) })
+    fireEvent.mouseMove(wrapper, { clientX: x, clientY: 90 })
+    await waitFor(() => {
+      const tooltip = container.querySelector('.recharts-tooltip-wrapper')!
+      expect(tooltip.textContent).toContain('50% through session')
+      expect(tooltip.textContent).toMatch(/a\s*:\s*0.*missing/i)
+    })
+  })
+
+  it.each(['thermal', 'tyre'])('retains coincident readings and gaps in the %s chart tooltip', async chart => {
+    const times = [0, 1, 1, 1, 100]
+    const values = [null, null, 0, null, null]
+    const points = times.map((ts, i) => ({ ts: ts * 1000, coolantC: values[i] ?? -99, oilTempC: -99, ptuTempC: -99, rduTempC: -99 })) as TripPoint[]
+    const data = times.map((ts, i) => ({ ts, tireTempLR: values[i] }))
+    const { container } = render(chart === 'thermal'
+      ? <TempStackChart points={points} />
+      : <TimeSeriesChart data={data} series={[{ key: 'tireTempLR', label: 'LR', color: '#111' }]} />)
+    await waitFor(() => expect(container.querySelectorAll('circle.isolated-temperature')).toHaveLength(1))
+    const x = Number(container.querySelector('circle.isolated-temperature')!.getAttribute('cx'))
+    const wrapper = container.querySelector('.recharts-wrapper') as HTMLElement
+    Object.defineProperties(wrapper, { offsetWidth: { value: 960 }, offsetHeight: { value: 200 } })
+    vi.spyOn(wrapper, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 960, bottom: 200, width: 960, height: 200, toJSON: () => ({}) })
+    fireEvent.mouseMove(wrapper, { clientX: x, clientY: 90 })
+    await waitFor(() => expect(container.querySelector('.recharts-tooltip-wrapper')?.textContent)
+      .toMatch(chart === 'thermal' ? /Coolant\s*:\s*0°C.*missing/i : /LR\s*:\s*0.*missing/i))
+  })
+
   it('keeps a zero when a different drive repeats that timestamp', async () => {
     const a = session('a', [0, 499000, 500000, 501000, 1000000], [-99, -99, 0, -99, -99])
     const b = session('b', [0, 500000, 500000, 1000000], [90, 90, 90, 90])
@@ -75,7 +109,7 @@ describe('isolated temperature readings', () => {
     }
   })
 
-  it('keeps Thermal Soak selected points when another mounted chart synchronizes brush indices', async () => {
+  it.each([false, true])('keeps Thermal Soak selected points and synchronized cursor (Soak initiates=%s)', async soakInitiates => {
     const points = Array.from({ length: 110 }, (_, ts) => ({ ts: ts * 1000,
       coolantC: ts === 51 ? 0 : -99, oilTempC: -99, ptuTempC: -99, rduTempC: -99 })) as TripPoint[]
     const data = points.map((_, ts) => ({ ts, rpm: 1000 + ts }))
@@ -85,7 +119,19 @@ describe('isolated temperature readings', () => {
     </>
     const { rerender, getByTestId } = render(renderPair(null))
     rerender(renderPair({ from: 50, to: 52 }))
-    await waitFor(() => expect(getByTestId('soak').querySelectorAll('.isolated-temperature')).toHaveLength(1))
+    const soak = getByTestId('soak')
+    await waitFor(() => expect(soak.querySelectorAll('.isolated-temperature')).toHaveLength(1))
+    const markerX = Number(soak.querySelector('circle.isolated-temperature')!.getAttribute('cx'))
+    const other = getByTestId('brush-source')
+    const source = (soakInitiates ? soak : other).querySelector('.recharts-wrapper')!
+    const receiver = soakInitiates ? other : soak
+    const ticks = Array.from(receiver.querySelectorAll('.recharts-cartesian-grid-vertical line'), el => Number(el.getAttribute('x1')))
+    const expectedX = soakInitiates ? (Math.min(...ticks) + Math.max(...ticks)) / 2 : markerX
+    const cursorX = () => Number(receiver.querySelector('.recharts-tooltip-cursor')?.getAttribute('d')?.match(/^M([\d.]+)/)?.[1] ?? NaN)
+    fireEvent.keyDown(source, { key: 'ArrowRight' })
+    await waitFor(() => expect(Number.isFinite(cursorX())).toBe(true))
+    fireEvent.keyDown(source, { key: 'ArrowRight' })
+    await waitFor(() => expect(cursorX()).toBeCloseTo(expectedX, 2))
   })
 
   it.each([100, 101, 110])('TripPanel retains Thermal Soak readings and restores full drive around brush threshold %i', async length => {
@@ -131,6 +177,19 @@ describe('isolated temperature readings', () => {
     await waitFor(() => expect(Number.isFinite(cursorX(temp))).toBe(true))
     fireEvent.keyDown(source, { key: 'ArrowRight' })
     await waitFor(() => expect(cursorX(temp)).toBeCloseTo(middleX, 2))
+  })
+
+  it('a selected interval containing no recorded sample never falls back to showing the whole drive', () => {
+    const points = Array.from({ length: 110 }, (_, i) => ({ ts: i * 100000, coolantC: 90,
+      oilTempC: -99, ptuTempC: -99, rduTempC: -99 })) as TripPoint[]
+    const data = points.map((_, i) => ({ ts: i * 100, coolantC: 90 }))
+    const { getByText } = render(<>
+      <TempStackChart points={points} syncId="empty-range" range={{ from: 10, to: 20 }} />
+      <TimeSeriesChart data={data} series={[{ key: 'coolantC', label: 'Coolant', color: '#111' }]}
+        syncId="empty-range" range={{ from: 10, to: 20 }} onRange={() => {}} />
+    </>)
+    expect(getByText('No temperature data in this range')).toBeInTheDocument()
+    expect(getByText('No data in this range')).toBeInTheDocument()
   })
 
   it('Thermal Soak hides an isolated reading outside the selected elapsed range', async () => {

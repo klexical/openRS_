@@ -1,3 +1,4 @@
+import { readingTooltip, repeatedReadingRows } from './readingTooltip'
 import { isolatedTemperatureDot } from './isolatedTemperatureDot'
 import { useMemo, useState, useCallback } from 'react'
 import {
@@ -66,6 +67,7 @@ export function ComparisonChart({ sessions, dataKey, label, yFormatter, unitSyst
     return { chartData: rows, seriesInfo: info }
   }, [times, resampled, sessions, dataKey, unitSystem])
 
+  const repeated = useMemo(() => repeatedReadingRows(chartData, 't'), [chartData])
   if (chartData.length === 0) return null
 
   return (
@@ -89,6 +91,8 @@ export function ComparisonChart({ sessions, dataKey, label, yFormatter, unitSyst
             width={45}
           />
           <Tooltip
+            filterNull={false}
+            content={props => readingTooltip(props, repeated)}
             contentStyle={{
               backgroundColor: colors.surf,
               border: `1px solid ${colors.brd}`,

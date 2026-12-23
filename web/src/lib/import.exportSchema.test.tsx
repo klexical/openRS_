@@ -403,6 +403,23 @@ describe('manifest identity fields of the wrong type', () => {
 })
 
 describe('future version', () => {
+  it('a historical future-schema profile retains both the newer-schema and the historical parser warning', async () => {
+    const s = await importZip(await file(withManifestVersion(dirFiles(LEGACY_DRIVE), String(FUTURE))))
+    expect(s.trip?.profile).toBeDefined()
+    const fresh = exportSchemaNote(s.meta.exportSchemaVersion, s.meta, true)
+    expect(fresh).toContain(`Export schema ${FUTURE} is newer than this Sapphire knows`)
+    expect(fresh).not.toContain('earlier Sapphire')
+    delete s.meta.schema4ProfileParsed // saved by a previous parser
+    const older = exportSchemaNote(s.meta.exportSchemaVersion, s.meta, true)
+    expect(older).toContain(`Export schema ${FUTURE} is newer than this Sapphire knows`)
+    expect(older).toContain('earlier Sapphire')
+    useStore.setState(storeWithSessions([s], s.id))
+    const { container } = render(<OverviewView />)
+    expect(container.textContent).toContain(`Export schema ${FUTURE} is newer than this Sapphire knows`)
+    expect(container.textContent).toContain('earlier Sapphire')
+  })
+
+
   it('imports the same, records the number and says so', async () => {
     const files = dirFiles(LEGACY_DRIVE)
     const without = await importZip(await file(files))
