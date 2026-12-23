@@ -69,16 +69,16 @@ class WebSocketSlcanTransport(
     override suspend fun readReceivedLine(): ReceivedLine? = withContext(Dispatchers.IO) {
         val input = inp ?: return@withContext null
         val output = out ?: return@withContext null
-        nextLine(input, output)?.let { ReceivedLine(it) }
+        nextLine(input, output)
     }
 
     /** One WS message = one line. An overlong one is refused and counted; the next message starts clean. */
-    private fun nextLine(input: InputStream, output: OutputStream): String? {
+    private fun nextLine(input: InputStream, output: OutputStream): ReceivedLine? {
         while (true) {
-            val (opcode, payload) = readWsFrame(input, output) ?: return null
+            val (opcode, payload, receipt) = readWsFrame(input, output) ?: return null
             if (opcode == 0x8) return null  // close frame
             val line = payload.toString(Charsets.UTF_8).trimEnd()
-            if (line.length <= MAX_SLCAN_LINE_CHARS) return line
+            if (line.length <= MAX_SLCAN_LINE_CHARS) return receipt.line(line)
             DiagnosticLogger.countOverlongLine()
         }
     }
@@ -166,7 +166,32 @@ class WebSocketSlcanTransport(
         return buf
     }
 
-    private fun readWsFrame(inp: InputStream, out: OutputStream): Pair<Int, ByteArray>? {
+    private data class Frame(val opcode: Int, val payload: ByteArray, val receipt: LineReceipt)
+
+    /** Header and mask bytes carry no adapter data. Keep the first payload read across socket refills,
+     * even if the final CR arrives after a command. A lone leading LF belongs to the preceding CRLF. */
+    private fun readPayload(inp: InputStream, opcode: Int, length: Int, mask: ByteArray?): Frame {
+        val payload = ByteArray(length)
+        var first: LineReceipt? = null
+        var offset = 0
+        while (offset < length) {
+            val count = inp.read(payload, offset, length - offset)
+            if (count < 0) throw IOException("Stream closed")
+            if (count == 0) continue
+            if (first == null) {
+                val leadingLf = offset == 0 && count == 1 &&
+                    (payload[0].toInt() xor (mask?.get(0)?.toInt() ?: 0)) == 0x0A
+                if (!leadingLf) first = LineReceipt()
+            }
+            offset += count
+        }
+        if (mask != null) {
+            for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+        }
+        return Frame(opcode, payload, first ?: LineReceipt())
+    }
+
+    private fun readWsFrame(inp: InputStream, out: OutputStream): Frame? {
         while (true) {
             val b0 = inp.read(); if (b0 == -1) return null
             val b1 = inp.read(); if (b1 == -1) return null
@@ -187,30 +212,16 @@ class WebSocketSlcanTransport(
                         DiagnosticLogger.countOverlongLine()
                         throw IOException("WS frame too large: $bigLen bytes")
                     }
-                    val mask64 = if (masked) readExactly(inp, 4) else null
-                    val payload64 = readExactly(inp, bigLen.toInt())
-                    if (mask64 != null) {
-                        for (i in payload64.indices) payload64[i] = (payload64[i].toInt() xor mask64[i % 4].toInt()).toByte()
-                    }
-                    when (opcode) {
-                        0x9 -> { sendWsPong(out, payload64); continue }
-                        0xA -> continue
-                        else -> return Pair(opcode, payload64)
-                    }
+                    bigLen.toInt()
                 }
                 else -> len
             }
 
-            val mask    = if (masked) readExactly(inp, 4) else null
-            val payload = readExactly(inp, len)
-            if (mask != null) {
-                for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
-            }
-
+            val frame = readPayload(inp, opcode, len, if (masked) readExactly(inp, 4) else null)
             when (opcode) {
-                0x9 -> { sendWsPong(out, payload); continue }
+                0x9 -> { sendWsPong(out, frame.payload); continue }
                 0xA -> continue
-                else -> return Pair(opcode, payload)
+                else -> return frame
             }
         }
     }

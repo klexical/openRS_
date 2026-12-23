@@ -14,7 +14,7 @@ import com.openrs.dash.can.CanDecoder
 object ObdMerge {
     /** Prefix of every drive-mode stamp key — all written by CanDecoder.stampFresh only (#252); OBD never stamps one. */
     private const val DRIVE_MODE_KEYS = "driveMode"
-    private val eventTags = listOf("shortFuelTrim", "longFuelTrim") + KnockCapture.KR_TAGS
+    private val eventTags = listOf("shortFuelTrim", "longFuelTrim", "rduTempC") + KnockCapture.KR_TAGS
     private val canOnly = CanDecoder.canStampTags + StartStop.TAG + CanDecoder.ESC_REPORT_TICK_TAG
     private fun polledKey(tag: String) = tag !in canOnly && tag != VehicleState.READINGS_ID &&
         !tag.startsWith(DRIVE_MODE_KEYS) && !tag.startsWith(CanDecoder.ESC_FRAME_PREFIX)

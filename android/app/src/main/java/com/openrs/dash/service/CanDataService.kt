@@ -36,6 +36,7 @@ import com.openrs.dash.can.WiFiFirmwareApi
 import com.openrs.dash.data.DriveDatabase
 import com.openrs.dash.data.DtcScanRecord
 import com.openrs.dash.data.DtcScanResult
+import com.openrs.dash.data.KnockSessionLog
 import com.openrs.dash.data.LiveTelemetry
 import com.openrs.dash.data.SessionEntity
 import com.openrs.dash.data.VehicleState
@@ -921,8 +922,8 @@ class CanDataService : Service() {
         if (DemoMode.isActive) return   // late poll response after demo took over
         // Session knock log (#174) position only from the recording drive's own fix, at most 2 s old (#311): none outside
         // a drive, before its first fix or in a GPS gap
-        val loc = recorder().freshFix()
-        OpenRSDashApp.instance.liveTelemetry.onObdReply(obdState, loc?.latitude, loc?.longitude)
+        val position = KnockSessionLog.position { recorder().freshFix()?.let { it.latitude to it.longitude } }
+        OpenRSDashApp.instance.liveTelemetry.onObdReply(obdState, position)
     }
 
     /** The live-data work of connection job [gen] — frames, derived values, auto-record (see [LinkSession]). */

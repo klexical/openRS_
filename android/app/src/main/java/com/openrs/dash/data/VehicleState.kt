@@ -135,7 +135,9 @@ data class ControlReceipts(
     val boostElapsedNanos: Long? = null,
     val actualAngleElapsedNanos: Long? = null,
     val desiredAngleElapsedNanos: Long? = null,
-    /** Accepted Mode 22 fuel trim and ignition reports used by the recorder. */
+    /** The 0x2F0 intake reading remains independent of a pending coolant jump on the same frame. */
+    val intakeElapsedNanos: Long? = null,
+    /** Accepted Mode 22 fuel trim, RDU and ignition reports used by the recorder. */
     val eventElapsedNanos: Map<String, Long> = emptyMap(),
     /** Transport arrival of the winning 0x1E8A reply, retained across other OBD merges. */
     val rduReceiptNanos: Long? = null,
@@ -589,7 +591,11 @@ data class VehicleState(
             CanDecoder.RPM_TAG -> return rpmAgeMs(now, elapsedNow)
             CanDecoder.SPEED_TAG -> return speedAgeMs(now, elapsedNow)
             "fuelLevelPct" -> controlReceipts.fuelElapsedNanos
-            BoostRule.CAN_TAG -> controlReceipts.boostElapsedNanos
+            "oilTempC" -> controlReceipts.oilHistory?.elapsedNanos
+            "coolantTempC" -> controlReceipts.coolantHistory?.elapsedNanos
+            "ambientTempC" -> controlReceipts.ambientHistory?.elapsedNanos
+            "intakeTempC" -> controlReceipts.intakeElapsedNanos
+            "ptuTempC", BoostRule.CAN_TAG -> controlReceipts.boostElapsedNanos // same 0x0F8 frame
             else -> polledElapsedNanos(tag)
         }
         return receiptAgeMs(now, fieldLastUpdateMs[tag], elapsedNow, elapsedAt)

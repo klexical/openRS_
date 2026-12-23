@@ -2,6 +2,17 @@ package com.openrs.dash
 
 import android.location.Location
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.WindowRecomposerFactory
+import androidx.compose.ui.platform.WindowRecomposerPolicy
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ThreadContextElement
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
 import androidx.compose.ui.semantics.SemanticsActions
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.data.DriveDatabase
@@ -222,6 +233,85 @@ class TripHistoryExportTest {
             val savedSummary = files.entries.single { it.key.startsWith("drive_${saved}_") && "summary" in it.key }.value
             assertTrue(savedSummary, "Peak RPM    : 1200" in savedSummary && "IN PROGRESS" !in savedSummary)
             checkDrive(files, 0L, "drive_${id}_")
+        }
+    }
+
+    private fun savedDrive(name: String, secondsAgo: Int, latitude: Double, rpm: Int): Long {
+        val at = h.now - secondsAgo * 1000L
+        val id = h.dao.insertDrive(DriveEntity(startTime = at, endTime = at + 3000, name = name, peakRpm = rpm))
+        h.dao.insertPoints((1..2).map { n ->
+            DrivePointEntity(driveId = id, timestamp = at + n * 1000, lat = latitude,
+                lng = -0.1 + n / 1000.0, speedKph = 20.0, rpm = rpm)
+        })
+        return id
+    }
+
+    // Pause exactly the next IO launch from this composition. Subsequent Room reads stay free to finish.
+    private class ShareGate : ThreadContextElement<Unit>, AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<ShareGate>
+        val armed = AtomicBoolean()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        override fun updateThreadContext(context: CoroutineContext) {
+            if (context[ContinuationInterceptor] === Dispatchers.IO && armed.compareAndSet(true, false)) {
+                started.countDown()
+                release.await(15, TimeUnit.SECONDS)
+            }
+        }
+        override fun restoreThreadContext(context: CoroutineContext, oldState: Unit) = Unit
+    }
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, androidx.compose.ui.InternalComposeUiApi::class)
+    @Test fun delayedHistorySummaryShareCannotPickUpTheNextSummaryRoute() {
+        val gate = ShareGate()
+        savedDrive("First route", 10, 51.125, 2100)
+        savedDrive("Other route", 20, 67.625, 4100)
+        WindowRecomposerPolicy.withFactory(WindowRecomposerFactory { it.createLifecycleAwareWindowRecomposer(gate) }) {
+            TripUiProbe.with({
+                TripPage(rec.driveState.collectAsState().value, VehicleState(isConnected = true), UserPrefs(), settled = false)
+            }) {
+                tap("HISTORY")
+                tapNode(byDescription("Drive actions").first())
+                tap("SUMMARY")
+                check(windowWith("TELEMETRY") != null) { allTexts().toString() }
+                try {
+                    gate.armed.set(true)
+                    tap("SHARE")
+                    check(gate.started.await(3, TimeUnit.SECONDS)) { "SHARE did not enter IO" }
+                    tapNode(byDescription("Drive actions").last())
+                    tap("SUMMARY")
+                    check(windowWith("TELEMETRY") != null && "4100" in allTexts()) { allTexts().toString() }
+                } finally { gate.release.countDown() }
+                val zip = readZip("export")
+                val summary = zip.entries.single { "drive_summary_" in it.key }.value
+                assertTrue(summary, "Peak RPM    : 2100" in summary)
+                val route = zip.entries.single { it.key.endsWith(".gpx") }.value
+                assertTrue("Wrong route in the first summary: $route", "51.125" in route && "67.625" !in route)
+                assertTrue(zip.values.none { "67.625" in it })
+            }
+        }
+    }
+
+    @Test fun deletingOneSelectedDriveCannotSilentlyExportTheRest() {
+        savedDrive("First route", 10, 51.125, 2100)
+        val other = savedDrive("Other route", 20, 67.625, 4100)
+        TripUiProbe.with({
+            TripPage(rec.driveState.collectAsState().value, VehicleState(isConnected = true), UserPrefs(), settled = false)
+        }) {
+            tap("HISTORY")
+            val card = generateSequence(checkNotNull(nodeWithText("First route"))) { it.parent }
+                .first { it.config.contains(SemanticsActions.OnLongClick) }
+            card.config[SemanticsActions.OnLongClick].action!!.invoke()
+            settle()
+            tap("Other route")
+            check("2 SELECTED" in allTexts())
+            h.dao.deleteDrive(other)
+            settle()
+            check("Other route" !in allTexts() && "2 SELECTED" in allTexts()) { allTexts().toString() }
+            tap("EXPORT")
+            check(h.waitUntil { zips("batch").isNotEmpty() || DiagnosticExporter.exportProgress.value is ExportProgress.Error })
+            assertEquals("A partial batch must not be shared", 0, zips("batch").size)
+            assertTrue(DiagnosticExporter.exportProgress.value is ExportProgress.Error)
         }
     }
 }

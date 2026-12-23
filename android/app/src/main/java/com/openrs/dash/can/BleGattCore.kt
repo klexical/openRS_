@@ -308,6 +308,7 @@ class BleGattCore(
         val p = profile ?: throw WriteFailure.notSent("BLE not set up")
         val payload = frame.toByteArray(Charsets.ISO_8859_1)
         val max = mtu - 3                                       // ATT overhead
+        val writer = kotlin.coroutines.coroutineContext
         var outcome = WriteOutcome.SENT
         var offset = 0
         while (offset < payload.size) {
@@ -318,11 +319,12 @@ class BleGattCore(
             // SLCAN cannot be acted on until the terminating CR. At MTU 23 that is in part two.
             fun submitPart(): Boolean {
                 return l.writeWithBoundary(p.service, p.write, bytes, writeType) {
+                    writer.ensureActive() // cancellation while preparing this characteristic
                     if (end == payload.size) beforeSubmit()
                 }
             }
             val accepted = try {
-                kotlin.coroutines.coroutineContext.ensureActive()
+                writer.ensureActive()
                 if (offset == 0) CommandPermit.submit { submitPart() } else submitPart()
             } catch (e: Exception) {
                 if (offset > 0) {

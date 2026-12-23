@@ -70,10 +70,17 @@ data class DriveSnapshot(
     val first get() = drive
     val second get() = points
 
-    /** Captured with the recorder's summary. Both logs can advance before the ZIP is written. */
-    class LogCutoff {
-        val events = EventLog.positionCutoff()
-        val lastResearch = KnockSessionLog.events.value.lastOrNull()
+    /** START excludes everything already queued, even at an identical wall timestamp. */
+    internal class LogStart {
+        val events = EventLog.positionStart()
+        val lastResearch = KnockSessionLog.positionStart()
+    }
+
+    /** Capture the other edge with the active summary or final STOP, before either log advances again. */
+    class LogCutoff internal constructor(start: LogStart) {
+        val events = EventLog.positionCutoff(start.events)
+        val previousResearch = start.lastResearch
+        val lastResearch = KnockSessionLog.lastAdmitted
     }
 }
 
@@ -202,11 +209,13 @@ object DiagnosticExporter {
                 // Demo knock events are simulated — never exported as vehicle data.
                 if (sessionKnocks.isNotEmpty() && !com.openrs.dash.demo.DemoMode.isActive) {
                     // The research log spans drives too. Keep the observations, with the same position rule.
-                    // The session log appends immutable rows and evicts from the front. If the last
-                    // captured row is gone, none of the remaining positions can belong to this slice.
+                    // Rows append and roll off the front. An evicted lower marker precedes every retained
+                    // row. An evicted upper marker leaves no owned rows. Compare identity even for equal values.
+                    val before = sessionKnocks.indexOfLast { it === cutoff?.previousResearch }
                     val last = if (cutoff == null) sessionKnocks.lastIndex else sessionKnocks.indexOfLast { it === cutoff.lastResearch }
                     val events = sessionKnocks.mapIndexed { i, event ->
-                        if (i <= last && positions != null && event.timestamp in positions) event else event.copy(lat = null, lng = null)
+                        if (i > before && i <= last && positions != null && event.timestamp in positions) event
+                        else event.copy(lat = null, lng = null)
                     }
                     DriveExportBuilder.buildKnockCsv(events).takeIf { it.isNotEmpty() }?.let { csv ->
                         addEntry("drive_knock_session_$ts.csv", csv.toByteArray(Charsets.UTF_8))
@@ -247,7 +256,9 @@ object DiagnosticExporter {
     // ═══════════════════════════════════════════════════════════════════════════
 
     /** Resolve the sheet's selection on EXPORT. A car check needs no drive data. Called on IO. */
-    internal suspend fun shareHistoryDrive(ctx: Context, selected: DriveEntity, components: Set<ExportComponent>) {
+    internal suspend fun shareHistoryDrive(
+        ctx: Context, selected: DriveEntity, components: Set<ExportComponent> = ExportComponent.entries.toSet(),
+    ) {
         if (!holdsDrive(components)) {
             shareDrive(ctx, selected, emptyList(), components = components)
             return
@@ -257,9 +268,9 @@ object DiagnosticExporter {
     }
 
     /** Resolve every selection before opening the ZIP so a failed member never makes a partial batch. */
-    internal suspend fun shareHistoryDrives(ctx: Context, selected: List<DriveEntity>) {
-        val drives = selected.map {
-            val snapshot = historyDrive(it.id) ?: return
+    internal suspend fun shareHistoryDrives(ctx: Context, selectedIds: List<Long>) {
+        val drives = selectedIds.map { id ->
+            val snapshot = historyDrive(id) ?: return
             snapshot.drive to snapshot.points
         }
         shareDrives(ctx, drives)

@@ -316,7 +316,6 @@ private fun TripPageContent(
 
     // Post-drive summary sheet
     var summaryDrive by remember { mutableStateOf<DriveEntity?>(null) }
-    var summaryPoints by remember { mutableStateOf<List<DrivePointEntity>>(emptyList()) }
 
     // Drive comparison
     var compareA by remember { mutableStateOf<DriveEntity?>(null) }
@@ -336,6 +335,7 @@ private fun TripPageContent(
     // history row (summaryDrive) takes precedence; the queued one follows when that closes.
     val pendingSummary by recorder.pendingSummary.drive.collectAsState()
     val shownSummary = summaryDrive ?: pendingSummary
+    var summaryPoints by remember(shownSummary?.id) { mutableStateOf<List<DrivePointEntity>>(emptyList()) }
     LaunchedEffect(shownSummary?.id) {
         val id = shownSummary?.id ?: return@LaunchedEffect
         // Points for the time-series chart in the summary
@@ -706,10 +706,10 @@ private fun TripPageContent(
                         compareB = drive
                     }
                 },
-                onBatchExport = { selectedDrives ->
-                    if (selectedDrives.any { it.id < 0 }) return@DriveHistoryList
+                onBatchExport = { selectedIds ->
+                    if (selectedIds.any { it < 0 }) return@DriveHistoryList
                     scope.launch(Dispatchers.IO) {
-                        DiagnosticExporter.shareHistoryDrives(context, selectedDrives)
+                        DiagnosticExporter.shareHistoryDrives(context, selectedIds)
                     }
                 },
                 modifier = Modifier.weight(0.55f).fillMaxWidth()
@@ -730,10 +730,8 @@ private fun TripPageContent(
             onShare = {
                 if (drive.id < 0) { closeSummary(drive); return@DriveSummarySheet }   // preview: nothing exported
                 scope.launch(Dispatchers.IO) {
-                    val pts = summaryPoints.ifEmpty {
-                        DriveDatabase.getInstance(context).driveDao().getPoints(drive.id)
-                    }
-                    DiagnosticExporter.shareDrive(context, drive, pts)
+                    // The chart may belong to another sheet by the time IO runs.
+                    DiagnosticExporter.shareHistoryDrive(context, drive)
                 }
                 closeSummary(drive)
             },
@@ -1242,7 +1240,7 @@ private fun DriveHistoryList(
     onTagsChanged: (DriveEntity, String) -> Unit = { _, _ -> },
     onReplay: (DriveEntity) -> Unit = {},
     onCompare: (DriveEntity) -> Unit = {},
-    onBatchExport: (List<DriveEntity>) -> Unit = {}
+    onBatchExport: (List<Long>) -> Unit = {}
 ) {
     val accent = LocalThemeAccent.current
 
@@ -1264,8 +1262,9 @@ private fun DriveHistoryList(
                         Modifier.clip(RoundedCornerShape(6.dp))
                             .background(accent)
                             .clickable {
-                                val selected = drives.filter { it.id in multiSelected }
-                                if (selected.isNotEmpty()) onBatchExport(selected)
+                                // A refreshed history list may no longer contain every selection.
+                                // Resolve the complete selection before creating any archive.
+                                if (multiSelected.isNotEmpty()) onBatchExport(multiSelected.toList())
                                 multiSelectMode = false
                                 multiSelected.clear()
                             }

@@ -175,17 +175,17 @@ class BleFirmwareApi(
         // A failed send is a failed command, never an exception out of the Result contract: the UI launches have no
         // catch. BleGattCore throws IOException when a write is refused, fails or isn't acknowledged (#218 closes the
         // link then). Cancellation isn't an IOException — it still ends the caller.
+        val sender = kotlin.coroutines.coroutineContext
         var pending: PendingReply? = null
         try {
             transport.writeDiagnostic("AT+FRS=$key,$value\r") {
                 // A previous GATT operation may have held the writer while a stale answer arrived.
                 while (connection.commandResponseChannel.tryReceive().isSuccess) { }
-                if (connection.transport !== transport || !connection.isCurrentAttempt(attempt)) {
-                    throw WriteFailure.notSent("Adapter changed")
-                }
-                // Clock bookkeeping can run arbitrary code; do it *before* sampling the monotonic
-                // submission boundary, not after. The BLE link invokes this after characteristic preparation.
+                // GATT invokes this after preparing the characteristic, immediately before writeCharacteristic.
+                // Recheck the caller and car after clock bookkeeping, before opening the reply window.
                 val writtenAt = clock()
+                if (!CommandPermit.eligible(sender) || connection.transport !== transport ||
+                    !connection.isCurrentAttempt(attempt)) throw WriteFailure.notSent("Command no longer eligible")
                 pending = PendingReply(transport, attempt, System.nanoTime(), writtenAt)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {

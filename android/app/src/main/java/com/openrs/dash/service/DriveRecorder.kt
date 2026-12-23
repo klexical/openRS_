@@ -57,6 +57,7 @@ import com.openrs.dash.ui.UserPrefsStore
 import com.openrs.dash.ui.sample
 import com.openrs.dash.ui.TempAvail
 import com.openrs.dash.ui.tempAvail
+import com.openrs.dash.ui.tempStaleAfterMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -165,7 +166,7 @@ class DriveRecorder(
      * (auto-record's finalize + start, START right after STOP) can't hand its buffer, thermal record, start temps or
      * points to the old one. These used to be recorder fields that [startDrive] reassigned under the old drive.
      */
-    private class DriveRun(vs: VehicleState, startMs: Long) {
+    private class DriveRun(vs: VehicleState, startMs: Long, val logStart: DriveSnapshot.LogStart? = null) {
         /** Buffer for point writes — flushed to Room every [pointsPerFlush] points. Shared by the loop (add, batch / final
          *  drain) and the drains outside it (pause, export): every access goes through [addPoint] / [bufferedCount] /
          *  [takePoints], one monitor, so a point added during a take is never cleared unstored and two takes never
@@ -196,7 +197,8 @@ class DriveRecorder(
         var prevInterval = 0L
         /** Polled DIDs are recorded only once per new decode, and never from a decode that predates the drive
          *  (rc.5, #184 / #187). */
-        val freshGate = FreshnessGate(startMs, android.os.SystemClock.elapsedRealtimeNanos())
+        private val startElapsed = android.os.SystemClock.elapsedRealtimeNanos()
+        val freshGate = FreshnessGate(startMs, startElapsed)
         /** STFT/LTFT averages from fresh, warm-engine polls (rc.5, roadmap 2.2). */
         val fuelTrims = FuelTrimAccumulator()
         var fuelEpoch = vs.controlReceipts.fuelEpoch
@@ -221,7 +223,7 @@ class DriveRecorder(
         /** This drive's Room id, set once its row is inserted (0 until then; STOP may come before). */
         @Volatile var driveId = 0L
         /** One publication per fix, before the buffer can be drained or a UI observer can export. */
-        @Volatile var latest = RecordedFix(null, SummaryParts.of(this, startMs))
+        @Volatile var latest = RecordedFix(null, SummaryParts.of(this, ThermalTime(startMs, startElapsed)))
         /** When the connection loss that began the current link pause happened (#316); 0 when not link-paused. */
         @Volatile var linkLostAtMs = 0L
         /** #316: the time of the last point this drive recorded (0 = none); a drive closed at its loss never ends before it. */
@@ -334,7 +336,7 @@ class DriveRecorder(
 
         val vs = vehicleStateFlow.value.forRecording(clock())
         // A new instance — a drive still being saved keeps its own (#236)
-        val newRun = DriveRun(vs, clock())
+        val newRun = DriveRun(vs, clock(), DriveSnapshot.LogStart())
         run = newRun
         // The start carries the START's time from here on (#311): TRIP's idle dot is drawn only for a fetch made after the
         // last START, also during the start and after a start that ends without a drive (cancelled, failed insert)
@@ -725,17 +727,19 @@ class DriveRecorder(
 
     /** STOP and any export which outlives it use one drive's closing state and end readings.
      * A late fix can add a point without reviving fuel from a closed interval or losing a higher RPM. */
-    private class ClosingDrive(val state: DriveState, val end: VehicleState, val at: Long) {
-        private val cutoff = DriveSnapshot.LogCutoff()
+    private class ClosingDrive(private val owner: DriveRun, val state: DriveState, frame: VehicleState, val at: Long) {
+        private val elapsedAt = android.os.SystemClock.elapsedRealtimeNanos()
+        private val end = frame.forRecording(at, elapsedAt)
+        private val cutoff = DriveSnapshot.LogCutoff(checkNotNull(owner.logStart))
 
-        fun summary(owner: DriveRun): LiveSummary {
+        fun summary(): LiveSummary {
             val fix = owner.latest
             val late = fix.state?.takeIf { it.totalPointCount > state.totalPointCount }
             val complete = late?.copy(
                 fuel = if (late.recordingInterval == state.recordingInterval) late.fuel else state.fuel,
                 peakRpm = maxOf(late.peakRpm, state.peakRpm),
             ) ?: state
-            return LiveSummary(complete, fix.parts, owner.startOilTempC, owner.startCoolantTempC, end, at, cutoff)
+            return LiveSummary(complete, fix.parts, owner.startOilTempC, owner.startCoolantTempC, end, at, cutoff, elapsedAt)
         }
     }
 
@@ -764,7 +768,7 @@ class DriveRecorder(
         }
 
         val stopped = run
-        val ending = ClosingDrive(state, snapshot.forRecording(stoppedAt), stoppedAt)
+        val ending = ClosingDrive(stopped, state, snapshot, stoppedAt)
         stopped.closing = ending
         val laps = lapTimer?.takeLaps(state.driveId)
         val finalize = scope.launch(start = CoroutineStart.LAZY, context = Dispatchers.IO) {
@@ -791,7 +795,7 @@ class DriveRecorder(
 
                     // The in-memory parts (thermal record + climb rates, trims, pulls) — after join(), so the loop's last
                     // sample is in
-                    val live = ending.summary(stopped)
+                    val live = ending.summary()
                     if (stopped.lapVerdicts.isNotEmpty()) {
                         val counts = stopped.lapVerdicts.entries.joinToString(" ") { (v, n) -> "${v.name}=$n" }
                         Log.d(LAP_TAG, "drive $id fixes: $counts; laps saved: ${laps?.second?.size ?: 0}")
@@ -1055,12 +1059,13 @@ class DriveRecorder(
                 // Thermal record: fresh readings judged against the profile in effect now (a mid-drive
                 // change starts a new segment). Prefs are loaded before any connection (CanDataService).
                 run.thermal.sample(vs, UserPrefsStore.prefs.value, now)
-                // Climb rates for the drive-end record
+                // Use the same clock for the fit and its later expiry. Keep wall times in the drive and CSV.
+                val thermalTime = ThermalTime(now, elapsedNow, run.latest.parts.time)
                 run.thermalPredictor.let { tp ->
-                    tp.recordSample("Oil", now, vs.oilTempC)
-                    tp.recordSample("Coolant", now, vs.coolantTempC)
-                    tp.recordSample("RDU", now, vs.rduTempC)
-                    tp.recordSample("PTU", now, vs.ptuTempC)
+                    tp.recordSample("Oil", thermalTime.fitMs, vs.oilTempC)
+                    tp.recordSample("Coolant", thermalTime.fitMs, vs.coolantTempC)
+                    tp.recordSample("RDU", thermalTime.fitMs, vs.rduTempC)
+                    tp.recordSample("PTU", thermalTime.fitMs, vs.ptuTempC)
                 }
 
                 // Lap timer (#237): every recorded fix of this drive, with its own time, age and bearing (none ≠ 0°).
@@ -1142,7 +1147,7 @@ class DriveRecorder(
                     pullCount            = run.pulls.pullCount,
                     knockPullCount       = run.pulls.knockPullCount
                 )
-                run.addPoint(point, RecordedFix(advance(state), SummaryParts.of(run, now)))
+                run.addPoint(point, RecordedFix(advance(state), SummaryParts.of(run, thermalTime)))
                 _driveState.update { s -> if (s.driveId == driveId) advance(s) else s }
                 run.prevInterval = state.recordingInterval
                 run.prevPoint = point
@@ -1371,12 +1376,12 @@ class DriveRecorder(
                     if (r.failedPointWrites.get() != 0) return@withContext null
                     allPoints = dao.getPoints(state.driveId)
                     live = synchronized(this@DriveRecorder) {
-                        r.closing?.let { return@synchronized it.summary(r) }
+                        r.closing?.let { return@synchronized it.summary() }
                         if (r !== run) return@withContext null
                         val (frame, event) = captureTrip()
                         val current = _driveState.value.takeIf { it.driveId == state.driveId } ?: return@withContext null
                         val now = clock()
-                        ClosingDrive(current.including(event), frame.forRecording(now), now).summary(r)
+                        ClosingDrive(r, current.including(event), frame, now).summary()
                     }
                     // Points are append-only within a run. Retry only when a new fix overtook
                     // this query. A stable mismatch is missing data, never a successful export.
@@ -1447,7 +1452,7 @@ class DriveRecorder(
             peakCoolantTempC = state.peakCoolantTempC,
             avgFuelL100km = state.avgFuelL100km,
             avgFuelMpg = state.avgFuelMpg,
-            thermalPeaksJson = live.parts.thermalJson(live.at),
+            thermalPeaksJson = live.parts.thermalJson(live.parts.time.fitAt(live.at, live.elapsedAt)),
             avgStftPct = live.parts.trims.avgStftPct,
             avgLtftPct = live.parts.trims.avgLtftPct,
             trimSamples = live.parts.trims.samples,
@@ -1582,6 +1587,15 @@ class DriveRecorder(
 
     // ── Thermal record ───────────────────────────────────────────────────
 
+    /** Freeze both clocks with each fix. Advancing by the longer interval preserves existing wall
+     * expiry and also expires pre-sleep samples when the clock is corrected during suspend. */
+    private class ThermalTime(private val wallMs: Long, val elapsedNanos: Long, previous: ThermalTime? = null) {
+        val fitMs: Long = previous?.fitAt(wallMs, elapsedNanos) ?: wallMs
+
+        fun fitAt(wall: Long, elapsed: Long): Long =
+            fitMs + maxOf(0L, wall - wallMs, elapsed / 1_000_000L - elapsedNanos / 1_000_000L)
+    }
+
     /**
      * The summary's in-memory parts of one drive at one moment (#321): the thermal record (DriveThermalRecord: per-sensor
      * peaks with the limits each part of the drive was judged against) with its climb rates, the fuel trim averages and the
@@ -1589,15 +1603,16 @@ class DriveRecorder(
      * point. Only the frozen climb windows are aged at export or STOP.
      */
     private class SummaryParts(
+        val time: ThermalTime,
         val thermalJson: (Long) -> String?, val trims: FuelTrimAccumulator.Result, val pullCount: Int, val knockPullCount: Int,
     ) {
         companion object {
-            fun of(run: DriveRun, now: Long): SummaryParts {
+            fun of(run: DriveRun, time: ThermalTime): SummaryParts {
                 val encode = run.thermal.snapshot()
                 val slopes = DriveThermalSensor.entries.mapNotNull { s ->
-                    run.thermalPredictor.historySlope(s.key, now)?.let { s to it }
+                    run.thermalPredictor.historySlope(s.key, time.fitMs)?.let { s to it }
                 }
-                return SummaryParts({ at -> encode(slopes.mapNotNull { (s, slope) -> slope(at)?.let { s to it } }.toMap()) },
+                return SummaryParts(time, { at -> encode(slopes.mapNotNull { (s, slope) -> slope(at)?.let { s to it } }.toMap()) },
                     run.fuelTrims.result(), run.pulls.pullCount, run.pulls.knockPullCount)
             }
         }
@@ -1607,6 +1622,7 @@ class DriveRecorder(
     private class LiveSummary(
         val state: DriveState, val parts: SummaryParts, val startOilTempC: Double, val startCoolantTempC: Double,
         val endVs: VehicleState, val at: Long, val cutoff: DriveSnapshot.LogCutoff? = null,
+        val elapsedAt: Long = parts.time.elapsedNanos, // checkpoints describe the persisted fix
     )
 
     // ── Event bookmarks ──────────────────────────────────────────────────
@@ -1698,12 +1714,13 @@ class DriveRecorder(
  * Preserve live values separately for warnings. Room and CSV already understand these absent values. */
 internal fun VehicleState.forRecording(now: Long, elapsedNow: Long? = null): VehicleState {
     fun current(value: Double, tag: String) =
-        if (tempAvail(value, tag, now) == TempAvail.AVAILABLE) value else -99.0
+        if (tempAvail(value, tag, now) == TempAvail.AVAILABLE &&
+            fieldAgeMs(tag, now, elapsedNow)?.let { it in 0L..tempStaleAfterMs(tag) } == true) value else -99.0
     return copy(
         oilTempC = if (recordOil) current(oilTempC, "oilTempC") else -99.0,
         coolantTempC = if (recordCoolant) current(coolantTempC, "coolantTempC") else -99.0,
         intakeTempC = current(intakeTempC, "intakeTempC"),
-        ambientTempC = ambientForHistory(now),
+        ambientTempC = current(ambientForHistory(now), "ambientTempC"),
         ptuTempC = current(ptuTempC, "ptuTempC"),
         rduTempC = current(rduTempC, "rduTempC"),
         fuelLevelPct = PointGap.liveFuel(this, now, elapsedNow) ?: -1.0

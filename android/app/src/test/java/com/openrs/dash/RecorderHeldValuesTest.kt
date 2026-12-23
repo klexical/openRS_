@@ -5,7 +5,9 @@ import android.os.SystemClock
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.data.ObdMerge
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.service.forRecording
 import com.openrs.dash.diagnostics.DriveExportBuilder
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -447,5 +449,64 @@ class RecorderHeldValuesTest {
         var now = t0 - 60_000L                               // the clock is set back a minute
         repeat(1_500) { vs = frame(vs, now); now += 20L }    // 0x090 every 20 ms for 30 s
         assertEquals("RPM frames are arriving", 0, com.openrs.dash.data.PointGap.of(vs, now) and com.openrs.dash.data.PointGap.RPM)
+    }
+
+    @Test fun maskedSuspendExpiresRecordedEndsAndClimbButKeepsPeaks() {
+        val rec = with(h) { recorder().recording() }
+        val id = rec.driveState.value.driveId
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        repeat(12) { i ->
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+            h.now += 1000
+            val elapsed = SystemClock.elapsedRealtimeNanos()
+            val old = h.vs.value
+            val oil = CanDecoder.stampFresh(CanDecoder.ID_ENGINE_TEMPS, old,
+                old.copy(oilTempC = 90.0 + i, ptuTempC = 76.0), h.now, System.nanoTime(), elapsed)
+            h.vs.value = CanDecoder.stampFresh(CanDecoder.ID_COOLANT, oil,
+                oil.copy(coolantTempC = 85.0 + i, intakeTempC = 22.0), h.now, System.nanoTime(), elapsed)
+            check(h.gps.current!!.trySend(fix(i)).isSuccess)
+            check(h.waitUntil { rec.driveState.value.totalPointCount == i + 1 })
+        }
+        rec.pauseDrive()
+        fun snapshot() = runBlocking { checkNotNull(rec.snapshotActiveDrive()).drive }
+        val fresh = snapshot()
+        assertEquals(101.0, fresh.endOilTempC, 0.0)
+        assertTrue(JSONObject(fresh.thermalPeaksJson!!).has("climbRateCPerMin"))
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(150))
+        h.now += 1000
+        val exported = snapshot()
+        h.join(rec.stopDrive())
+        val saved = h.dao.getDrive(id)!!
+        assertEquals(101.0, h.vs.value.oilTempC, 0.0)
+        for (drive in listOf(exported, saved)) {
+            assertEquals(101.0, drive.peakOilTempC, 0.0)
+            assertEquals(96.0, drive.peakCoolantTempC, 0.0)
+            assertEquals(listOf(-99.0, -99.0, false), listOf(drive.endOilTempC, drive.endCoolantTempC,
+                JSONObject(drive.thermalPeaksJson!!).has("climbRateCPerMin")))
+        }
+        assertEquals(saved.thermalPeaksJson, exported.thermalPeaksJson)
+    }
+
+    @Test fun recordedTemperaturesExpireAtTheirOwnElapsedLimitsAcrossOtherPolls() {
+        val elapsed = 10_000_000_000L
+        val base = VehicleState(isConnected = true)
+        val oil = CanDecoder.stampFresh(CanDecoder.ID_ENGINE_TEMPS, base,
+            base.copy(oilTempC = 91.0, ptuTempC = 72.0), h.now, System.nanoTime(), elapsed)
+        val coolant = CanDecoder.stampFresh(CanDecoder.ID_COOLANT, oil,
+            oil.copy(coolantTempC = 80.0, intakeTempC = 21.0), h.now, System.nanoTime(), elapsed)
+        val air = CanDecoder.stampFresh(CanDecoder.ID_PCM_AMBIENT, coolant,
+            coolant.copy(ambientTempC = 7.0), h.now, System.nanoTime(), elapsed)
+        val rdu = ObdMerge.merge(air, air.copy(rduTempC = 66.0,
+            controlReceipts = air.controlReceipts.copy(obdElapsedNanos = elapsed)).markFresh("rduTempC", now = h.now))
+        val live = ObdMerge.merge(rdu, rdu.copy(shortFuelTrim = 0.5,
+            controlReceipts = rdu.controlReceipts.copy(obdElapsedNanos = elapsed + 59_000_000_000L))
+            .markFresh("shortFuelTrim", now = h.now))
+        fun saved(after: Long) = live.forRecording(h.now + 1000L, elapsed + after).run {
+            listOf(oilTempC, coolantTempC, ptuTempC, intakeTempC, ambientTempC, rduTempC)
+        }
+        assertEquals(listOf(91.0, 80.0, 72.0, 21.0, 7.0, 66.0), saved(60_000_000_000L))
+        assertEquals(List(5) { -99.0 } + 66.0, saved(60_000_000_001L))
+        assertEquals(List(5) { -99.0 } + 66.0, saved(90_000_000_000L))
+        assertEquals(List(6) { -99.0 }, saved(90_000_000_001L))
     }
 }

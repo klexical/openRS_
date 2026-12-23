@@ -36,9 +36,7 @@ class TcpSlcanTransport(
     private val chunk = ByteArray(DEFAULT_BUFFER_SIZE)
     private var cursor = 0
     private var count = 0
-    private var chunkMs = 0L
-    private var chunkNanos = 0L
-    private var chunkElapsedNanos = 0L
+    private lateinit var chunkReceipt: LineReceipt
     @Volatile private var out: OutputStream? = null
     /** Reused per-line buffer — SLCAN frames cap at 30 chars, adapter lines at [MAX_SLCAN_LINE_CHARS]. */
     private val lineBuf = StringBuilder(32)
@@ -64,14 +62,13 @@ class TcpSlcanTransport(
     override suspend fun readReceivedLine(): ReceivedLine? = withContext(Dispatchers.IO) {
         val input = inp ?: return@withContext null
         lineBuf.setLength(0)
+        var first: LineReceipt? = null
         while (true) {
             if (cursor >= count) {
                 count = input.read(chunk)
                 if (count < 0) return@withContext null
                 if (count == 0) continue
-                chunkNanos = System.nanoTime()
-                chunkElapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()
-                chunkMs = DiagnosticLogger.sessionClock()
+                chunkReceipt = LineReceipt()
                 cursor = 0
             }
             val b = chunk[cursor++].toInt() and 0xFF
@@ -82,9 +79,11 @@ class TcpSlcanTransport(
                 DiagnosticLogger.countOverlongLine()
                 return@withContext null
             }
+            // A leading LF belongs to the previous CRLF. A later read completing this line cannot redate it.
+            if (first == null && (b != 0x0A || lineBuf.isNotEmpty())) first = chunkReceipt
             lineBuf.append(b.toChar())
         }
-        ReceivedLine(lineBuf.toString(), chunkMs, chunkNanos, chunkElapsedNanos)
+        (first ?: chunkReceipt).line(lineBuf.toString())
     }
 
     override suspend fun writeLine(frame: String) { writeDiagnostic(frame) {} }

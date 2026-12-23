@@ -988,4 +988,33 @@ class TripRpmPeakTest {
             active.cancel()
         }
     }
+
+    @Test fun tcpPartialRpmReceivedDuringPauseCannotRaiseThePeakAfterResume() = partialRpm(false)
+    @Test fun webSocketPartialRpmReceivedDuringPauseCannotRaiseThePeakAfterResume() = partialRpm(true)
+
+    private fun partialRpm(ws: Boolean) {
+        val id = start()
+        rpm(2000)
+        fix()
+        rec.pauseDrive()
+        val was = com.openrs.dash.diagnostics.DiagnosticLogger.sessionClock
+        com.openrs.dash.diagnostics.DiagnosticLogger.sessionClock = { h.now }
+        try {
+            SplitWifi(ws, "t09080000C80007D00000").use {
+                h.now += 10
+                rec.resumeDrive()
+                val line = it.finish()
+                val (canId, data) = checkNotNull(com.openrs.dash.can.SlcanParser.parse(line.text))
+                session.onCanFrame(canId, data, 75.0, receivedMs = line.wallMs,
+                    receivedNanos = line.nanos, elapsedNanos = line.elapsedNanos)
+                assertEquals(4000.0, live.readings.value.rpm, 0.0)
+            }
+            h.now += 10
+            rpm(2000)
+            fix()
+            val saved = stop(id)
+            assertEquals(listOf(2000, 2000), h.dao.getPoints(id).map { it.rpm })
+            assertEquals(2000, saved.peakRpm)
+        } finally { com.openrs.dash.diagnostics.DiagnosticLogger.sessionClock = was }
+    }
 }

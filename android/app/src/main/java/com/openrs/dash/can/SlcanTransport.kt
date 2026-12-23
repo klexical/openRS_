@@ -8,6 +8,16 @@ package com.openrs.dash.can
  */
 internal const val MAX_SLCAN_LINE_CHARS = 256
 
+/** One socket read can supply part of a report, several reports, or both. Sample the ordering
+ * clock before calling the session clock, and keep the three values together through assembly. */
+internal class LineReceipt {
+    private val nanos = System.nanoTime()
+    private val elapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()
+    private val wallMs = com.openrs.dash.diagnostics.DiagnosticLogger.sessionClock()
+
+    fun line(text: String) = ReceivedLine(text, wallMs, nanos, elapsedNanos)
+}
+
 /** Time at the first app-owned buffer. Wall time dates samples, nanos orders commands and elapsedNanos includes sleep. */
 class ReceivedLine(
     val text: String,

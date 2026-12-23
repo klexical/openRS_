@@ -409,6 +409,7 @@ object CanDecoder {
                 stamped
             }
             ID_COOLANT -> decoded.copy(controlReceipts = prior.copy(
+                intakeElapsedNanos = elapsedNanos,
                 coolantHistory = TemperatureHistory.next(prior.coolantHistory, decoded.coolantTempC, now, nanos, elapsedNanos = elapsedNanos)))
             // #251: isolated ambient drops from 7.25 to 4 and 0 °C. Only history waits for confirmation.
             ID_PCM_AMBIENT, ID_AMBIENT_TEMP -> decoded.copy(controlReceipts = prior.copy(

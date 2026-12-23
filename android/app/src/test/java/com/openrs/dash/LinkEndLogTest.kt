@@ -112,8 +112,10 @@ class LinkEndLogTest {
 
     private val pro = BleAdapterProfile.WICAN_PRO
 
-    /** A GATT that answers every setup step at once and acknowledges every write. */
-    private class ReadyGatt(val core: BleGattCore, val scope: CoroutineScope) : GattLink {
+    /** Use the same receiver for writeWithBoundary and the write it dispatches. */
+    private class ReadyGatt(
+        val core: BleGattCore, val scope: CoroutineScope, val acknowledge: () -> Boolean = { true },
+    ) : GattLink {
         var closed = false
         override fun discoverServices() = true
         override fun setNotify(service: UUID, characteristic: UUID, enable: Boolean) = true
@@ -121,7 +123,8 @@ class LinkEndLogTest {
             scope.launch { delay(10); core.onDescriptorWrite(true, 0) }; return true
         }
         override fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean {
-            scope.launch { delay(5); core.onWrite(0) }; return true
+            if (acknowledge()) scope.launch { delay(5); core.onWrite(0) }
+            return true
         }
         override fun requestMtu(mtu: Int): Boolean { scope.launch { delay(10); core.onMtuChanged(mtu, 0) }; return true }
         override fun requestHighConnectionPriority() = true
@@ -149,16 +152,17 @@ class LinkEndLogTest {
 
     @Test fun `a Bluetooth link the app closed after an unacknowledged write is not called the adapter's close`() = runTest {
         val core = BleGattCore("MEATPI_PRO", writeTimeoutMs = 2_000L)
-        val gatt = object : GattLink by ReadyGatt(core, backgroundScope) {
-            // From 31 s no write is acknowledged: the core closes the link itself (#218), the reader sees EOF
-            override fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean {
-                if (testScheduler.currentTime < 31_000) backgroundScope.launch { delay(5); core.onWrite(0) }
-                return true
-            }
+        // From 31 s no write is acknowledged: the core closes the link itself (#218), the reader sees EOF.
+        var unacknowledged = 0
+        val gatt = ReadyGatt(core, backgroundScope) {
+            if (testScheduler.currentTime >= 31_000) unacknowledged++
+            testScheduler.currentTime < 31_000
         }
         val conn = connection { bleCore(core, gatt, quietAtMs = 30_000) }
         backgroundScope.launch { conn.connectHybrid({}, { VehicleState() }).collect {} }
         advanceTimeBy(120_000)                                          // the pollers' next write after 31 s (engine off: slow sweep)
+        assertEquals(1, unacknowledged)
+        assertTrue(gatt.closed)
         val line = linkEnds().single()
         assertTrue(line, line.startsWith("Bluetooth link closed after an unacknowledged write; "))
     }

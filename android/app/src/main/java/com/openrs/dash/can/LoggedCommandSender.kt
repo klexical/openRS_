@@ -14,16 +14,21 @@ internal class CommandPermit(
     val valid: () -> Boolean,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<CommandPermit> {
+        /** A readiness check may itself observe cancellation. Reuse it at the post-preparation boundary. */
+        fun eligible(context: CoroutineContext): Boolean {
+            context.ensureActive()
+            val eligible = context[Key]?.valid?.invoke() != false
+            context.ensureActive()
+            return eligible
+        }
+
         /** Evaluate under the transport's final lock. No attribution if the local stack refuses submission. */
         suspend fun submit(write: () -> Boolean): Boolean {
             val context = kotlin.coroutines.coroutineContext
-            context.ensureActive()
-            val permit = context[Key] ?: return write()
-            if (!permit.valid()) return false
-            context.ensureActive()
+            if (!eligible(context)) return false
             // Never hold the event log lock across a socket write or a call into the Bluetooth stack.
             if (!write()) return false
-            permit.accepted()
+            context[Key]?.accepted?.invoke()
             return true
         }
 

@@ -711,4 +711,33 @@ class BleCommandSendFailureTest {
         } finally { DiagnosticLogger.sessionClock = before }
     }
 
+
+    @Test fun losingEscDuringCharacteristicPreparationRefusesTheWrite() = runTest {
+        val link = connected(FrsWrite.OK)
+        assertEquals(EscStatus.ON, car.escStatus)
+        link.first.beforeStackSubmission = { car = car.copy(escStatus = EscStatus.UNKNOWN) }
+        val outcome = EscCommand.execute(guarded(link), EscStatus.PARTIAL, { car },
+            connectionId = { 1 }, clock = { testScheduler.currentTime })
+        assertEquals(EscStatus.UNKNOWN, car.escStatus)
+        assertEquals(0, link.frsWrites)
+        assertEquals(EscCommand.Outcome.Refused, outcome)
+    }
+
+    @Test fun cancellationDuringCharacteristicPreparationPreventsSubmission() = runTest {
+        val link = connected(FrsWrite.OK)
+        lateinit var request: kotlinx.coroutines.Job
+        request = launch { guarded(link).setDriveMode(1) }
+        link.first.beforeStackSubmission = { request.cancel() }
+        request.join()
+        assertTrue(request.isCancelled)
+        assertEquals(0, link.frsWrites)
+    }
+
+    @Test fun validThroughPreparationStillAcceptsOneSynchronousReply() = runTest {
+        val link = connected(FrsWrite.OK)
+        link.first.replyAfterMs = null
+        link.first.duringSubmission = { link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray()) }
+        assertTrue(guarded(link).setDriveMode(1).isSuccess)
+        assertEquals(1, link.frsWrites)
+    }
 }

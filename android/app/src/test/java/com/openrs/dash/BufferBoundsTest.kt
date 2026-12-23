@@ -936,7 +936,10 @@ class BufferBoundsTest {
             }
             val next = requireNotNull(tcp.readReceivedLine())
             assertEquals("t123101", next.text)
-            assertEquals(wall, next.wallMs)
+            // "t12" was already buffered alongside the two complete reports before the write.
+            assertEquals(first.wallMs, next.wallMs)
+            assertEquals(first.nanos, next.nanos)
+            assertEquals(first.elapsedNanos, next.elapsedNanos)
             repeat(2) { assertEquals(null, tcp.readReceivedLine()) }
         } finally { tcp.close() }
     }

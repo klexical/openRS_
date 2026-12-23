@@ -86,20 +86,33 @@ object EventLog {
     /** Counts the sessions started: the writer gives up only the session a failed write belongs to. */
     @Volatile private var session = 0
     private var seq = 0L                                   // guarded by lock
-    private var fileNumber = CompletableFuture<Int>()       // assigned once by the writer for each session
+    // A drive can START before its first logged connection. Reserve that file's number so the lower
+    // edge survives reconnects too. Only the writer assigns a number, and never under this lock.
+    private var nextFile = CompletableFuture<Int>()
+    private var fileNumber = nextFile
 
-    /** STOP can share its millisecond with a later drive. Pin the queue order too, without waiting for disk.
-     * The writer assigns the session's file number asynchronously. An unresolved number keeps no positions. */
-    class PositionCutoff internal constructor(private val file: CompletableFuture<Int>, private val lastSeq: Long) {
+    /** Queue order is (file number, sequence). The writer assigns file numbers asynchronously. */
+    internal class PositionMark(val file: CompletableFuture<Int>, val seq: Long)
+    @Volatile private var owner: PositionMark? = null
+
+    class PositionCutoff internal constructor(private val start: PositionMark, private val end: PositionMark) {
         internal fun includes(number: Int, line: String): Boolean {
-            val last = file.getNow(0)
-            if (number != last) return number < last
-            val seq = line.substringAfter(",\"seq\":", "").substringBefore(',').toLongOrNull() ?: return false
-            return seq <= lastSeq
+            val last = end.file.getNow(0)
+            val first = start.file.getNow(0)
+            if (first == 0 || number !in first..last) return false
+            val seq = sequence(line)
+            return seq > 0 && (number > first || seq > start.seq) && (number < last || seq <= end.seq)
         }
+
+        private fun sequence(line: String) =
+            line.substringAfter(",\"seq\":", "").substringBefore(',').toLongOrNull() ?: 0L
     }
 
-    internal fun positionCutoff() = synchronized(lock) { PositionCutoff(fileNumber, seq) }
+    internal fun positionStart() = synchronized(lock) { PositionMark(fileNumber, seq).also { owner = it } }
+
+    internal fun positionCutoff(start: PositionMark) = synchronized(lock) {
+        PositionCutoff(start, PositionMark(fileNumber, seq))
+    }
     private val queueDropped = AtomicLong()
     private val capDropped = AtomicLong()
     @Volatile private var writeFailed = false
@@ -127,10 +140,17 @@ object EventLog {
      */
     fun sessionStart(diagnosticsDir: File?, startedAtMs: Long, header: Header?) {
         open = false
-        val number = CompletableFuture<Int>()
-        val mine = synchronized(lock) { fileNumber = number; seq = 0L; ++session }
+        val enabled = diagnosticsDir != null && header != null && !DemoMode.isActive
+        val number: CompletableFuture<Int>
+        val mine = synchronized(lock) {
+            number = nextFile
+            fileNumber = number
+            if (enabled) nextFile = CompletableFuture()
+            seq = 0L
+            ++session
+        }
         queueDropped.set(0); capDropped.set(0); writeFailed = false
-        if (diagnosticsDir == null || header == null || DemoMode.isActive) return
+        if (!enabled) return
         ensureThread()
         if (control(Start(File(diagnosticsDir, DIR), startedAtMs, header, mine, number), SESSION_WAIT_MS)) open = true
         else writeFailed = true   // the writer is stalled behind a full queue: this session has no event log, and the export says so
@@ -178,12 +198,16 @@ object EventLog {
         if (!open || DemoMode.isActive) return t
         try {
             val sb = StringBuilder(96)
+            val atLookup = owner
             val pos = position()
             synchronized(lock) {
                 // seq is given in queue order, so a gap in the file is a dropped line and nothing else
                 sb.append("{\"t\":").append(seconds(t)).append(",\"seq\":").append(++seq).append(",\"k\":\"").append(kind).append('"')
                 Fields(sb).fields()
-                if (pos != null) sb.append(",\"pos\":[").append(coordinate(pos.first)).append(',').append(coordinate(pos.second)).append(']')
+                // The fix lookup must stay outside this lock. Another START may have won in between.
+                if (pos != null && atLookup === owner) {
+                    sb.append(",\"pos\":[").append(coordinate(pos.first)).append(',').append(coordinate(pos.second)).append(']')
+                }
                 sb.append("}\n")
                 if (!queue.offer(Line(sb.toString(), kind in RESERVED_KINDS))) queueDropped.incrementAndGet()
             }

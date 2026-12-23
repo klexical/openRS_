@@ -73,7 +73,10 @@ class EventLogExportTest {
     @Test fun activeZipSeparatesEventsEvenWhenStopAndTheNextFixShareAMillisecond() =
         exportAcrossStop(sameMillisecond = true)
 
-    private fun exportAcrossStop(sameMillisecond: Boolean) = runBlocking {
+    @Test fun sameMillisecondNextDriveOwnsOnlyItsOwnActivePositions() =
+        exportAcrossStop(sameMillisecond = true, exportNext = true)
+
+    private fun exportAcrossStop(sameMillisecond: Boolean, exportNext: Boolean = false) = runBlocking {
         val recorder = RecorderHarness()
         val hold = RecorderHarness.Hold("getDrive")
         val rec = recorder.recorder(hold, clock = { h.nowMs })
@@ -103,7 +106,7 @@ class EventLogExportTest {
             val reading = VehicleState(isConnected = true, ignCorrCyl1 = 2.5,
                 controlReceipts = ControlReceipts(eventElapsedNanos = mapOf("ignCorrCyl1" to elapsed)))
                 .markFresh("ignCorrCyl1", now = h.nowMs)
-            KnockSessionLog.onState(reading, h.nowMs, fix.latitude, fix.longitude, elapsed)
+            KnockSessionLog.onState(reading, h.nowMs, KnockSessionLog.position { fix.latitude to fix.longitude }, elapsed)
         }
         try {
             start(1)
@@ -115,9 +118,22 @@ class EventLogExportTest {
             try {
                 hold.awaitEntered()
                 fixAndEvent(12.125, -45.375, "Sport")
+                val delayed = KnockSessionLog.position { checkNotNull(rec.freshFix()).let { it.latitude to it.longitude } }
                 advance()
                 recorder.join(rec.stopDrive())
                 start(2)
+                if (exportNext) {
+                    // A fix obtained before STOP may reach the session logger only after the new START.
+                    elapsed += 100_000_000L
+                    val late = VehicleState(isConnected = true, ignCorrCyl1 = 3.5,
+                        controlReceipts = ControlReceipts(eventElapsedNanos = mapOf("ignCorrCyl1" to elapsed)))
+                        .markFresh("ignCorrCyl1", now = h.nowMs)
+                    KnockSessionLog.onState(late, h.nowMs, checkNotNull(delayed), elapsed)
+                    val row = KnockSessionLog.events.value.last()
+                    assertEquals(3.5, row.krDeg, 0.0)
+                    assertEquals(null, row.lat)
+                    assertEquals(null, row.lng)
+                }
                 fixAndEvent(67.625, -89.875, "Normal")
                 check(h.events(2).any { it.optJSONArray("pos")?.optDouble(0) == 67.625 })
                 check(KnockSessionLog.events.value.last().lat == 67.625)
@@ -148,11 +164,60 @@ class EventLogExportTest {
             assertEquals(listOf("Sport", "Normal"), sharedChanges.map { it.getString("to") })
             assertEquals("[12.125,-45.375]", sharedChanges.first().getJSONArray("pos").toString())
             assertFalse(sharedChanges.last().has("pos"))
+
+            if (exportNext) {
+                // Same wall time on both sides of START. Neither endpoint can be guessed from the clock.
+                val next = checkNotNull(rec.snapshotActiveDrive())
+                assertTrue(next.drive.id != id)
+                DiagnosticExporter.export(ctx, next, DiagnosticExporter.DRIVE_RECORDING)
+                val garage = written("openrs_diag_")
+                DiagnosticExporter.shareDrive(ctx, next, components = ExportSet.EVERYTHING.components(lapTimerFormats = false))
+                val trip = written("openrs_export_")
+                val research = garage.entries.single { it.key.startsWith("drive_knock_session_") }.value
+                assertTrue(research.contains("67.625000,-89.875000"))
+                for (file in listOf(garage, trip)) {
+                    assertTrue(file.entries.single { it.key.endsWith(".gpx") }.value.contains("lat=\"67.625\" lon=\"-89.875\""))
+                    val rows = file.events().values.flatMap { it.lines() }
+                        .filter { it.contains("\"k\":\"change\"") }.map { JSONObject(it) }
+                    assertEquals(listOf("Sport", "Normal"), rows.map { it.getString("to") })
+                    assertEquals("[67.625,-89.875]", rows.last().getJSONArray("pos").toString())
+                }
+                assertEquals("drive A coordinates in drive B ZIP", emptyList<String>(),
+                    listOf(garage, trip).flatMap { it.filterValues { body -> "12.125" in body || "-45.375" in body }.keys })
+            }
         } finally {
             recorder.join(rec.stopDrive())
             recorder.close()
             KnockSessionLog.reset()
         }
+    }
+
+    @Test fun startBeforeFirstLoggedConnectionKeepsBothNewSessionsButNoEarlierPositions() {
+        EventLog.position = { 12.125 to -45.375 }
+        EventLog.emit("change") { put("what", "before") }
+        h.start(header = null)
+        val start = DriveSnapshot.LogStart()
+        EventLog.position = { 67.625 to -89.875 }
+        repeat(2) {
+            h.start()
+            EventLog.emit("change") { put("what", "during") }
+        }
+        val cutoff = DriveSnapshot.LogCutoff(start)
+        DiagnosticExporter.export(ctx, DriveSnapshot(drive.copy(startTime = h.nowMs, endTime = 0),
+            points, positionEndMs = h.nowMs, cutoff = cutoff))
+        val lines = written("openrs_diag_").events().values.flatMap { it.lines() }
+            .filter { it.contains("\"k\":\"change\"") }.map { JSONObject(it) }
+        assertEquals(listOf("before", "during", "during"), lines.map { it.getString("what") })
+        assertEquals(listOf(null, 67.625, 67.625), lines.map { it.optJSONArray("pos")?.optDouble(0) })
+    }
+
+    @Test fun aPositionLookupCrossingStartCannotPutTheOldFixInTheNewQueue() {
+        EventLog.position = { DriveSnapshot.LogStart(); 12.125 to -45.375 }
+        EventLog.emit("change") { put("what", "delayed") }
+        EventLog.position = { 67.625 to -89.875 }
+        EventLog.emit("change") { put("what", "current") }
+        val rows = h.events().filter { it.getString("k") == "change" }
+        assertEquals(listOf(null, 67.625), rows.map { it.optJSONArray("pos")?.optDouble(0) })
     }
 
     @Test fun savedZipsStripBothSidesOfASharedStopStartMillisecond() {
@@ -172,7 +237,7 @@ class EventLogExportTest {
                 val reading = VehicleState(isConnected = true, ignCorrCyl1 = 2.5,
                     controlReceipts = ControlReceipts(eventElapsedNanos = mapOf("ignCorrCyl1" to elapsed)))
                     .markFresh("ignCorrCyl1", now = h.nowMs)
-                KnockSessionLog.onState(reading, h.nowMs, point.lat, point.lng, elapsed)
+                KnockSessionLog.onState(reading, h.nowMs, KnockSessionLog.position { point.lat to point.lng }, elapsed)
             }
             assertEquals(samples.map { it.lat }, h.events().map { it.getJSONArray("pos").getDouble(0) })
             assertEquals(samples.map { it.lat }, KnockSessionLog.events.value.map { it.lat })
@@ -265,6 +330,7 @@ class EventLogExportTest {
      * here the drive begins after session 1's line and ends before session 2's last one.
      */
     @Test fun `an export with one drive's route keeps no position from outside that drive`() {
+        val start = DriveSnapshot.LogStart()
         twoSessions()                                                  // lines at +2 s (session 1) and +11.5 s (session 2)
         h.nowMs += 60_000
         EventLog.emit("change") { put("what", "driveMode").put("to", "Normal") }   // +71.5 s, after the drive's end
@@ -280,7 +346,7 @@ class EventLogExportTest {
 
         val recording = later.copy(endTime = 0)
         DiagnosticExporter.export(ctx, driveSnapshot = DriveSnapshot(recording, points, positionEndMs = h.nowMs,
-            cutoff = DriveSnapshot.LogCutoff()))
+            cutoff = DriveSnapshot.LogCutoff(start)))
         assertEquals(listOf(listOf(false), listOf(true, true)), positions(written("openrs_diag_")))
 
         for (snapshot in listOf(DriveSnapshot(recording, points), DriveSnapshot(later, emptyList()),

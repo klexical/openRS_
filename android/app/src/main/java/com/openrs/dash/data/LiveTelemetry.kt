@@ -134,10 +134,10 @@ class LiveTelemetry(
 
     /**
      * One OBD reply ([obdState] is the poller's state with the reply decoded) merged into the readings, then the knock
-     * count, session knock log (#174), boost rule (#207) and boost sweep (#175) fed from the merged state. [fixLat] /
-     * [fixLng]: the recording drive's own fix, at most 2 s old (#311), else null.
+     * count, session knock log (#174), boost rule (#207) and boost sweep (#175) fed from the merged state.
+     * [position] carries the recording drive's own fix and its ownership at lookup (#311).
      */
-    @Synchronized fun onObdReply(obdState: VehicleState, fixLat: Double? = null, fixLng: Double? = null) {
+    @Synchronized fun onObdReply(obdState: VehicleState, position: KnockSessionLog.Position? = null) {
         var newTip = false
         var newMap = false
         // A posted reply can outlive Reset even on the same adapter connection. Check inside
@@ -170,7 +170,7 @@ class LiveTelemetry(
         countKnock(obdState, krCountedMs)
         val now = wallClock()
         val elapsedNow = if (obdState.controlReceipts.obdElapsedNanos != null) elapsedClock() else null
-        KnockSessionLog.onState(state.value, now, fixLat, fixLng, elapsedNow)
+        KnockSessionLog.onState(state.value, now, position, elapsedNow)
         // A Main-thread post can wait while CAN advances. Only the reply snapshot can
         // supply RPM and baro for that TIP. Never retry it against a later CAN state.
         val live = state.value

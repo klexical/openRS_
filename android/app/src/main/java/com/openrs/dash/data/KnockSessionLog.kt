@@ -22,6 +22,25 @@ object KnockSessionLog {
     private var gate = FreshnessGate(0L)
     private var tracker = PullTracker()
 
+    /** A service reply can wait between reading the recorder's fix and publishing its observation.
+     * Serialize the START marker with admission only. Neither GPS nor a flow callback runs under this lock. */
+    private val positionOrder = Any()
+    @Volatile private var owner = Any()
+    @Volatile internal var lastAdmitted: KnockEventEntity? = null
+        private set
+
+    class Position internal constructor(internal val owner: Any, val lat: Double, val lng: Double)
+
+    internal fun position(read: () -> Pair<Double, Double>?): Position? {
+        val atLookup = owner
+        return read()?.let { (lat, lng) -> Position(atLookup, lat, lng) }
+    }
+
+    internal fun positionStart() = synchronized(positionOrder) {
+        owner = Any()
+        lastAdmitted
+    }
+
     private val _events = MutableStateFlow<List<KnockEventEntity>>(emptyList())
     val events: StateFlow<List<KnockEventEntity>> = _events.asStateFlow()
 
@@ -37,6 +56,10 @@ object KnockSessionLog {
     fun reset(nowMs: Long = System.currentTimeMillis(), elapsedNanos: Long? = null) {
         gate = FreshnessGate(nowMs, elapsedNanos)
         tracker = PullTracker()
+        synchronized(positionOrder) {
+            owner = Any()
+            lastAdmitted = null
+        }
         _events.value = emptyList()
         _pulls.value = Pulls()
         droppedEvents = 0
@@ -44,12 +67,19 @@ object KnockSessionLog {
 
     /** Feed the merged live state after an OBD merge. */
     @Synchronized
-    fun onState(vs: VehicleState, nowMs: Long, lat: Double? = null, lng: Double? = null, elapsedNow: Long? = null) {
+    fun onState(vs: VehicleState, nowMs: Long, position: Position? = null, elapsedNow: Long? = null) {
         vs.rpmForHistory(nowMs, elapsedNow)?.let { tracker.update(nowMs, it, vs.throttleOrPedalPct) }
-        val captured = KnockCapture.eventsFrom(vs, gate, driveId = 0L, now = nowMs, lat = lat, lng = lng, elapsedNow = elapsedNow)
+        val captured = KnockCapture.eventsFrom(vs, gate, driveId = 0L, now = nowMs,
+            lat = position?.lat, lng = position?.lng, elapsedNow = elapsedNow)
         if (captured.isNotEmpty()) {
             tracker.markKnock(nowMs)
-            val merged = _events.value + captured
+            val rows = synchronized(positionOrder) {
+                val admitted = if (position == null || position.owner === owner) captured
+                    else captured.map { it.copy(lat = null, lng = null) }
+                lastAdmitted = admitted.last()
+                admitted
+            }
+            val merged = _events.value + rows
             if (merged.size > MAX_EVENTS) droppedEvents += merged.size - MAX_EVENTS
             _events.value = if (merged.size > MAX_EVENTS) merged.subList(merged.size - MAX_EVENTS, merged.size).toList() else merged
         }
