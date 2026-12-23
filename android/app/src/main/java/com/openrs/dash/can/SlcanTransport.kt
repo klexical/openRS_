@@ -27,17 +27,31 @@ class ReceivedLine(
 )
 
 /**
+ * One physical attempt. A producer can end it before a buffered reader sees EOF.
+ * Ending it never calls into the link or recorder locks, and cannot affect a replacement.
+ */
+class TransportAttempt internal constructor() {
+    @Volatile internal var ended = false
+        private set
+
+    internal fun end() { ended = true }
+}
+
+/**
  * Abstraction over the physical transport used to exchange SLCAN frames
  * with a WiCAN / MeatPi adapter.
  *
  * Implementations: [TcpSlcanTransport] (raw TCP), [WebSocketSlcanTransport]
- * (WebSocket over TCP), and — in future — BLE GATT.
+ * (WebSocket over TCP), and BLE GATT.
  *
  * All SLCAN lines are `\r`-delimited (0x0D). The transport handles any
  * framing overhead (WebSocket masking, BLE packet boundaries, etc.)
  * transparently.
  */
 interface SlcanTransport {
+    /** A callback transport owns the lifetime. For a synchronous reader the connection supplies it. */
+    val lifetime: TransportAttempt? get() = null
+
     /** Wi-Fi controls use this attempt's endpoint, including a probe hand-over or a retry after settings changed. */
     val commandHost: String? get() = null
 

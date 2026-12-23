@@ -8,6 +8,48 @@ import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
+/**
+ * One command's accepted answer. Like CommandPermit it follows the caller through
+ * the logging wrapper and IO dispatcher, without putting state on a shared sender.
+ * A late reply drained for the previous command never reaches accepted().
+ */
+internal class FirmwareAnswer : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<FirmwareAnswer> {
+        suspend fun accepted(at: Long = android.os.SystemClock.elapsedRealtimeNanos()) {
+            kotlin.coroutines.coroutineContext[Key]?.received = at
+        }
+    }
+
+    private var received: Long? = null
+
+    suspend fun send(block: suspend () -> Result<Unit>) = withContext(this) { block() }
+
+    // A sender without a receipt and an unanswered request start watching when the call finishes.
+    fun watch(result: Result<Unit>, clock: (() -> Long)?) =
+        CommandTimer(clock, if (result.isSuccess) received else null)
+}
+
+/**
+ * Measure a command interval across suspend. nanoTime still orders frames against the write.
+ * A supplied clock advances virtual tests. Neither it nor awake time can hide elapsed sleep.
+ */
+internal class CommandTimer(private val clock: (() -> Long)?, received: Long? = null) {
+    private val observed = android.os.SystemClock.elapsedRealtimeNanos()
+    private val start = received ?: observed
+    private val alreadyMs = (observed - start) / 1_000_000L
+    private val atMs = clock?.invoke()
+    private val awake = System.nanoTime()
+
+    fun ms(): Long {
+        val elapsed = android.os.SystemClock.elapsedRealtimeNanos() - start
+        if (start > observed || elapsed < 0L) return Long.MAX_VALUE
+        val simulated = if (atMs != null && clock != null) alreadyMs + clock.invoke() - atMs else 0L
+        // An uninstrumented JVM has no Android time source.
+        return maxOf(simulated, if (start == 0L && elapsed == 0L && clock == null)
+            (System.nanoTime() - awake) / 1_000_000L else elapsed / 1_000_000L)
+    }
+}
+
 /** Follows one command across dispatcher changes. Check again at the actual write, after any queue or connect. */
 internal class CommandPermit(
     private val accepted: () -> Unit = {},
@@ -73,8 +115,9 @@ internal class LoggedCommandSender(
             synchronized(CommandLog) {
                 if (CommandLog.attemptId() != attempt) return
                 val submitted = System.nanoTime()
+                val elapsed = android.os.SystemClock.elapsedRealtimeNanos()
                 onWrite(submitted)
-                sent = CommandLog.sent(control, target, submitted)
+                sent = CommandLog.sent(control, target, submitted, elapsed)
             }
         }
         val write = CommandPermit(::accepted) { sent == null && CommandLog.attemptId() == attempt &&

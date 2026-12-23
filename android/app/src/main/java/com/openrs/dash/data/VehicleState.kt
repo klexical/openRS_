@@ -8,7 +8,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.round
-import kotlin.math.sqrt
 
 /**
  * A 0.05 psi BCM step can straddle a rounding or comparison boundary in binary. Work in sensor
@@ -107,12 +106,12 @@ data class TemperatureHistory(
 @Immutable
 class TripReading internal constructor(internal val interval: Interval, internal val value: Double) {
     @Immutable
-    internal class Interval(val driveId: Long, val afterNanos: Long)
+    internal class Interval(val driveId: Long, val afterNanos: Long, val afterElapsedNanos: Long)
 }
 
-/** Exact arrival of an independent gear indication, even inside the display stamp throttle. */
+/** Exact CAN arrival independent of throttled display stamps and session-peak resets. */
 @Immutable
-data class GearReceipt(val wallMs: Long, val nanos: Long?, val elapsedNanos: Long?)
+data class FrameReceipt(val wallMs: Long, val nanos: Long?, val elapsedNanos: Long?)
 
 /** Monotonic receipt times in nanoseconds, never exported as calendar timestamps. */
 @Immutable
@@ -123,6 +122,7 @@ data class ControlReceipts(
     val detail: Long? = null, val detailPair: Long? = null, val resolvedPair: Long? = null,
     val esc: Long? = null, val previousEsc: Long? = null,
     val startStop: Long? = null,
+    val startStopElapsedNanos: Long? = null,
     /** The parser passes the original transport receipt to the OBD merge, even after queueing. */
     val obdNanos: Long? = null,
     /** Elapsed realtime at the first buffer for this OBD reply. Only present on the reply snapshot. */
@@ -137,19 +137,27 @@ data class ControlReceipts(
     val desiredAngleElapsedNanos: Long? = null,
     /** The 0x2F0 intake reading remains independent of a pending coolant jump on the same frame. */
     val intakeElapsedNanos: Long? = null,
-    /** Accepted Mode 22 fuel trim, RDU and ignition reports used by the recorder. */
+    val ambientElapsedNanos: Long? = null,
+    /** Independent elapsed receipt for each accepted Mode 22 field. */
     val eventElapsedNanos: Map<String, Long> = emptyMap(),
     /** Transport arrival of the winning 0x1E8A reply, retained across other OBD merges. */
     val rduReceiptNanos: Long? = null,
     /** Exact axis times since reset. UI freshness stamps may lag a frame by up to a second. */
-    val lateralMs: Long? = null, val lateralNanos: Long? = null,
-    val longitudinalMs: Long? = null, val longitudinalNanos: Long? = null,
+    val lateralPeakReceipt: FrameReceipt? = null,
+    val longitudinalPeakReceipt: FrameReceipt? = null,
+    val gVector: GVector? = null,
     /** First decode of this uninterrupted run of 0x380 frames. */
     val fuelEpoch: Long? = null,
     val fuelReceiptNanos: Long? = null,
     val fuelElapsedNanos: Long? = null,
-    val reverseReceipt: GearReceipt? = null,
-    val gearReceipt: GearReceipt? = null,
+    val reverseReceipt: FrameReceipt? = null,
+    val gearReceipt: FrameReceipt? = null,
+    val throttleReceipt: FrameReceipt? = null,
+    val brakeReceipt: FrameReceipt? = null,
+    val wheelsReceipt: FrameReceipt? = null,
+    val steeringReceipt: FrameReceipt? = null,
+    val lateralReceipt: FrameReceipt? = null,
+    val longitudinalReceipt: FrameReceipt? = null,
     /** Exact 0x130 receipt without copying both field maps at 100 Hz. */
     val speedReceiptMs: Long? = null,
     val speedReceiptNanos: Long? = null,
@@ -175,6 +183,11 @@ data class ControlReceipts(
     internal fun withRpm(previous: Double, rpm: Double, ms: Long, nanos: Long?, elapsed: Long?) = copy(
         baroReceiptMs = ms, rpmReceiptNanos = nanos, rpmElapsedNanos = elapsed, tripRpm = null,
         rpmRise = PendingRise.rpm(previous, this, rpm, ms, nanos, elapsed),
+    )
+
+    /** Invalidate both pairing clocks together. Live input freshness is independent of peak resets. */
+    internal fun withoutAxisPair() = copy(
+        lateralPeakReceipt = null, longitudinalPeakReceipt = null, gVector = null,
     )
 
     /** Keep the baseline so a held jump stays out of history, but require fresh evidence after a reset. */
@@ -453,7 +466,7 @@ data class VehicleState(
      *  recorded throttle) must use this, or it reads 0 forever there. */
     val throttleOrPedalPct: Double get() = if (throttleHasSource) throttlePct else accelPedalPct
     val speedMph: Double get() = speedKph * 0.621371
-    val combinedG: Double get() = sqrt(lateralG * lateralG + longitudinalG * longitudinalG)
+    val combinedG: Double? get() = controlReceipts.gVector?.magnitude
     val totalRearTorque: Double get() = awdLeftTorque + awdRightTorque
 
     // No front/rear split (#226): the rear-unit torque fields (0x2C0) and 0x070 engine torque sit at different, partly
@@ -560,10 +573,26 @@ data class VehicleState(
     }
 
     /** Session marks from this frame (#199). The same instance when nothing changed, as on most CAN frames. */
-    fun withPeaksUpdated(canId: Int? = null, receivedNanos: Long? = null): VehicleState {
-        val receipts = when {
-            canId == CanDecoder.ID_LAT_ACCEL -> controlReceipts.copy(lateralMs = lastUpdate, lateralNanos = receivedNanos)
-            canId == CanDecoder.ID_LONG_ACCEL -> controlReceipts.copy(longitudinalMs = lastUpdate, longitudinalNanos = receivedNanos)
+    fun withPeaksUpdated(canId: Int? = null, receivedNanos: Long? = null, elapsedNanos: Long? = null): VehicleState {
+        val receipts = when (canId) {
+            CanDecoder.ID_LAT_ACCEL, CanDecoder.ID_LONG_ACCEL -> {
+                val lateral = canId == CanDecoder.ID_LAT_ACCEL
+                val next = FrameReceipt(lastUpdate, receivedNanos, elapsedNanos)
+                val other = if (lateral) controlReceipts.longitudinalPeakReceipt else controlReceipts.lateralPeakReceipt
+                val vector = if (next.pairsWith(other)) {
+                    // A fresh identity survives conflation even when the UI misses the unpaired
+                    // frame or disconnect. Reuse it only across consecutive valid pairs.
+                    val previous = controlReceipts.gVector
+                    val continuity = previous?.takeIf { next.pairsWith(it.receipt) }?.continuity ?: Any()
+                    GVector(lateralG, longitudinalG, next, continuity)
+                } else null
+                if (lateral) controlReceipts.copy(lateralPeakReceipt = next, gVector = vector)
+                else controlReceipts.copy(longitudinalPeakReceipt = next, gVector = vector)
+            }
+            null -> { // Demo ticks supply both axes together.
+                val vector = GVector(lateralG, longitudinalG, FrameReceipt(lastUpdate, null, null))
+                if (vector == controlReceipts.gVector) controlReceipts else controlReceipts.copy(gVector = vector)
+            }
             else -> controlReceipts
         }
         val current = if (receipts === controlReceipts) this else copy(controlReceipts = receipts)
@@ -587,15 +616,32 @@ data class VehicleState(
 
     /** Include time in suspend where the field has its own elapsed receipt. */
     internal fun fieldAgeMs(tag: String, now: Long, elapsedNow: Long? = null): Long? {
+        val frame = when (tag) {
+            CanDecoder.THROTTLE_TAG -> controlReceipts.throttleReceipt
+            CanDecoder.PEDAL_TAG -> controlReceipts.reverseReceipt
+            CanDecoder.GEAR_TAG -> controlReceipts.gearReceipt
+            CanDecoder.BRAKE_TAG -> controlReceipts.brakeReceipt
+            CanDecoder.WHEELS_TAG -> controlReceipts.wheelsReceipt
+            CanDecoder.STEERING_TAG -> controlReceipts.steeringReceipt
+            CanDecoder.LAT_G_TAG -> controlReceipts.lateralReceipt
+            CanDecoder.LONG_G_TAG -> controlReceipts.longitudinalReceipt
+            else -> null
+        }
+        if (frame != null) return receiptAgeMs(now, frame.wallMs, elapsedNow, frame.elapsedNanos)
         val elapsedAt = when (tag) {
             CanDecoder.RPM_TAG -> return rpmAgeMs(now, elapsedNow)
             CanDecoder.SPEED_TAG -> return speedAgeMs(now, elapsedNow)
             "fuelLevelPct" -> controlReceipts.fuelElapsedNanos
-            "oilTempC" -> controlReceipts.oilHistory?.elapsedNanos
-            "coolantTempC" -> controlReceipts.coolantHistory?.elapsedNanos
-            "ambientTempC" -> controlReceipts.ambientHistory?.elapsedNanos
-            "intakeTempC" -> controlReceipts.intakeElapsedNanos
-            "ptuTempC", BoostRule.CAN_TAG -> controlReceipts.boostElapsedNanos // same 0x0F8 frame
+            StartStop.TAG -> controlReceipts.startStopElapsedNanos
+            // Live heat uses the last frame even while #251 waits for corroboration for history.
+            "ptuTempC", BoostRule.CAN_TAG -> controlReceipts.boostElapsedNanos // 0x0F8
+            "intakeTempC" -> controlReceipts.intakeElapsedNanos // 0x2F0
+            "oilTempC" -> controlReceipts.boostElapsedNanos
+                ?: controlReceipts.oilHistory?.takeIf { it.acceptedC == oilTempC }?.elapsedNanos
+            "coolantTempC" -> controlReceipts.intakeElapsedNanos
+                ?: controlReceipts.coolantHistory?.takeIf { it.acceptedC == coolantTempC }?.elapsedNanos
+            "ambientTempC" -> controlReceipts.ambientElapsedNanos
+                ?: controlReceipts.ambientHistory?.takeIf { it.acceptedC == ambientTempC }?.elapsedNanos
             else -> polledElapsedNanos(tag)
         }
         return receiptAgeMs(now, fieldLastUpdateMs[tag], elapsedNow, elapsedAt)
@@ -647,17 +693,16 @@ data class VehicleState(
     internal val recordCoolant: Boolean get() = controlReceipts.coolantHistory?.let { it.acceptedC == coolantTempC } != false
 
     /** The same ambient snapshot rule for drive points and both PERF finish paths (#251). */
-    internal fun ambientForHistory(nowMs: Long): Double {
-        // The throttled freshness stamp can predate the frame that confirmed this reading.
+    internal fun ambientForHistory(nowMs: Long, elapsedNow: Long? = null): Double {
+        // The throttled display stamp can predate the receipt that confirmed this value.
         val history = controlReceipts.ambientHistory
         if (history != null && (ambientTempC != history.acceptedC || history.ms > nowMs)) return -99.0
-        return if (tempAvail(ambientTempC, "ambientTempC", nowMs) == TempAvail.AVAILABLE) ambientTempC else -99.0
+        return if (tempAvail(ambientTempC, "ambientTempC", nowMs, elapsedNow) == TempAvail.AVAILABLE) ambientTempC else -99.0
     }
 
     fun withPeaksReset(atNanos: Long? = controlReceipts.peaksResetNanos): VehicleState = copy(
         session = SessionMarks(),
-        controlReceipts = controlReceipts.withoutConfirmation().copy(
-            peaksResetNanos = atNanos, lateralMs = null, longitudinalMs = null, lateralNanos = null, longitudinalNanos = null),
+        controlReceipts = controlReceipts.withoutConfirmation().withoutAxisPair().copy(peaksResetNanos = atNanos),
     )
 }
 
@@ -674,7 +719,7 @@ data class StartStop(
     val latched: Boolean? = null,
 ) {
     companion object {
-        /** Receipt of the latest 0x2D8 frame, stamped at most once a second (CanDecoder.stampFresh). */
+        /** Receipt of 0x2D8. Every transport receipt renews the report, including identical frames. */
         const val TAG = "startStop2D8"
         /**
          * [latched] is the car's report only while 0x2D8 keeps arriving (#748): a stamp older than this is a held value.
@@ -689,8 +734,9 @@ data class StartStop(
          * stage and [com.openrs.dash.can.StartStopCommand] read this, never the held value; DIAG shows the held value raw.
          */
         fun reported(vs: VehicleState, nowMs: Long): Boolean? {
-            val at = vs.fieldLastUpdateMs[TAG] ?: return null
-            return if (nowMs - at in 0L..FRESH_MS) vs.startStop.latched else null
+            if (!vs.isConnected) return null
+            val age = vs.fieldAgeMs(TAG, nowMs) ?: return null
+            return if (age in 0L..FRESH_MS) vs.startStop.latched else null
         }
     }
 }

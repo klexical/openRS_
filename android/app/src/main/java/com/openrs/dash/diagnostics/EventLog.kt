@@ -1,5 +1,6 @@
 package com.openrs.dash.diagnostics
 
+import com.openrs.dash.data.CarPosition
 import com.openrs.dash.demo.DemoMode
 import org.json.JSONObject
 import java.io.BufferedOutputStream
@@ -121,7 +122,27 @@ object EventLog {
     @Volatile internal var runningFile: File? = null; private set
 
     /** The recorder's current position while a drive is being recorded, else null. Set once by the app. */
-    @Volatile var position: () -> Pair<Double, Double>? = { null }
+    @Volatile internal var position: () -> CarPosition.LoggedFix? = { null }
+
+    // Private log only. The marker immediately precedes pos and is never copied into a ZIP.
+    private const val OWNER = ",\"_drive\":\""
+    private const val POS = ",\"pos\":["
+    private fun ownerField(key: CarPosition.Owner) = OWNER + key.driveId + ":" + key.startTime + "\""
+
+    internal class PositionScope(
+        val owner: CarPosition.Owner, val span: LongRange, val cutoff: PositionCutoff? = null,
+        points: List<com.openrs.dash.data.DrivePointEntity>? = null,
+    ) {
+        val marker = ownerField(owner)
+        // Old logs can contain a dot whose point write failed or was skipped. Match the
+        // precision actually written by emit(), without copying private owner markers.
+        private val locations by lazy {
+            points?.mapTo(HashSet()) { coordinate(it.lat) + "," + coordinate(it.lng) }
+        }
+        fun includes(lat: Double?, lng: Double?) = lat != null && lng != null &&
+            contains(coordinate(lat) + "," + coordinate(lng))
+        fun contains(location: String) = locations?.contains(location) != false
+    }
     /** Seconds-since-session clock: the raw log's. */
     @Volatile internal var relMs: () -> Long = { DiagnosticLogger.sessionRelMs() }
     @Volatile internal var wallClock: () -> Long = System::currentTimeMillis
@@ -206,7 +227,8 @@ object EventLog {
                 Fields(sb).fields()
                 // The fix lookup must stay outside this lock. Another START may have won in between.
                 if (pos != null && atLookup === owner) {
-                    sb.append(",\"pos\":[").append(coordinate(pos.first)).append(',').append(coordinate(pos.second)).append(']')
+                    sb.append(ownerField(pos.owner)).append(POS)
+                        .append(coordinate(pos.lat)).append(',').append(coordinate(pos.lng)).append(']')
                 }
                 sb.append("}\n")
                 if (!queue.offer(Line(sb.toString(), kind in RESERVED_KINDS))) queueDropped.incrementAndGet()
@@ -373,13 +395,11 @@ object EventLog {
      * (#510: an export never holds a log whole). A last line without its line end (the process died inside a write) is
      * left out.
      *
-     * A line keeps its `"pos"` field only when its clock time (the header's `startedAtMs` plus its own `t`) lies in
-     * [keepPositionMs], the span of the drive whose route the export holds: a position stays beside the route it is a
-     * point of, and the kept sessions of other drives carry none. null, a header that can't be read or a line whose
-     * time can't be read cuts the position.
+     * A clock span alone cannot prove ownership after a clock correction. Require
+     * the selected drive's private marker as well. Older lines keep the observation.
      */
-    fun copy(session: SessionFile, out: OutputStream, keepPositionMs: LongRange?) =
-        (open(session) ?: throw java.io.FileNotFoundException("the session's file is gone")).use { copy(session, it, out, keepPositionMs) }
+    internal fun copy(session: SessionFile, out: OutputStream, scope: PositionScope?) =
+        (open(session) ?: throw java.io.FileNotFoundException("the session's file is gone")).use { copy(session, it, out, scope) }
 
     /**
      * The session's file, opened for [copy]; null when it has gone since it was listed (a session that started
@@ -387,25 +407,26 @@ object EventLog {
      */
     fun open(session: SessionFile): java.io.InputStream? = try { session.file.inputStream() } catch (_: java.io.IOException) { null }
 
-    fun copy(
-        session: SessionFile, input: java.io.InputStream, out: OutputStream, keepPositionMs: LongRange?,
-        cutoff: PositionCutoff? = null,
+    internal fun copy(
+        session: SessionFile, input: java.io.InputStream, out: OutputStream, scope: PositionScope?,
     ) {
         var startedAtMs: Long? = null
         var first = true
         fun write(line: ByteArrayOutputStream) {
+            val text = line.toString(Charsets.UTF_8.name())
+            val at = startedAtMs?.let { start -> lineMs(text)?.let { start + it } }
             if (first) {
                 first = false
-                startedAtMs = runCatching { JSONObject(line.toString(Charsets.UTF_8.name())).getLong("startedAtMs") }.getOrNull()
-                line.writeTo(out)
-            } else {
-                val text = line.toString(Charsets.UTF_8.name())
-                val cut = withoutPosition(text)
-                val at = startedAtMs?.let { start -> lineMs(text)?.let { start + it } }
-                if (cut === text || (keepPositionMs != null && at != null && at in keepPositionMs &&
-                        cutoff?.includes(session.number, text) != false)) line.writeTo(out)
-                else out.write(cut.toByteArray(Charsets.UTF_8))
+                startedAtMs = runCatching { JSONObject(text).getLong("startedAtMs") }.getOrNull()
             }
+            val key = text.lastIndexOf(OWNER)
+            val pos = text.lastIndexOf(POS)
+            val keep = scope != null && key >= 0 && pos == key + scope.marker.length &&
+                text.startsWith(scope.marker, key) && at != null && at in scope.span &&
+                scope.cutoff?.includes(session.number, text) != false && text.endsWith("]}") &&
+                scope.contains(text.substring(pos + POS.length, text.length - 2))
+            val exported = if (keep) text.removeRange(key, pos) else withoutPosition(text)
+            if (exported === text) line.writeTo(out) else out.write(exported.toByteArray(Charsets.UTF_8))
             out.write('\n'.code)
         }
         run {
@@ -442,8 +463,8 @@ object EventLog {
 
     /** [line] without its trailing `"pos"` field. The field is only ever the last one, and no quoted value can hold `,"pos":[` unescaped. */
     internal fun withoutPosition(line: String): String {
-        val at = line.lastIndexOf(",\"pos\":[")
-        return if (at < 0 || !line.endsWith("]}")) line else line.substring(0, at) + "}"
+        val at = line.lastIndexOf(OWNER).takeIf { it >= 0 } ?: line.lastIndexOf(POS)
+        return if (at < 0) line else line.substring(0, at) + "}"
     }
 
     /**

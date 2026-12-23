@@ -1,6 +1,5 @@
 package com.openrs.dash.ui
 
-import android.os.SystemClock
 import com.openrs.dash.OpenRSDashApp
 import com.openrs.dash.data.ThermalPredictor
 import com.openrs.dash.data.ThermalPredictor.ClimbTrend
@@ -212,8 +211,30 @@ data class ThermalVerdict(
     val banners: List<ThermalPredictor.SensorPrediction> = emptyList(),
     /** [DemoMode.sessionEpoch] the verdict was computed in — a verdict from an older session is void. */
     val epoch: Int = 0,
+    /** Beginning of this uninterrupted READY verdict, on the provider's elapsed clock. */
+    internal val readySinceElapsedNanos: Long? = null,
+    internal val readingsId: Long? = null,
 ) {
     val isReady: Boolean get() = state == ThermalState.TEMPS_READY
+
+    /** A GPS fix may run before the next readiness tick after sleep. Only the shared
+     * verdict can grant READY. The actual inputs at this fix can veto it. */
+    internal fun readyAtFix(
+        saved: VehicleState, profile: ThermalLimits, now: Long, elapsedNow: Long, acquired: Long,
+    ): Boolean {
+        // A delayed provider fix cannot inherit a hold completed after its acquisition.
+        if (!isReady || readySinceElapsedNanos == null || readySinceElapsedNanos > acquired ||
+            limits != profile || readingsId != saved.decodeSeq[VehicleState.READINGS_ID]) return false
+        return sensors.all { reading ->
+            val sensor = reading.sensor
+            val value = sensor.valueC(saved)
+            val availability = saved.tempAvail(value, sensor.tag, now, elapsedNow)
+            if (!reading.counts) availability == TempAvail.WARMING
+            else availability == TempAvail.AVAILABLE && value >= reading.minC &&
+                (reading.warnC == null || value < reading.warnC)
+        }
+    }
+
     fun reading(s: ThermalSensor): SensorReadiness? = sensors.firstOrNull { it.sensor == s }
     val gaps: List<SensorReadiness> get() = sensors.filter { it.isGap }
     /** Conditions beyond the first deciding reading — other deciding readings, plus missing ones under a heat state. */
@@ -261,9 +282,8 @@ const val MAX_STEP_MS = 2_000L
 
 /**
  * Stateful evaluator. Not thread-safe — [ThermalReadinessSession] serialises access; tests drive
- * it directly with explicit wall ([nowMs], for freshness and predictor samples) and monotonic
- * ([monoMs], for holds) clocks. Only [System.nanoTime] can be compared with the transport
- * receipts. Its origin and sleep behaviour can differ from [SystemClock.elapsedRealtime].
+ * it directly with wall time for sample dates and elapsed realtime for holds and
+ * measurement age. Only [System.nanoTime] can be compared with awake receipt times.
  */
 class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPredictor()) {
 
@@ -306,6 +326,8 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
     private var correctionNanos: Long? = null
     private var correctionWallMs = 0L
     private var lastLimits: ThermalLimits? = null
+    private var readySince: Long? = null
+    private var readingsId: Long? = null
 
     /** Drops every hold, latch and the predictor's history (offline, session reset, demo epoch). */
     fun reset() {
@@ -326,6 +348,8 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
         correctionNanos = null
         correctionWallMs = 0L
         lastLimits = null
+        readySince = null
+        readingsId = null
     }
 
     private fun afterCorrection(s: ThermalSensor, vs: VehicleState, receipt: Long): Boolean {
@@ -338,9 +362,14 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
 
     fun evaluate(
         vs: VehicleState, limits: ThermalLimits, nowMs: Long, monoMs: Long,
-        epoch: Int = 0, nowNanos: Long? = null,
+        epoch: Int = 0, nowNanos: Long? = null, elapsedNow: Long = monoMs * 1_000_000L,
     ): ThermalVerdict {
         if (!vs.isConnected) { reset(); return ThermalVerdict.noLiveData(epoch) }
+        val session = vs.decodeSeq[VehicleState.READINGS_ID]
+        if (readingsId != session) {
+            reset()
+            readingsId = session
+        }
         val continuous = lastMono >= 0 && monoMs - lastMono in 0..MAX_STEP_MS
         // Wall time can jump even when both clocks advanced. A correction
         // can compress a measured interval or stretch it past the cutoff.
@@ -363,10 +392,11 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
             // A profile / threshold change is not a recovery or a warm-up: no hold (heat, forecast or
             // warm-up) carries across different thresholds — every reading is re-derived from scratch.
             latches.values.forEach { it.clearHeat(); it.warm = false; it.seenBelowTarget = false; it.aboveTarget.reset() }
+            readySince = null
             lastLimits = limits
         }
 
-        val avail = ThermalSensor.entries.associateWith { s -> vs.tempAvail(s.valueC(vs), s.tag, nowMs) }
+        val avail = ThermalSensor.entries.associateWith { s -> vs.tempAvail(s.valueC(vs), s.tag, nowMs, elapsedNow) }
 
         val sampleDue = restartSeries || lastFeedMono < 0 || monoMs - lastFeedMono >= READINESS_TICK_MS - CLOCK_TOLERANCE_MS
         if (sampleDue) lastFeedMono = monoMs
@@ -491,7 +521,7 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
 
             SensorReadiness(
                 sensor = s, valueC = v, avail = a,
-                ageMs = stamp?.let { (nowMs - it).coerceAtLeast(0L) },
+                ageMs = stamp?.let { vs.fieldAgeMs(s.tag, nowMs, elapsedNow)?.coerceAtLeast(0L) },
                 warnC = warn, critC = crit,
                 heat = l.heat, heatClearBelowC = clearBelow, heatClearHeldMs = clearHeld,
                 forecast = l.forecast, forecastLive = forecastLive, forecastClearHeldMs = forecastHeld,
@@ -509,7 +539,9 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
             readings.any { !it.sensor.required && it.counts && !it.warm } -> ThermalState.DRIVETRAIN_WARMING
             else -> ThermalState.TEMPS_READY
         }
-        return ThermalVerdict(state, limits, readings, banners, epoch)
+        readySince = if (state == ThermalState.TEMPS_READY)
+            readySince?.takeIf { continuous && it <= elapsedNow } ?: elapsedNow else null
+        return ThermalVerdict(state, limits, readings, banners, epoch, readySince, readingsId)
     }
 }
 
@@ -522,6 +554,7 @@ object ThermalReadinessSession {
     private val engine = ThermalReadinessEngine()
     private val _verdict = MutableStateFlow(ThermalVerdict.noLiveData())
     val verdict: StateFlow<ThermalVerdict> = _verdict.asStateFlow()
+    internal fun currentVerdict(): ThermalVerdict? = verdict.value.takeIf { it.epoch == DemoMode.sessionEpoch.value }
 
     /** THERMAL banner snoozes (label → wall ms). Snoozing hides the banner only, never HEAT RISING. */
     private val _snoozed = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -537,7 +570,9 @@ object ThermalReadinessSession {
             launch {
                 combine(
                     DemoMode.sessionEpoch,
-                    app.vehicleState.map { it.isConnected }.distinctUntilChanged(),
+                    app.vehicleState.map {
+                        if (it.isConnected) it.decodeSeq[VehicleState.READINGS_ID] ?: 0L else null
+                    }.distinctUntilChanged(),
                     UserPrefsStore.prefs.map { ThermalLimits.from(it) }.distinctUntilChanged(),
                 ) { _, _, _ -> }.collect { evaluateNow() }
             }
@@ -568,9 +603,10 @@ object ThermalReadinessSession {
         }
         val vs = OpenRSDashApp.instance.vehicleState.value
         if (!vs.isConnected) _snoozed.value = emptyMap()
+        val elapsed = android.os.SystemClock.elapsedRealtimeNanos()
         _verdict.value = engine.evaluate(
             vs, ThermalLimits.from(UserPrefsStore.prefs.value),
-            System.currentTimeMillis(), SystemClock.elapsedRealtime(), epoch, System.nanoTime(),
+            System.currentTimeMillis(), elapsed / 1_000_000L, epoch, System.nanoTime(), elapsed,
         )
     }
 }
@@ -590,8 +626,15 @@ fun tempStaleAfterMs(tag: String): Long = when (tag) {
 }
 
 /** The one availability rule for a temperature reading — every surface and readiness use it. */
-fun VehicleState.tempAvail(valueC: Double, tag: String, now: Long = System.currentTimeMillis()): TempAvail =
-    tempAvailFor(valueC, fieldLastUpdateMs[tag], tempStaleAfterMs(tag), now).whenDisconnected(isConnected)
+fun VehicleState.tempAvail(
+    valueC: Double, tag: String, now: Long = System.currentTimeMillis(), elapsedNow: Long? = null,
+): TempAvail {
+    val limit = tempStaleAfterMs(tag)
+    val avail = tempAvailFor(valueC, fieldLastUpdateMs[tag], limit, now).whenDisconnected(isConnected)
+    if (avail != TempAvail.AVAILABLE) return avail
+    val age = fieldAgeMs(tag, now, elapsedNow) ?: return TempAvail.STALE
+    return if (age in 0L..limit) TempAvail.AVAILABLE else TempAvail.STALE
+}
 
 // ── Text (user's unit; comparisons above stay in °C) ────────────────────────
 

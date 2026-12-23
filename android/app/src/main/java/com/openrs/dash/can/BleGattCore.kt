@@ -128,7 +128,10 @@ class BleGattCore(
         if (!l.discoverServices()) servicesReady.completeExceptionally(IOException("BLE service discovery couldn't start"))
     }
 
+    internal val lifetime = TransportAttempt()
+
     fun onDisconnected(status: Int) {
+        lifetime.end() // Before waking any writer or reader. Already queued lines can still drain.
         if (readEnd == null) readEnd = "Bluetooth disconnected (GATT $status)"
         val e = IOException("BLE disconnected (GATT $status)")
         if (!writeDone.isCompleted) writeDone.completeExceptionally(e)
@@ -385,6 +388,7 @@ class BleGattCore(
     }
 
     fun close() {
+        lifetime.end()
         if (!writeDone.isCompleted) writeDone.completeExceptionally(IOException("BLE closed"))
         failSetup(IOException("BLE closed"))
         link?.let { try { it.disconnect(); it.close() } catch (_: Exception) { } }

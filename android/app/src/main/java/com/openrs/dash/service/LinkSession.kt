@@ -2,6 +2,7 @@ package com.openrs.dash.service
 
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.DriveModeRequests
+import com.openrs.dash.can.TransportAttempt
 import com.openrs.dash.data.AutoStopRecord
 import com.openrs.dash.data.AutoStopWatch
 import com.openrs.dash.data.LiveTelemetry
@@ -56,8 +57,10 @@ internal class LinkSession(
         fun onEngineRunning(sessionId: Long) {}
         /** #316: the connection was lost at [atMs] (the drop's moment, or the closure's). */
         fun onConnectionLost(atMs: Long) {}
+        fun onLocationLinkPending() {}
         /** #316: the connection is up again. */
         fun onConnectionBack() {}
+        fun onConnectionBack(attempt: TransportAttempt) { onConnectionBack() }
     }
 
     /** "Engine running" was reported on the current connection; cleared by [onConnectionBack] (QA F3 on 3a4967b). */
@@ -116,14 +119,33 @@ internal class LinkSession(
      */
     fun onConnectionLost(atMs: Long) { link.deliver(gen) { recorder.onConnectionLost(atMs) } }
 
-    private var connectedBefore = false
-    private var handshakePending = false
+    /** Stop admitting locations as soon as the transport ends, before any retry delay. */
+    fun onStreamEnd() { link.deliver(gen) {
+        stream = Stream.ENDED
+        recorder.onLocationLinkPending()
+    } }
 
-    /** Same-job retry (#600, #767). The first frame may reach the collector before CONNECTED.
-     * Establish its readings and attribution boundary synchronously at the handshake. */
+    private enum class Stream { DIRECT, HANDSHAKE_PENDING, ENDED, PHYSICAL }
+    private var stream = Stream.DIRECT // Direct sources have no separate handshake callback.
+    private var connectedBefore = false
+
+    /** The physical handshake precedes both frames and presentation. A retry may never produce
+     * a distinct CONNECTED value for a slow collector. The next attempt starts its own interval. */
+    fun onHandshake(attempt: TransportAttempt) {
+        link.establish(gen, attempt) {
+            stream = Stream.PHYSICAL
+            recorder.onLocationLinkPending()
+            prepareConnection()
+            telemetry.setLink(connected = true, reconnecting = false)
+            recorder.onConnectionBack(attempt)
+        }
+    }
+
+    /** Direct sources can signal the handshake and link separately. */
     fun onHandshake() { link.deliver(gen) {
+        recorder.onLocationLinkPending()
         prepareConnection()
-        handshakePending = true
+        stream = Stream.HANDSHAKE_PENDING
     } }
 
     private fun prepareConnection() {
@@ -139,11 +161,13 @@ internal class LinkSession(
         connectedBefore = true
     }
 
-    /** Only notify the recorder when CONNECTED is published (#316). A direct connection
-     * without a separate handshake establishes its boundary here. */
+    /** A direct connection without a separate handshake establishes its boundary here. */
     fun onConnectionBack() { link.deliver(gen) {
-        if (!handshakePending) prepareConnection()
-        handshakePending = false
+        when (stream) {
+            Stream.PHYSICAL, Stream.ENDED -> return@deliver // A delayed CONNECTED cannot reopen a stream the reader already closed.
+            Stream.HANDSHAKE_PENDING -> stream = Stream.DIRECT
+            Stream.DIRECT -> prepareConnection()
+        }
         recorder.onConnectionBack()
     } }
 
@@ -192,7 +216,7 @@ internal class LinkSession(
                     modeChange = when {
                         current.driveMode == updated.driveMode -> null
                         receivedNanos == null -> DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, receivedMs)
-                        CommandLog.modeRequested(receivedNanos) -> null
+                        CommandLog.modeRequested(receivedNanos, elapsedNanos) -> null
                         else -> DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, receivedMs, lastSent = 0L)
                     }
                     controlChanges = CommandLog.changes(current, updated)
@@ -220,7 +244,7 @@ internal class LinkSession(
         modeChange?.let { DiagnosticLogger.event("DM_CHANGE", it) }
         // #252: every change the car reports on a control goes to the event log, asked for or not, with the frame's bytes
         // as the raw log holds them (an earlier session keeps its event log and no raw log)
-        for (change in controlChanges) CommandLog.changed(change, canId, loggedData, atRelMs, receivedNanos)
+        for (change in controlChanges) CommandLog.changed(change, canId, loggedData, atRelMs, receivedNanos, elapsedNanos)
 
         // The engine, the speed or the start-stop switch was heard: one reading for the auto-stop watch
         if (logged != null && (canId == CanDecoder.ID_ENGINE_RPM || canId == CanDecoder.ID_SPEED || canId == CanDecoder.ID_START_STOP_2D8)) {

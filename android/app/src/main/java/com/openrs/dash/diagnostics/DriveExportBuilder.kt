@@ -503,8 +503,10 @@ internal object DriveExportBuilder {
             peaksArray.put(JSONObject().apply {
                 put("type", peak.type.name)
                 put("value", peak.value)
-                put("lat", peak.lat)
-                put("lng", peak.lng)
+                if (drive.hasGps) {
+                    put("lat", peak.lat)
+                    put("lng", peak.lng)
+                }
                 put("timestampMs", peak.ts)
                 peak.source?.let { put("source", it) }
             })
@@ -520,8 +522,10 @@ internal object DriveExportBuilder {
                 peaksArray.put(JSONObject().apply {
                     put("type", PeakType.BOOST.name)
                     put("value", best.boostPsi)
-                    put("lat", best.lat)
-                    put("lng", best.lng)
+                    if (drive.hasGps) {
+                        put("lat", best.lat)
+                        put("lng", best.lng)
+                    }
                     put("timestampMs", best.timestamp)
                     source?.let { put("source", it) }
                 })
@@ -617,14 +621,19 @@ internal object DriveExportBuilder {
         // ── Bookmarks ───────────────────────────────────────────
         if (bookmarks.isNotEmpty()) {
             val bmArray = JSONArray()
+            // MARK can refer to a fix from before the tap. Its time is the note time, not the fix time.
+            val route = if (hasRoute(drive, points)) points.asSequence().filter { it.driveId == drive.id }
+                .map { it.lat to it.lng }.toHashSet() else emptySet()
             bookmarks.forEach { bm ->
                 bmArray.put(JSONObject().apply {
                     put("timestamp", bm.timestamp)
                     // An observer's note, not a decoded signal; relMs = time from the drive's start
                     put("kind", com.openrs.dash.data.ObserverNote.KIND)
                     put("relMs", bm.timestamp - drive.startTime)
-                    put("lat", bm.lat)
-                    put("lng", bm.lng)
+                    if (bm.driveId == drive.id && (bm.lat to bm.lng) in route) {
+                        put("lat", bm.lat)
+                        put("lng", bm.lng)
+                    }
                     put("label", bm.label)
                     put("speedKph", bm.speedKph.takeIf { it >= 0 } ?: JSONObject.NULL)
                     put("rpm", bm.rpm.takeIf { it >= 0 } ?: JSONObject.NULL)

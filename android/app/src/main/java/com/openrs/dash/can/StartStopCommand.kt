@@ -74,18 +74,23 @@ object StartStopCommand {
             if (connectionId() != link) return Outcome.ConnectionLost
             var requestedAt = wall()
             var submittedNanos = System.nanoTime()
+            var request = CommandTimer(clock)
             var now = StartStop.reported(state(), requestedAt) ?: return Outcome.Refused
             var refused = false
-            val result = if (api is LoggedCommandSender) api.setStartStop(on, onWrite = { submitted ->
-                submittedNanos = submitted
-                requestedAt = wall()
-            }) {
-                requestedAt = wall()
-                val live = StartStop.reported(state(), requestedAt)
-                refused = live == null || !supported()
-                if (live != null) now = live
-                !refused && connectionId() == link
-            } else api.setStartStop(on)
+            val answer = FirmwareAnswer()
+            val result = answer.send {
+                if (api is LoggedCommandSender) api.setStartStop(on, onWrite = { submitted ->
+                    submittedNanos = submitted
+                    request = CommandTimer(clock)
+                    requestedAt = wall()
+                }) {
+                    requestedAt = wall()
+                    val live = StartStop.reported(state(), requestedAt)
+                    refused = live == null || !supported()
+                    if (live != null) now = live
+                    !refused && connectionId() == link
+                } else api.setStartStop(on)
+            }
             if (refused) return Outcome.Refused
             if (connectionId() != link) return Outcome.ConnectionLost
             var unanswered: String? = null
@@ -97,25 +102,28 @@ object StartStopCommand {
                 unanswered = text
             }
             if (now == wantLatched) return Outcome.Already
-            // The wall clock determines reading freshness. Only elapsed time bounds the watch.
-            fun elapsed() = clock?.let { it() - requestedAt } ?: ((System.nanoTime() - submittedNanos) / 1_000_000L)
-            val answeredAt = elapsed()
+            // An adapter wait must not consume the post-answer watch (#748).
+            val watch = answer.watch(result, clock)
             var heldSince = -1L
             while (true) {
                 val vs = state()
                 val at = wall()
-                val waited = elapsed() - answeredAt
+                val waited = watch.ms()
                 if (!vs.isConnected || connectionId() != link) return Outcome.ConnectionLost
                 // Live frames carry the arrival time, including those queued before the write.
                 val after = vs.controlReceipts.startStop?.let { it - submittedNanos > 0L } ?: (api !is LoggedCommandSender)
+                // The extra hold interval can finish an in-window match, never start a late one.
+                if (waited > WINDOW_MS + HOLD_MS || (heldSince < 0 && waited > WINDOW_MS)) {
+                    return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(request.ms())
+                }
                 if (after && StartStop.reported(vs, at) == wantLatched) {
                     if (heldSince < 0) heldSince = waited
-                    if (waited - heldSince >= HOLD_MS) return Outcome.Confirmed(elapsed(), unanswered)
+                    if (waited - heldSince >= HOLD_MS) return Outcome.Confirmed(request.ms(), unanswered)
                 } else {
                     heldSince = -1L
                 }
                 if (waited >= WINDOW_MS + HOLD_MS || (heldSince < 0 && waited >= WINDOW_MS)) {
-                    return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(elapsed())
+                    return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(request.ms())
                 }
                 delay(POLL_MS)
             }

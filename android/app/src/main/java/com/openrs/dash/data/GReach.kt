@@ -9,6 +9,33 @@ import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 
+/** The two measurements accepted together for both the live chart and the session reach. */
+@Immutable
+@ConsistentCopyVisibility
+data class GVector internal constructor(
+    val lateral: Double, val longitudinal: Double,
+    internal val receipt: FrameReceipt,
+    internal val continuity: Any? = null,
+) {
+    internal val sampleMs: Long get() = (receipt.elapsedNanos ?: receipt.nanos)?.div(1_000_000L) ?: receipt.wallMs
+
+    // A consumer can skip both a producer reset and intermediate valid vectors. Check both.
+    internal fun follows(previous: GVector): Boolean =
+        continuity === previous.continuity && receipt.pairsWith(previous.receipt)
+
+    val magnitude: Double get() = hypot(lateral, longitudinal)
+}
+
+/** For real frames, each supplied clock must cover both axes. Awake time alone hides suspend. */
+internal fun FrameReceipt.pairsWith(previous: FrameReceipt?): Boolean {
+    if (previous == null) return false
+    fun close(a: Long?, b: Long?) = if (a == null || b == null) a == b
+        else a - b in 0L..BoostRule.LINK_FRESH_MS * 1_000_000L
+    if (nanos == null && previous.nanos == null && elapsedNanos == null && previous.elapsedNanos == null)
+        return wallMs - previous.wallMs in 0L..BoostRule.LINK_FRESH_MS
+    return close(nanos, previous.nanos) && close(elapsedNanos, previous.elapsedNanos)
+}
+
 /**
  * How far a connection session has pushed the car in each direction of the G-force chart: the furthest combined g per
  * direction sector, the peak along each half-axis, the single largest combined reading, and the largest yaw rate and
@@ -39,16 +66,7 @@ data class GReach(
         if (id == CanDecoder.ID_STEERING) return updatedFrom(0.0, 0.0, 0.0, vs.steeringAngle, false)
         val lateral = id == CanDecoder.ID_LAT_ACCEL
         if (!lateral && id != CanDecoder.ID_LONG_ACCEL) return this
-        val receipts = vs.controlReceipts
-        val other = if (lateral) receipts.longitudinalMs else receipts.lateralMs
-        val otherNanos = if (lateral) receipts.longitudinalNanos else receipts.lateralNanos
-        val nanos = if (lateral) receipts.lateralNanos else receipts.longitudinalNanos
-        // Transport time survives collector stalls. Use decode time only for synchronous sources.
-        val paired = when {
-            nanos != null && otherNanos != null -> nanos - otherNanos in 0L..BoostRule.LINK_FRESH_MS * 1_000_000L
-            nanos == null && otherNanos == null && other != null -> vs.lastUpdate - other in 0L..BoostRule.LINK_FRESH_MS
-            else -> false
-        }
+        val paired = vs.controlReceipts.gVector != null
         return updatedFrom(if (lateral || paired) vs.lateralG else 0.0, if (!lateral || paired) vs.longitudinalG else 0.0,
             if (lateral) vs.yawRate else 0.0, 0.0, paired)
     }

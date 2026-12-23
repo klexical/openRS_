@@ -90,12 +90,14 @@ class LiveTelemetry(
                 decoded == null || decoded === current -> current
                 beforePeakReset(receivedNanos) -> {
                     // A queued frame still reaches the live display and logs, but cannot seed a new pair.
-                    decoded.copy(controlReceipts = decoded.controlReceipts.withoutConfirmation().copy(
+                    val receipts = decoded.controlReceipts.withoutConfirmation()
+                    val axis = canId == CanDecoder.ID_LAT_ACCEL || canId == CanDecoder.ID_LONG_ACCEL
+                    decoded.copy(controlReceipts = (if (axis) receipts.withoutAxisPair() else receipts).copy(
                         oilHistory = current.controlReceipts.oilHistory, coolantHistory = current.controlReceipts.coolantHistory,
                         ambientHistory = current.controlReceipts.ambientHistory),
                         framesPerSecond = fps).also { newState = it }
                 }
-                else -> decoded.withPeaksUpdated(canId, receivedNanos).copy(framesPerSecond = fps).also { newState = it }
+                else -> decoded.withPeaksUpdated(canId, receivedNanos, elapsedNanos).copy(framesPerSecond = fps).also { newState = it }
             }
         }
         // Side effects run exactly once, after the CAS succeeded — never inside the update{} lambda
@@ -106,7 +108,7 @@ class LiveTelemetry(
             if (current.isConnected && current.acceptsReceipt(receivedNanos)) {
                 PerformanceTimer.onOtherReceipt(receivedNanos, elapsedNanos)?.let {
                     val end = wallClock()
-                    FinishedRun(it, current.ambientForHistory(end), end)
+                    FinishedRun(it, current.ambientForHistory(end, elapsedNanos?.let { elapsedClock() }), end)
                 }
             } else null
         } else null
@@ -124,7 +126,7 @@ class LiveTelemetry(
             // hand is saved where it was tapped (PERF)
             PerformanceTimer.onSpeedUpdate(wp.speedKph, wp.rpmAtSpeed(now, elapsedNow), boost,
                 receivedNanos, elapsedNanos).finishedRun
-                ?.let { finished = FinishedRun(it, wp.ambientForHistory(now), now) }
+                ?.let { finished = FinishedRun(it, wp.ambientForHistory(now, elapsedNow), now) }
         }
         return FrameOutcome(decodedHere, finished)
     }
@@ -138,6 +140,8 @@ class LiveTelemetry(
      * [position] carries the recording drive's own fix and its ownership at lookup (#311).
      */
     @Synchronized fun onObdReply(obdState: VehicleState, position: KnockSessionLog.Position? = null) {
+        val now = wallClock()
+        val elapsedNow = if (obdState.controlReceipts.obdElapsedNanos != null) elapsedClock() else null
         var newTip = false
         var newMap = false
         // A posted reply can outlive Reset even on the same adapter connection. Check inside
@@ -156,7 +160,7 @@ class LiveTelemetry(
             // Capture each wheel's first pressure on receipt. A later CAN frame can carry a stale
             // pressure, or one from before a reset, and must not set the new session baseline.
             fun start(tag: String, held: Double, psi: Double) =
-                if (held < 0 && psi > 0 && newSample(tag) && PointGap.tyreCurrent(merged, tag, wallClock())) psi else held
+                if (held < 0 && psi > 0 && newSample(tag) && PointGap.tyreCurrent(merged, tag, now, elapsedNow)) psi else held
             val marks = current.session
             merged.copy(session = marks.copy(
                 tireStartLF = start("tirePressLF", marks.tireStartLF, merged.tirePressLF),
@@ -168,8 +172,6 @@ class LiveTelemetry(
             ))
         }
         countKnock(obdState, krCountedMs)
-        val now = wallClock()
-        val elapsedNow = if (obdState.controlReceipts.obdElapsedNanos != null) elapsedClock() else null
         KnockSessionLog.onState(state.value, now, position, elapsedNow)
         // A Main-thread post can wait while CAN advances. Only the reply snapshot can
         // supply RPM and baro for that TIP. Never retry it against a later CAN state.
@@ -183,7 +185,7 @@ class LiveTelemetry(
     /** The link's flags on the readings (the connection publishes its phase). */
     fun setLink(connected: Boolean, reconnecting: Boolean) {
         state.update {
-            val receipts = if (connected) it.controlReceipts else it.controlReceipts.withoutConfirmation().copy(fuelEpoch = null, lateralMs = null, longitudinalMs = null, lateralNanos = null, longitudinalNanos = null)
+            val receipts = if (connected) it.controlReceipts else it.controlReceipts.withoutConfirmation().withoutAxisPair().copy(fuelEpoch = null)
             it.copy(isConnected = connected, isReconnecting = reconnecting, controlReceipts = receipts)
         }
     }

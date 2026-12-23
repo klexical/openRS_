@@ -29,12 +29,18 @@ object KnockSessionLog {
     @Volatile internal var lastAdmitted: KnockEventEntity? = null
         private set
 
-    class Position internal constructor(internal val owner: Any, val lat: Double, val lng: Double)
+    class Position internal constructor(internal val owner: Any, internal val fix: CarPosition.LoggedFix)
 
-    internal fun position(read: () -> Pair<Double, Double>?): Position? {
+    internal fun position(read: () -> CarPosition.LoggedFix?): Position? {
         val atLookup = owner
-        return read()?.let { (lat, lng) -> Position(atLookup, lat, lng) }
+        return read()?.let { Position(atLookup, it) }
     }
+
+    // The session spans drives and its public rows still have driveId zero. Publish
+    // each observation and its private coordinate owner together for Garage.
+    internal class Observation(val event: KnockEventEntity, val positionOwner: CarPosition.Owner?)
+    @Volatile internal var observations: List<Observation> = emptyList()
+        private set
 
     internal fun positionStart() = synchronized(positionOrder) {
         owner = Any()
@@ -60,6 +66,7 @@ object KnockSessionLog {
             owner = Any()
             lastAdmitted = null
         }
+        observations = emptyList()
         _events.value = emptyList()
         _pulls.value = Pulls()
         droppedEvents = 0
@@ -70,18 +77,19 @@ object KnockSessionLog {
     fun onState(vs: VehicleState, nowMs: Long, position: Position? = null, elapsedNow: Long? = null) {
         vs.rpmForHistory(nowMs, elapsedNow)?.let { tracker.update(nowMs, it, vs.throttleOrPedalPct) }
         val captured = KnockCapture.eventsFrom(vs, gate, driveId = 0L, now = nowMs,
-            lat = position?.lat, lng = position?.lng, elapsedNow = elapsedNow)
+            lat = position?.fix?.lat, lng = position?.fix?.lng, elapsedNow = elapsedNow)
         if (captured.isNotEmpty()) {
             tracker.markKnock(nowMs)
             val rows = synchronized(positionOrder) {
-                val admitted = if (position == null || position.owner === owner) captured
-                    else captured.map { it.copy(lat = null, lng = null) }
-                lastAdmitted = admitted.last()
-                admitted
+                val key = position?.takeIf { it.owner === owner }?.fix?.owner
+                captured.map { event ->
+                    Observation(if (key == null && position != null) event.copy(lat = null, lng = null) else event, key)
+                }.also { lastAdmitted = it.last().event }
             }
-            val merged = _events.value + rows
+            val merged = observations + rows
             if (merged.size > MAX_EVENTS) droppedEvents += merged.size - MAX_EVENTS
-            _events.value = if (merged.size > MAX_EVENTS) merged.subList(merged.size - MAX_EVENTS, merged.size).toList() else merged
+            observations = if (merged.size > MAX_EVENTS) merged.takeLast(MAX_EVENTS) else merged
+            _events.value = observations.map { it.event }
         }
         val p = Pulls(tracker.pullCount, tracker.knockPullCount)
         if (p != _pulls.value) _pulls.value = p

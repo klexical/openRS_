@@ -751,4 +751,48 @@ class LiveTelemetryTest {
     @Test fun `a queued sensor report cannot update a wheel after replacement`() {
         queuedSensorMapping(0x0F, 2)
     }
+
+    @Test fun delayedWheelReplyCannotSeedBaselineAfterSleep() {
+        val elapsed = 70_000_000_000L
+        val stream = LiveTelemetry(wallClock = { now }, elapsedClock = { elapsed })
+        stream.setLink(true, false)
+        fun pressure(age: Long) {
+            val car = stream.readings.value
+            ObdResponseParser.parseBcmResponseAt(byteArrayOf(5, 0x62, 0x28, 0x13, 3, 72), car, now - 59_000L) {
+                stream.onObdReply(it.copy(controlReceipts = it.controlReceipts.copy(obdElapsedNanos = elapsed - age)))
+            }
+        }
+        pressure(62_000_000_000L)
+        assertEquals(42.0, stream.readings.value.tirePressLF, 0.0)
+        assertEquals(-1.0, stream.readings.value.session.tireStartLF, 0.0)
+        pressure(60_000_000_000L)
+        assertEquals(42.0, stream.readings.value.session.tireStartLF, 0.0)
+    }
+
+    @Test fun wheelReassignmentInvalidatesOnlyTheNoLongerOwnedTemperature() {
+        for ((position, id) in listOf(0x0F to 3, 0x11 to 1)) {
+            val stream = LiveTelemetry(wallClock = { now }, elapsedClock = { 500L })
+            stream.setLink(true, false)
+            fun read(reply: VehicleState) = stream.onObdReply(reply.copy(controlReceipts = reply.controlReceipts.copy(obdElapsedNanos = 400L)))
+            fun map(did: Int, number: Int) = ObdResponseParser.parseBcmResponseAt(
+                byteArrayOf(7, 0x62, 0x28, did.toByte(), 0, 0, 0, number.toByte()), stream.readings.value, now, ::read)
+            fun report(number: Int) = ObdResponseParser.parseBcmReassembledAt(
+                byteArrayOf(0x62, 0x28, 0x0B, 0, 0, 0, number.toByte(), 2, 50, 60, 6, 0), stream.readings.value, now, ::read)
+            map(0x0F, 1)
+            map(0x10, 2)
+            report(1)
+            report(2)
+            ObdResponseParser.parseBcmResponseAt(byteArrayOf(5, 0x62, 0x28, 0x13, 3, 72), stream.readings.value, now, ::read)
+            val before = stream.readings.value
+            assertEquals(20.0, before.tireTempLF, 0.0)
+            map(position, id)
+            val updated = stream.readings.value
+            assertEquals(-99.0, updated.tireTempLF, 0.0)
+            assertFalse("tireTempLF" in updated.fieldLastUpdateMs)
+            assertNull(updated.polledElapsedNanos("tireTempLF"))
+            assertEquals(20.0, updated.tireTempRF, 0.0)
+            assertEquals(42.0, updated.tirePressLF, 0.0)
+            assertEquals(before.tpmsLastUpdate, updated.tpmsLastUpdate)
+        }
+    }
 }

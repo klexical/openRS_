@@ -311,9 +311,11 @@ fun scalarAvailFor(
     lastUpdateMs: Long?,
     staleAfterMs: Long = 60_000L,
     now: Long = System.currentTimeMillis(),
+    receiptAgeMs: Long? = null,
 ): TempAvail {
     val seen = (lastUpdateMs ?: 0L) > 0L
-    val fresh = seen && (now - (lastUpdateMs ?: 0L) in 0L..staleAfterMs)
+    val fresh = seen && (now - (lastUpdateMs ?: 0L) in 0L..staleAfterMs) &&
+        (receiptAgeMs == null || receiptAgeMs in 0L..staleAfterMs)
     return when {
         hasReading && fresh -> TempAvail.AVAILABLE
         hasReading          -> TempAvail.STALE

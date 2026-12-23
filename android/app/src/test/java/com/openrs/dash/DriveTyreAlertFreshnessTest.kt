@@ -18,6 +18,7 @@ import com.openrs.dash.ui.DrivePage
 import com.openrs.dash.ui.LinkUi
 import com.openrs.dash.ui.UserPrefs
 import com.openrs.dash.ui.TyreThreshold
+import com.openrs.dash.ui.ThermalReadinessSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,6 +43,45 @@ import java.time.Duration
 class DriveTyreAlertFreshnessTest {
 
     private val now get() = System.currentTimeMillis()
+
+    // DRIVE reads a process-wide thermal verdict as well as the supplied tyre fixture.
+    // Evaluate this test application's idle link now, before the asynchronous 1 Hz tick.
+    @org.junit.Before fun isolateThermalState() {
+        check(!OpenRSDashApp.instance.vehicleState.value.isConnected)
+        ThermalReadinessSession.reset()
+    }
+
+    @Test fun anIndependentThermalAdvisoryPrecedesTheTyreSummaryUntilCleared() {
+        val stream = OpenRSDashApp.instance.liveTelemetry
+        fun samePressures() = said { withOil(car(lf = 42.0, lfAgeMs = 61_000L)) }
+        try {
+            stream.showForTest(VehicleState(isConnected = true))
+            ThermalReadinessSession.reset()
+            val checking = samePressures()
+            assertTrue("$checking", "CHECKING" in checking && "Oil not reporting" in checking)
+        } finally {
+            stream.showForTest(VehicleState())
+            isolateThermalState()
+        }
+        val held = samePressures()
+        assertTrue("$held", "STALE DATA" in held && "CHECKING" !in held)
+    }
+
+    @Test fun elapsedExpiredWheelCannotCreateAScreenImbalance() {
+        val old = android.os.SystemClock.elapsedRealtimeNanos()
+        // Robolectric's next Compose frame sets elapsed time from uptime. Advance
+        // both shadow clocks and check the two independent ages after rendering.
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofSeconds(62))
+        var rendered = VehicleState()
+        val values = said {
+            val vs = withOil(car(42.0, 36.0, 36.0, 36.0, lfAgeMs = 59_000))
+            vs.copy(controlReceipts = vs.controlReceipts.copy(eventElapsedNanos = mapOf("tirePressLF" to old)))
+                .also { rendered = it }
+        }
+        assertTrue(android.os.SystemClock.elapsedRealtimeNanos() - old >= 62_000_000_000L)
+        assertTrue(now - rendered.fieldLastUpdateMs.getValue("tirePressLF") in 59_000L..60_000L)
+        assertTrue("$values", "STALE DATA" in values && "TYRE IMBALANCE" !in values)
+    }
 
     /** BCM 0x2813 (LF) / 0x2814 (RF) / 0x2816 (LR) / 0x2815 (RR) reply for [psi]: psi = raw / 20. */
     private fun tpms(did: Int, psi: Double): ByteArray {

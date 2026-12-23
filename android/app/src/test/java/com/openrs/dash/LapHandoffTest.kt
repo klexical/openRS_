@@ -84,6 +84,7 @@ class LapHandoffTest {
     /** A fresh eastbound fix [x] m east of the S/F point, fix time = now on a synthetic clock (+1 s per fix). */
     private fun <L : Location> at(loc: L, x: Double): L = loc.apply {
         latitude = LapReplay.SF_LAT; longitude = LapReplay.SF_LNG + x / (111_320.0 * cos(Math.toRadians(LapReplay.SF_LAT)))
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(1))
         bearing = 90f; speed = 20f; clock += 1_000; time = clock; elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
     }
 

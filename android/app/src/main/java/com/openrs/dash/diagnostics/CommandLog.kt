@@ -86,7 +86,7 @@ object CommandLog {
 
     /** A command that went to the adapter: its id, what it asked, when (session clock) and the tap it answers (0 = none). */
     class Sent internal constructor(val control: CarControl, val id: Long, val target: String, val tMs: Long,
-                                    val tap: Long, internal val session: Long, internal val nanos: Long)
+                                    val tap: Long, internal val session: Long, internal val nanos: Long, internal val elapsedNanos: Long)
 
     /** Identity is private to the attempt. The exported number can start at one in each file. */
     class Tap internal constructor(internal val id: Long) {
@@ -152,14 +152,17 @@ object CommandLog {
     }
 
     /** A command for [control] is about to be written to the adapter. */
-    @Synchronized fun sent(control: CarControl, target: String, nanos: Long = System.nanoTime()): Sent {
+    @Synchronized fun sent(
+        control: CarControl, target: String, nanos: Long = System.nanoTime(),
+        elapsedNanos: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+    ): Sent {
         val id = ids.incrementAndGet()
         val tap = pending[control.ordinal]?.id ?: 0L
         val t = EventLog.emit("cmd.sent") {
             put("id", id).put("what", control.key).put("target", target)
             if (tap > 0) put("tap", tap)
         }
-        return Sent(control, id, target, t, tap, session, nanos).also {
+        return Sent(control, id, target, t, tap, session, nanos, elapsedNanos).also {
             pending[control.ordinal]?.submission = it
             lastSent.set(control.ordinal, it)
         }
@@ -189,21 +192,32 @@ object CommandLog {
         return out ?: emptyList()
     }
 
-    /** Both logs must attribute the same receipt even across a wall-clock correction. */
-    internal fun modeRequested(receivedNanos: Long): Boolean {
+    // Awake receipt establishes strict ordering. Elapsed receipt bounds attribution even over
+    // suspend. A queued report keeps its original receipt, independent of collector delay.
+    private fun Sent.owns(orderedAge: Long, elapsedAt: Long?): Boolean {
+        val limit = REQUEST_WINDOW_MS * 1_000_000L
+        return orderedAge in 1L..limit && (elapsedAt == null || elapsedAt - elapsedNanos in 0L..limit)
+    }
+
+    internal fun modeRequested(
+        receivedNanos: Long, elapsedAt: Long? = android.os.SystemClock.elapsedRealtimeNanos(),
+    ): Boolean {
         val sent = lastSent.get(CarControl.DRIVE_MODE.ordinal) ?: return false
-        return receivedNanos - sent.nanos in 1L..REQUEST_WINDOW_MS * 1_000_000L
+        return sent.owns(receivedNanos - sent.nanos, elapsedAt)
     }
 
     /** Writes one `change` line: the car's report, read from CAN [canId], whose data the raw log holds as [loggedData]. */
-    fun changed(change: Change, canId: Int, loggedData: String, receivedAtRelMs: Long, receivedNanos: Long?) {
+    fun changed(
+        change: Change, canId: Int, loggedData: String, receivedAtRelMs: Long, receivedNanos: Long?,
+        elapsedAt: Long? = android.os.SystemClock.elapsedRealtimeNanos(),
+    ) {
         val c = change.control
         val last = lastSent.get(c.ordinal)
         // Receipt and submission are both on nanoTime in production. The export's wall clock may roll back.
         val elapsed = last?.let { sent ->
             receivedNanos?.minus(sent.nanos) ?: ((receivedAtRelMs - sent.tMs) * 1_000_000L)
         }
-        val req = last?.takeIf { elapsed != null && elapsed in 1L..REQUEST_WINDOW_MS * 1_000_000L }
+        val req = last?.takeIf { elapsed != null && it.owns(elapsed, elapsedAt) }
         EventLog.emit("change") {
             put("what", c.key).put("from", change.from).put("to", change.to).put("frame", "0x%03X".format(Locale.ROOT, canId)).put("data", loggedData)
             c.readWith()?.let { put("with", it) }

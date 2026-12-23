@@ -222,16 +222,8 @@ import kotlin.math.roundToInt
 
         SectionLabel("FUEL TRIMS & AFR", modifier = pageEntrance(4, pageEntered), collapsible = true, expanded = fuelEff, onToggle = { if (!offline) fuelExpanded = !fuelExpanded })
         AnimatedVisibility(visible = fuelEff, enter = expandVertically(spring(stiffness = Spring.StiffnessLow)), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))) {
-            val stftState = com.openrs.dash.data.fieldState(
-                value = vs.shortFuelTrim,
-                lastUpdateMs = vs.fieldLastUpdateMs["shortFuelTrim"],
-                pollIntervalMs = com.openrs.dash.can.ObdConstants.PCM_SLOW_REFRESH_MS
-            )
-            val ltftState = com.openrs.dash.data.fieldState(
-                value = vs.longFuelTrim,
-                lastUpdateMs = vs.fieldLastUpdateMs["longFuelTrim"],
-                pollIntervalMs = com.openrs.dash.can.ObdConstants.PCM_SLOW_REFRESH_MS
-            )
+            val stftState = PolledFreshness.state(vs, "shortFuelTrim", vs.shortFuelTrim, now)
+            val ltftState = PolledFreshness.state(vs, "longFuelTrim", vs.longFuelTrim, now)
             // Same availability semantics as AvailCell: value, value + "STALE Ns", or "— —".
             fun trim(label: String, st: com.openrs.dash.data.FieldState<Double>, color: Color, spark: List<Float>) = when (st) {
                 is com.openrs.dash.data.FieldState.Available ->
@@ -240,8 +232,11 @@ import kotlin.math.roundToInt
                     Readout(label, "%.1f%%".format(st.value), Dim, sub = "STALE ${st.ageSeconds}s", spark = spark.takeIf { it.size >= 2 })
                 else -> Readout(label, ph)
             }
-            val trimLevel = worstLevel(listOf(trimLevel(vs.shortFuelTrim, 10.0), trimLevel(vs.longFuelTrim, com.openrs.dash.data.FuelTrimDrift.ALERT_LTFT_PCT))
-                .takeIf { stftState is com.openrs.dash.data.FieldState.Available || ltftState is com.openrs.dash.data.FieldState.Available } ?: emptyList())
+            val trimLevel = worstLevel(buildList {
+                if (stftState is com.openrs.dash.data.FieldState.Available) add(trimLevel(stftState.value, 10.0))
+                if (ltftState is com.openrs.dash.data.FieldState.Available)
+                    add(trimLevel(ltftState.value, com.openrs.dash.data.FuelTrimDrift.ALERT_LTFT_PCT))
+            })
             ReadoutGrid(listOf(
                 listOf(
                     trim("SHORT FT", stftState, fuelTrimColor(vs.shortFuelTrim), stftSnap),

@@ -595,7 +595,8 @@ class BleCommandSendFailureTest {
         // A delayed dispatch belonging to a different attempt, even with a newer timestamp.
         link.first.duringSubmission = {
             link.conn.commandResponseChannel.trySend(SlcanConnection.FirmwareReply(
-                "+FRS:OK", System.nanoTime(), requireNotNull(link.conn.transport), link.conn.frameAttempt - 1))
+                "+FRS:OK", System.nanoTime(), requireNotNull(link.conn.transport), link.conn.frameAttempt - 1,
+                android.os.SystemClock.elapsedRealtimeNanos()))
         }
         val result = api.setDriveMode(1)
         assertTrue("the old attempt must not answer this command: $result", result.exceptionOrNull() is com.openrs.dash.can.BusyException)
@@ -739,5 +740,78 @@ class BleCommandSendFailureTest {
         link.first.duringSubmission = { link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray()) }
         assertTrue(guarded(link).setDriveMode(1).isSuccess)
         assertEquals(1, link.frsWrites)
+    }
+
+    /** Invoked with the tile's controlled Android elapsed clock and this fake GATT writer. */
+    internal fun expireQueuedSwitch(
+        beforeQueue: VehicleState, wall: () -> Long, atStack: Boolean = false, expire: () -> Unit,
+    ) = runTest {
+        session()
+        val link = connected(FrsWrite.OK)
+        if (atStack) {
+            link.first.beforeStackSubmission = expire
+        } else {
+            backgroundScope.launch { link.conn.transport!!.writeLine("OPENRS?\r") }
+            advanceTimeBy(1)
+            backgroundScope.launch { delay(2); expire() }
+        }
+        val requestAt = testScheduler.currentTime
+        val outcome = com.openrs.dash.can.StartStopCommand.execute(guarded(link), false, { beforeQueue },
+            connectionId = { 1 }, clock = { wall() + (testScheduler.currentTime - requestAt) }, supported = { true })
+        assertEquals(0, link.frsWrites)
+        assertEquals(com.openrs.dash.can.StartStopCommand.Outcome.Refused, outcome)
+    }
+
+    /** A real notification and a later GATT completion. Only the fake stack and the two clocks are controlled. */
+    internal fun watchDelayedAnswer(
+        mode: Boolean, sleepBeforeOk: Boolean, sleepMs: Long, shouldConfirm: Boolean,
+        matchAfterMs: Long = 0, logged: Boolean = true, fragmented: Boolean = false,
+    ) = runTest {
+        session()
+        val link = connected(FrsWrite.OK)
+        link.first.replyAfterMs = null
+        val at = testScheduler.currentTime
+        val start = android.os.SystemClock.elapsedRealtimeNanos()
+        var delivered = false
+        fun suspendPhone() = org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(java.time.Duration.ofMillis(sleepMs))
+        link.first.duringSubmission = {
+            // The core's write callback is scheduled for +10 ms. Both actions precede that callback.
+            backgroundScope.launch {
+                delay(1)
+                if (sleepBeforeOk) suspendPhone()
+                fun notify(text: String) = link.first.core.onNotify(pro.notify, text.toByteArray())
+                notify(if (fragmented) "+FR" else "+FRS:OK\r")
+                delay(1)
+                if (!sleepBeforeOk) suspendPhone()
+                if (fragmented) notify("S:OK\r")
+                delivered = true
+            }
+        }
+        val api: com.openrs.dash.can.FirmwareCommandSender = if (logged) guarded(link) else BleFirmwareApi(link.conn)
+        val decoder = com.openrs.dash.can.CanDecoder
+        fun wall() = 100_000L + testScheduler.currentTime - at
+        fun current(): VehicleState {
+            val match = delivered && testScheduler.currentTime - at >= 10L + matchAfterMs
+            val frame = checkNotNull(decoder.decode(0x2D8, byteArrayOf(if (match) 0x80.toByte() else 0, 0), car))
+            val live = decoder.stampFresh(0x2D8, car, frame, wall(), System.nanoTime(),
+                android.os.SystemClock.elapsedRealtimeNanos())
+            if (!mode || !match) return live
+            val pair = System.nanoTime()
+            return live.copy(driveMode = DriveMode.SPORT, controlReceipts = live.controlReceipts.copy(
+                mode = pair + 2, previousMode = pair + 1, resolvedPair = pair))
+                .markFresh(decoder.modeRunTag(DriveMode.SPORT), "driveMode", decoder.MODE_RUN_PREV_TAG,
+                    decoder.MODE_RESOLVED_PAIR_TAG, now = wall())
+        }
+        val outcome: Any = if (mode) executeDriveModeChange(api, DriveMode.SPORT, DriveMode.NORMAL,
+            ::current, { 1 }, ::wall, { "test" })
+        else com.openrs.dash.can.StartStopCommand.execute(api, false, ::current, { 1 }, ::wall, supported = { true })
+        assertTrue(delivered)
+        assertEquals(1, link.frsWrites)
+        assertTrue(android.os.SystemClock.elapsedRealtimeNanos() - start >= sleepMs * 1_000_000L)
+        if (mode && !sleepBeforeOk && shouldConfirm)
+            assertTrue("the settle period has already elapsed", testScheduler.currentTime - at < 500L)
+        if (mode) assertEquals(if (shouldConfirm) DriveCommandResult.Success else DriveCommandResult.NoConfirmation, outcome)
+        else if (shouldConfirm) assertTrue("$outcome", outcome is com.openrs.dash.can.StartStopCommand.Outcome.Confirmed)
+        else assertTrue("$outcome", outcome is com.openrs.dash.can.StartStopCommand.Outcome.NotConfirmed)
     }
 }

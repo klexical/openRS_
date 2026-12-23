@@ -3,7 +3,7 @@ package com.openrs.dash.can
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.ExtremeReceipt
-import com.openrs.dash.data.GearReceipt
+import com.openrs.dash.data.FrameReceipt
 import com.openrs.dash.data.PendingRise
 import com.openrs.dash.data.TemperatureHistory
 import com.openrs.dash.data.VehicleState
@@ -345,8 +345,11 @@ object CanDecoder {
         if (id == ID_DRIVE_MODE) return stampResolve(previous, decoded, now, nanos)
         val tags = FRESH_TAGS[id] ?: return decoded
         if (id == ID_ESC_ABS) return stampEsc(previous, decoded, now, nanos)
-        if (id == ID_START_STOP_2D8 && nanos != null) {
-            return decoded.copy(controlReceipts = previous.controlReceipts.copy(startStop = nanos))
+        if (id == ID_START_STOP_2D8 && (nanos != null || elapsedNanos != null ||
+                previous.controlReceipts.startStop != null || previous.controlReceipts.startStopElapsedNanos != null)) {
+            // Awake time orders the reply against submission. Elapsed time includes time in suspend.
+            return decoded.copy(controlReceipts = previous.controlReceipts.copy(
+                startStop = nanos, startStopElapsedNanos = elapsedNanos))
                 .markFresh(*tags, now = now)
         }
         // A loss and recovery may fall entirely between two GPS fixes.
@@ -384,8 +387,14 @@ object CanDecoder {
                 exact else exact.markFresh(*tags, now = now)
         }
         val exact = when (id) {
-            ID_PEDALS -> decoded.copy(controlReceipts = prior.copy(reverseReceipt = GearReceipt(now, nanos, elapsedNanos)))
-            ID_GEAR -> decoded.copy(controlReceipts = prior.copy(gearReceipt = GearReceipt(now, nanos, elapsedNanos)))
+            ID_PEDALS -> decoded.copy(controlReceipts = prior.copy(reverseReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_GEAR -> decoded.copy(controlReceipts = prior.copy(gearReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_THROTTLE -> decoded.copy(controlReceipts = prior.copy(throttleReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_BRAKE_PRESS -> decoded.copy(controlReceipts = prior.copy(brakeReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_WHEEL_SPEEDS -> decoded.copy(controlReceipts = prior.copy(wheelsReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_STEERING -> decoded.copy(controlReceipts = prior.copy(steeringReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_LAT_ACCEL -> decoded.copy(controlReceipts = prior.copy(lateralReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_LONG_ACCEL -> decoded.copy(controlReceipts = prior.copy(longitudinalReceipt = FrameReceipt(now, nanos, elapsedNanos)))
             ID_ENGINE_TEMPS -> {
                 val oil = decoded.oilTempC.takeIf { it > ExtremeReceipt.OIL_C }?.let {
                     ExtremeReceipt.next(prior.highOil, it, now, nanos, tolerance = 2.0, elapsedNanos = elapsedNanos)
@@ -413,6 +422,7 @@ object CanDecoder {
                 coolantHistory = TemperatureHistory.next(prior.coolantHistory, decoded.coolantTempC, now, nanos, elapsedNanos = elapsedNanos)))
             // #251: isolated ambient drops from 7.25 to 4 and 0 °C. Only history waits for confirmation.
             ID_PCM_AMBIENT, ID_AMBIENT_TEMP -> decoded.copy(controlReceipts = prior.copy(
+                ambientElapsedNanos = elapsedNanos,
                 ambientHistory = TemperatureHistory.next(
                     prior.ambientHistory, decoded.ambientTempC, now, nanos,
                     jumpC = 3.0, alternateSource = id == ID_AMBIENT_TEMP, elapsedNanos = elapsedNanos,

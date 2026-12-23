@@ -43,17 +43,22 @@ internal data class TyreView(
 internal fun tyreView(
     position: String, psi: Double, lastUpdateMs: Long?, connected: Boolean,
     low: Double, warn: Double, high: Double, nowMs: Long,
+    age: Long? = lastUpdateMs?.let { nowMs - it },
 ): TyreView {
-    val a = scalarAvailFor(psi >= 0, lastUpdateMs, now = nowMs)
+    val a = scalarAvailFor(psi >= 0, lastUpdateMs, com.openrs.dash.data.PointGap.TYRE_FRESH_MS, nowMs, age)
     val avail = if (!connected && a == TempAvail.WARMING) TempAvail.AVAILABLE else a.whenDisconnected(connected)
     return TyreView(
         position = position, psi = psi, avail = avail,
         heldLevel = tireLevel(psi, low, warn, high),
-        ageMs = lastUpdateMs?.takeIf { it in 1L..nowMs }?.let { nowMs - it },
+        ageMs = age?.takeIf { it >= 0L && (lastUpdateMs ?: 0L) > 0L },
         underLow = psi >= 0 && psi < low,
         overHigh = psi > high,
     )
 }
+
+internal fun VehicleState.tyreView(
+    position: String, psi: Double, tag: String, low: Double, warn: Double, high: Double, nowMs: Long,
+): TyreView = tyreView(position, psi, fieldLastUpdateMs[tag], isConnected, low, warn, high, nowMs, fieldAgeMs(tag, nowMs))
 
 /**
  * DRIVE uses the same per-wheel ages as THERMAL (#307). Only current readings can raise alerts.
@@ -64,7 +69,7 @@ internal fun driveTyreViews(
 ): List<TyreView> = listOf(
     Triple("FL", vs.tirePressLF, "tirePressLF"), Triple("FR", vs.tirePressRF, "tirePressRF"),
     Triple("RL", vs.tirePressLR, "tirePressLR"), Triple("RR", vs.tirePressRR, "tirePressRR"),
-).map { (pos, psi, tag) -> tyreView(pos, psi, vs.fieldLastUpdateMs[tag], vs.isConnected, low, warn, high, nowMs) }
+).map { (pos, psi, tag) -> vs.tyreView(pos, psi, tag, low, warn, high, nowMs) }
 
 /** "45s" / "3m" / "2h" — the same steps as the TPMS footer. */
 internal fun tyreAgeText(ageMs: Long): String {

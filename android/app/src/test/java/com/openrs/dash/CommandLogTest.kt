@@ -1,5 +1,6 @@
 package com.openrs.dash
 
+import com.openrs.dash.data.CarPosition
 import com.openrs.dash.can.BusyException
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.executeDriveModeChange
@@ -247,7 +248,7 @@ class CommandLogTest {
             "ss.autostop" to setOf("offMs", "intoStandMs", "ignition", "autoStopsTotal"),
             "session.end" to emptySet(),
         )
-        EventLog.position = { 1.0 to 2.0 }
+        EventLog.position = { CarPosition.LoggedFix(CarPosition.Owner(7, h.nowMs), 1.0, 2.0) }
         // #799: the auto-stop record's two lines hold durations, counts and ignition status numbers only
         com.openrs.dash.data.AutoStopRecord.resetForTest()
         com.openrs.dash.data.AutoStopRecord.onEvent(com.openrs.dash.data.AutoStopWatch.Event.AutoStop(8_000, 3_000, setOf(6, 7)))
@@ -263,6 +264,7 @@ class CommandLogTest {
         val events = h.events()
         assertEquals(allowed.keys, events.map { it.getString("k") }.toSet())
         for (e in events) {
+            if (e.has("pos")) assertTrue(e.remove("_drive").toString().matches(Regex("7:[0-9]+")))
             val extra = e.keySet() - setOf("t", "seq", "k", "pos") - allowed.getValue(e.getString("k"))
             assertEquals("${e.getString("k")} carries $extra", emptySet<String>(), extra)
         }

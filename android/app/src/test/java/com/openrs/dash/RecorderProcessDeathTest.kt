@@ -153,6 +153,8 @@ class RecorderProcessDeathTest {
         timer.setStartFinish(route.first().lat, route.first().lng, route.first().bearing)      // SET S/F
         val timeBase = 1_700_000_000_000L
         for (f in route) {
+            // Keep the replayed age, with acquisition after the current recording interval opened.
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(f.ageMs + 1L))
             val loc = Location("fused").apply {
                 latitude = f.lat; longitude = f.lng
                 f.bearing?.let { bearing = it }

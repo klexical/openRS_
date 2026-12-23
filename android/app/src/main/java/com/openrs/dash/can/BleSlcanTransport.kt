@@ -46,6 +46,7 @@ class BleSlcanTransport(
 
     override val label: String get() = "BLE $deviceName ($macAddress)${core.profile?.let { " · ${it.name}" } ?: ""}"
     override val kind: String get() = "Bluetooth"
+    override val lifetime: TransportAttempt get() = core.lifetime
     override val bleMtu: BleMtuTrace get() = core.mtuTrace
     override val bleDelivery: BleDeliveryCounts get() = core.delivery
     override val readEnd: String? get() = core.readEnd

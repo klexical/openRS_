@@ -93,16 +93,24 @@ suspend fun executeDriveModeChange(
 
     var requestedAt = 0L
     var submitted = Long.MAX_VALUE
+    var request = CommandTimer(clock)
     fun markWrite(nanos: Long) {
         submitted = nanos
+        request = CommandTimer(clock)
         requestedAt = clock?.invoke() ?: System.currentTimeMillis()
         DriveModeRequests.lastSentAtMs = requestedAt
     }
-    fun elapsedMs() = clock?.let { it() - requestedAt } ?: ((System.nanoTime() - submitted) / 1_000_000L)
+    fun elapsedMs() = request.ms()
     val mode = targetMode.toFirmwareInt()
-    val result = if (sender is LoggedCommandSender) sender.setDriveMode(mode, ::markWrite)
+    val answer = FirmwareAnswer()
+    val result = answer.send {
+        if (sender is LoggedCommandSender) sender.setDriveMode(mode, ::markWrite)
         else { markWrite(System.nanoTime()); sender.setDriveMode(mode) }
+    }
     if (connectionId() != link) return connectionLost(targetMode)
+    // The watch starts at the answer and includes the existing settle when accepted.
+    val watch = answer.watch(result, clock)
+    val deadline = if (result.isSuccess) 17_000L else 15_000L
     var unanswered: String? = null   // the failure of a request that may still be carried out: the car is watched, and a wait with no result reads as it
     if (result.isFailure) {
         val ex = result.exceptionOrNull()
@@ -127,25 +135,36 @@ suspend fun executeDriveModeChange(
         // Settling delay: firmware needs time to press the mode button and
         // ECU needs time to broadcast the new mode on 0x420 (~600 ms interval).
         // SLCAN data showed up to 4s firmware delay on cold start.
-        delay(2_000)
+        delay((2_000L - watch.ms()).coerceAtLeast(0L))
     }
 
-    // Watch CAN for confirmation (up to 15s after settling).
-    when (awaitMode(targetMode, requestedAt, submitted, link, state, connectionId)) {
-        Wait.CONFIRMED -> {
+    // Bound the existing 150 polls by elapsed time too. A delayed final poll may
+    // validate that an earlier landing still stands, but cannot establish a new one.
+    var lastInWindow: VehicleState? = null
+    for (i in 0 until 150) {
+        // The first poll is due 100 ms after settling. A delayed continuation may already owe it.
+        if (i > 0 || result.isFailure) delay(100)
+        else delay((2_100L - watch.ms()).coerceIn(0L, 100L))
+        val observed = state()
+        if (!observed.isConnected || connectionId() != link) return connectionLost(targetMode)
+        if (watch.ms() > deadline) break
+        lastInWindow = observed
+        if (observed.driveMode == targetMode && reportedAfter(observed, targetMode, requestedAt, submitted)) {
             DiagnosticLogger.event("DM_CMD", "CONFIRMED by CAN: ${targetMode.label} reported " +
                 "${elapsedMs()} ms after the request (the car's state after it — not proof the request caused it)")
             return DriveCommandResult.Success
         }
-        Wait.LINK_CHANGED -> return connectionLost(targetMode)
-        Wait.TIMED_OUT -> Unit
     }
 
     val live = state()
     if (!live.isConnected || connectionId() != link) return connectionLost(targetMode)
     val landed = live.driveMode
     // Only a mode the car reported after the request can be an overshoot — never a held value or unresolved evidence
-    val landedFresh = reportedAfter(live, landed, requestedAt, submitted)
+    val landedFresh = lastInWindow?.let { seen ->
+        seen.driveMode == landed && seen.controlReceipts.runStart == live.controlReceipts.runStart &&
+            seen.fieldLastUpdateMs[CanDecoder.modeRunTag(landed)] == live.fieldLastUpdateMs[CanDecoder.modeRunTag(landed)] &&
+            reportedAfter(seen, landed, requestedAt, submitted) && reportedAfter(live, landed, requestedAt, submitted)
+    } == true
 
     // The car is in another mode, by this request or by the driver's hand: the app can't tell which, so it only asks.
     if (landedFresh && landed != targetMode && landed != DriveMode.UNKNOWN && landed != currentMode) {
@@ -209,8 +228,6 @@ suspend fun askDriver(
 /** Freshness tag for drive mode — stamped by resolved 0x1B0 frames (CanDecoder: a changed mode at once, unchanged ≤ 1 s). */
 const val STAMP_TAG = "driveMode"
 
-private enum class Wait { CONFIRMED, LINK_CHANGED, TIMED_OUT }
-
 /**
  * [mode] rests on corroborated reports received after [requestedAt] (#252) — no single frame is enough:
  *  - the current run of resolved 0x1B0 reports is [mode], and two of its reports are after the request
@@ -231,19 +248,6 @@ private fun reportedAfter(vs: VehicleState, mode: DriveMode, requestedAt: Long, 
     if ((s[CanDecoder.MODE_RUN_PREV_TAG] ?: Long.MIN_VALUE) <= requestedAt) return false
     if (mode != DriveMode.SPORT && mode != DriveMode.TRACK) return true
     return (s[CanDecoder.MODE_RESOLVED_PAIR_TAG] ?: Long.MIN_VALUE) > requestedAt
-}
-
-/** 150 × 100 ms: the requested mode in a frame after [requestedAt] on connection [link]. */
-private suspend fun awaitMode(
-    target: DriveMode, requestedAt: Long, submitted: Long, link: Int, state: () -> VehicleState, connectionId: () -> Int,
-): Wait {
-    for (i in 0 until 150) {
-        delay(100)
-        val live = state()
-        if (!live.isConnected || connectionId() != link) return Wait.LINK_CHANGED
-        if (live.driveMode == target && reportedAfter(live, target, requestedAt, submitted)) return Wait.CONFIRMED
-    }
-    return Wait.TIMED_OUT
 }
 
 private fun connectionLost(target: DriveMode): DriveCommandResult {

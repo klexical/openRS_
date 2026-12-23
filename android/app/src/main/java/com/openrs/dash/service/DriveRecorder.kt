@@ -14,6 +14,7 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.can.TransportAttempt
 import com.google.android.gms.location.Priority
 import com.openrs.dash.data.DriveBookmarkEntity
 import com.openrs.dash.data.DriveDao
@@ -52,12 +53,13 @@ import com.openrs.dash.data.ThermalPredictor
 import com.openrs.dash.data.TripReading
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.AppSettings
+import com.openrs.dash.ui.ThermalLimits
 import com.openrs.dash.ui.ThermalReadinessSession
+import com.openrs.dash.ui.ThermalVerdict
 import com.openrs.dash.ui.UserPrefsStore
 import com.openrs.dash.ui.sample
 import com.openrs.dash.ui.TempAvail
 import com.openrs.dash.ui.tempAvail
-import com.openrs.dash.ui.tempStaleAfterMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -79,6 +81,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -126,9 +129,16 @@ class DriveRecorder(
         suspend fun last(): Location?
     }
 
+    /** A provider with a delivery queue must capture the observation before it enters that queue. */
+    interface CallbackLocations : LocationSource {
+        fun <T> received(capture: (Location) -> T): Flow<T>
+        override fun updates() = received { it }
+    }
+
     private val fusedClient by lazy { LocationServices.getFusedLocationProviderClient(context) }
-    private val locations: LocationSource = locationSource ?: object : LocationSource {
-        override fun updates() = locationFlow()
+    private val platformGps = locationSource == null
+    private val locations: LocationSource = locationSource ?: object : CallbackLocations {
+        override fun <T> received(capture: (Location) -> T) = locationFlow(capture)
         override suspend fun last() = fusedLastLocation()
     }
 
@@ -174,6 +184,8 @@ class DriveRecorder(
         val pointsBuffer = ArrayList<DrivePointEntity>(8)
         // Set once under the command lock. An outstanding export still owns this drive after START.
         var closing: ClosingDrive? = null
+        // Bookmark writes run independently. Advance only after their Room transaction returns.
+        val lastBookmark = java.util.concurrent.atomic.AtomicLong()
         // A new identity for every START, RESUME and reconnect. A delayed observer can only
         // open its own recording interval. Closing one detaches its publication permanently.
         @Volatile var motionWindow: MotionWindow? = MotionWindow(0L)
@@ -194,7 +206,7 @@ class DriveRecorder(
         val startCoolantTempC = vs.coolantTempC
         /** Previous point for distance calculation. */
         var prevPoint: DrivePointEntity? = null
-        var prevInterval = 0L
+        var prevInterval: TripReading.Interval? = null
         /** Polled DIDs are recorded only once per new decode, and never from a decode that predates the drive
          *  (rc.5, #184 / #187). */
         private val startElapsed = android.os.SystemClock.elapsedRealtimeNanos()
@@ -481,8 +493,13 @@ class DriveRecorder(
     /** Auto-record, as last reported by [onAutoRecordSwitched] (the service reports it when it binds the recorder). */
     @Volatile private var autoRecord = false
 
-    /** Whether the connection is up, as last reported (lost / back). */
-    @Volatile private var linkUp = false
+    /** Null until a link event. Independent point sources have only their frame's connection flag. */
+    @Volatile private var linkUp: Boolean? = null
+    // A retry holds back the final link-loss notification (#316). GPS closes immediately.
+    @Volatile private var awaitingLink = false
+    @Volatile private var linkAttempt: TransportAttempt? = null
+    private val linkPending: Boolean get() = awaitingLink || linkAttempt?.ended == true
+    internal fun onLocationLinkPending() { awaitingLink = true }
     /** The user stopped a drive since the last "connection back": auto-record starts nothing on this connection. */
     private var handStoppedOnConnection = false
     /** A loss reported while a start was under way (#316): acted on the moment the start completes. 0 = none. */
@@ -500,21 +517,25 @@ class DriveRecorder(
             DrivePhase.STARTING -> if (pendingLossAtMs == 0L) pendingLossAtMs = atMs
             DrivePhase.RECORDING -> if (autoRecord) pauseLocked(PauseReason.LINK, atMs) else {
                 val closing = captureTrip(close = true).rpm
-                _driveState.update { it.including(closing) }
+                _driveState.update { it.including(closing).copy(currentLocationRecorded = false) }
             }
             else -> Unit
         }
     }
 
     /** A connection to the adapter is established. A link pause waits for the engine as well. */
-    @Synchronized fun onConnectionBack() {
+    @Synchronized fun onConnectionBack(attempt: TransportAttempt? = null) {
+        if (attempt != null && (attempt.ended || attempt === linkAttempt)) return
         linkUp = true
+        linkAttempt = attempt
         handStoppedOnConnection = false
         val state = _driveState.value
         if (state.phase == DrivePhase.RECORDING) {
             run.motionWindow = MotionWindow(state.recordingInterval)
             published(state)
+            _driveState.update { it.copy(currentLocationRecorded = false) }
         }
+        awaitingLink = false
     }
 
     private class MotionWindow(val recordingInterval: Long) {
@@ -527,7 +548,8 @@ class DriveRecorder(
         val window = owner.motionWindow ?: return state
         if (window.active.get() == null && owner.driveId == state.driveId &&
             window.recordingInterval == state.recordingInterval) {
-            window.active.compareAndSet(null, TripReading.Interval(state.driveId, System.nanoTime()))
+            window.active.compareAndSet(null, TripReading.Interval(state.driveId, System.nanoTime(),
+                android.os.SystemClock.elapsedRealtimeNanos()))
         }
         return state
     }
@@ -553,7 +575,7 @@ class DriveRecorder(
     }
 
     internal fun motionAdmission(): MotionAdmission? {
-        if (!linkUp || (autoRecord && pendingLossAtMs > 0L)) return null
+        if (linkPending || linkUp != true || (autoRecord && pendingLossAtMs > 0L)) return null
         val active = run.motionWindow?.active?.get() ?: return null
         return MotionAdmission(active, clock(), android.os.SystemClock.elapsedRealtimeNanos())
     }
@@ -618,7 +640,7 @@ class DriveRecorder(
      * auto-record starts one with [sessionId], unless the user stopped a drive on this connection.
      */
     @Synchronized fun onEngineRunning(sessionId: Long = 0L) {
-        if (!linkUp) return
+        if (linkPending || linkUp != true) return
         val s = applyLossDuringStart()
         // A loss held during a start whose end conditions now both hold (connection back, engine running) is over before
         // the drive began: drop it, so a later loss in the same start is the one applied (QA F2 / F4)
@@ -723,7 +745,7 @@ class DriveRecorder(
     }
 
     /** The accumulator values and summary inputs published together with a fix. */
-    private class RecordedFix(val state: DriveState?, val parts: SummaryParts)
+    private class RecordedFix(val state: DriveState?, val parts: SummaryParts, val lastResearch: Long = 0L)
 
     /** STOP and any export which outlives it use one drive's closing state and end readings.
      * A late fix can add a point without reviving fuel from a closed interval or losing a higher RPM. */
@@ -731,6 +753,7 @@ class DriveRecorder(
         private val elapsedAt = android.os.SystemClock.elapsedRealtimeNanos()
         private val end = frame.forRecording(at, elapsedAt)
         private val cutoff = DriveSnapshot.LogCutoff(checkNotNull(owner.logStart))
+        private val lastBookmark = owner.lastBookmark.get()
 
         fun summary(): LiveSummary {
             val fix = owner.latest
@@ -739,7 +762,8 @@ class DriveRecorder(
                 fuel = if (late.recordingInterval == state.recordingInterval) late.fuel else state.fuel,
                 peakRpm = maxOf(late.peakRpm, state.peakRpm),
             ) ?: state
-            return LiveSummary(complete, fix.parts, owner.startOilTempC, owner.startCoolantTempC, end, at, cutoff, elapsedAt)
+            return LiveSummary(complete, fix.parts, owner.startOilTempC, owner.startCoolantTempC, end, at, cutoff, elapsedAt,
+                DriveSnapshot.RoomCutoff(fix.lastResearch, lastBookmark))
         }
     }
 
@@ -883,6 +907,41 @@ class DriveRecorder(
 
     // ── Internal recording loop ──────────────────────────────────────────────
 
+    /** The callback's link, interval and telemetry stay together even while the prior insert blocks. */
+    private class GpsFix(
+        val location: Location, val acquired: Long?, val capture: TripSnapshot,
+        val paused: Boolean, val offline: Boolean, val peakRpm: Double,
+        val now: Long, val elapsed: Long,
+        val limits: ThermalLimits, val verdict: ThermalVerdict?, val attempt: TransportAttempt?,
+    ) {
+        // Use the provider's monotonic acquisition in the drive's wall-clock time domain.
+        // A synthetic source with no provider timestamp is observed at delivery.
+        val pointAt = if (acquired == null) now else now - (elapsed - acquired) / 1_000_000L
+    }
+
+    private fun offline(frame: VehicleState) = linkPending || linkUp == false || !frame.isConnected
+
+    @Synchronized private fun receiveFix(owner: DriveRun, location: Location): GpsFix? {
+        val state = _driveState.value
+        if (run !== owner || state.driveId != owner.driveId || !state.isRecording || owner.closing != null) return null
+        val acquired = CarPosition.acquired(location)
+        if (platformGps && acquired == null) return null
+        val capture = captureTrip()
+        val now = clock()
+        val elapsed = android.os.SystemClock.elapsedRealtimeNanos()
+        if (acquired != null && acquired > elapsed) return null
+        // Freeze both decisions here. Neither a later readiness tick nor a preference change
+        // during a blocked insert can describe this observation.
+        val limits = ThermalLimits.from(UserPrefsStore.prefs.value)
+        val verdict = ThermalReadinessSession.currentVerdict()
+        return GpsFix(location, acquired, capture, state.isPaused, offline(capture.frame),
+            state.including(capture.rpm).peakRpm, now, elapsed, limits, verdict, linkAttempt)
+    }
+
+    private fun fixes(owner: DriveRun): Flow<GpsFix?> =
+        if (locations is CallbackLocations) locations.received { receiveFix(owner, it) }
+        else locations.updates().map { receiveFix(owner, it) }
+
     private suspend fun runRecordingLoop(driveId: Long, run: DriveRun) = withContext(Dispatchers.Default) {
         try {
             fetchInitialWeather()
@@ -899,26 +958,29 @@ class DriveRecorder(
                 }
             }
 
-            locations.updates().collect { location ->
+            fixes(run).collect { fix ->
+                if (fix == null) return@collect
+                val location = fix.location
+                val capture = fix.capture
+                val snapshot = capture.frame
+                val now = fix.now
+                val elapsedNow = fix.elapsed
+                val interval = capture.interval
                 val state: DriveState
-                val snapshot: VehicleState
-                val capture: TripSnapshot
-                val now: Long
-                val elapsedNow: Long
-                // Accept a fix atomically with respect to STOP and resume. Never hold the recorder
-                // monitor over processing or database writes. A paused fix still moves the live dot.
+                // Dequeue cannot confer ownership. A packet left over from another interval
+                // must not move the new dot or consume fresh data in the new interval.
                 synchronized(this@DriveRecorder) {
-                    // Read the clock last so a concurrent frame cannot appear future-dated.
-                    if (this@DriveRecorder.run !== run) return@collect
-                    capture = captureTrip()
-                    snapshot = capture.frame
+                    if (!isActive || this@DriveRecorder.run !== run || run.closing != null) return@collect
                     state = _driveState.value.including(capture.rpm)
-                    if (!isActive || state.driveId != driveId || !state.isRecording) return@collect
-                    now = clock()
-                    elapsedNow = android.os.SystemClock.elapsedRealtimeNanos()
+                    if (state.driveId != driveId || !state.isRecording || state.isPaused != fix.paused ||
+                        fix.attempt !== linkAttempt || run.motionWindow?.active?.get() !== interval ||
+                        offline(vehicleStateFlow.value) != fix.offline) return@collect
+                    if (!fix.paused && !fix.offline &&
+                        (interval == null || (fix.acquired != null && fix.acquired <= interval.afterElapsedNanos))) return@collect
                 }
                 _driveState.update {
-                    if (it.driveId == driveId && it.isRecording) it.copy(currentLocation = location) else it
+                    if (it.driveId == driveId && it.isRecording && run.motionWindow?.active?.get() === interval)
+                        it.copy(currentLocation = location, currentLocationRecorded = false) else it
                 }
 
                 // Skip recording when paused
@@ -927,6 +989,20 @@ class DriveRecorder(
                     run.freshGate.skip(now, elapsedNow)
                     lapTimer?.breakTrack(driveId)
                     gaps.onLocation(clock(), written = false, skipped = RecordingGapMonitor.Reason.PAUSED)
+                        ?.let { DiagnosticLogger.event("REC_GAP", "drive $driveId: ${it.describe()}") }
+                    return@collect
+                }
+
+                // Adapter dropped (retry / IDLE, or a manually started drive): VehicleState
+                // still holds the last frame. Writing it would store held values as fresh
+                // samples (and feed pulls / knock / trims) — skip like a pause and break the
+                // polyline. The live position dot above keeps updating; distance driven during
+                // the gap is not counted.
+                if (fix.offline) {
+                    run.freshGate.skip(now, elapsedNow)                       // N1: the same across a link gap
+                    run.prevPoint = null
+                    lapTimer?.breakTrack(driveId)
+                    gaps.onLocation(now, written = false, skipped = RecordingGapMonitor.Reason.DISCONNECTED)
                         ?.let { DiagnosticLogger.event("REC_GAP", "drive $driveId: ${it.describe()}") }
                     return@collect
                 }
@@ -946,20 +1022,9 @@ class DriveRecorder(
                         ?: ((readings.decodeSeq["fuelLevelPct"] ?: 0L) <= state.fuelSeqAtResume)
                 } == true
                 val vs = if (beforeResume) readings.copy(fuelLevelPct = -1.0) else readings
-                // Adapter dropped (retry / IDLE, or a manually started drive): VehicleState
-                // still holds the last frame. Writing it would store held values as fresh
-                // samples (and feed pulls / knock / trims) — skip like a pause and break the
-                // polyline. The live position dot above keeps updating; distance driven during
-                // the gap is not counted.
-                if (!vs.isConnected) {
-                    run.freshGate.skip(now, elapsedNow)                       // N1: the same across a link gap
-                    run.prevPoint = null
-                    lapTimer?.breakTrack(driveId)
-                    gaps.onLocation(now, written = false, skipped = RecordingGapMonitor.Reason.DISCONNECTED)
-                        ?.let { DiagnosticLogger.event("REC_GAP", "drive $driveId: ${it.describe()}") }
-                    return@collect
-                }
                 gaps.onLocation(now, written = true)?.let { DiagnosticLogger.event("REC_GAP", "drive $driveId: ${it.describe()}") }
+                val newInterval = run.prevInterval !== interval
+                if (newInterval && run.prevInterval != null) lapTimer?.breakTrack(driveId)
                 val gate = run.freshGate
                 // Boost-sweep DIDs: value only on a fresh decode, otherwise the
                 // "absent" sentinel (0.0 kPa / -1.0 %) so stats never count a held value.
@@ -977,7 +1042,7 @@ class DriveRecorder(
                 // Boost by the source rule (#207): the reading + its source; NONE = no fresh source (0.0 is not a reading)
                 val boost = com.openrs.dash.data.BoostSession.read(vs, now, elapsedNow)
                 // The shared verdict (DRIVE row / THERMAL card) including its holds: TEMPS READY only.
-                val raceReady = ThermalReadinessSession.verdict.value.isReady
+                val raceReady = fix.verdict?.readyAtFix(vs, fix.limits, now, elapsedNow, fix.acquired ?: elapsedNow) == true
                 // #515: the speed only while 0x130 is current; VehicleState holds the last decode when frames stop
                 val motion = capture.motion(state, now, elapsedNow)
                 val speed = motion.speedKph
@@ -985,16 +1050,16 @@ class DriveRecorder(
                 val parked = DriveState.carParked(speed)
                 // #722: every other car value the same way. [missing] names the values with no current reading; the point
                 // stores their column's neutral value and the bit, and the drive's own figures below leave them out
-                val missing = PointGap.of(vs, now, motion)
+                val missing = PointGap.of(vs, now, motion, elapsedNow)
                 fun has(bit: Int) = missing and bit == 0
                 val rpmNow = motion.rpm
                 val throttleNow = vs.throttleOrPedalPct.takeIf { has(PointGap.THROTTLE) }   // pedal when 0x076 is absent
                 val latGNow = vs.lateralG.takeIf { has(PointGap.LAT_G) }
                 val wheels = has(PointGap.WHEELS)
-                fun tyre(v: Double, tag: String, none: Double) = if (PointGap.tyreCurrent(vs, tag, now)) v else none
+                fun tyre(v: Double, tag: String, none: Double) = if (PointGap.tyreCurrent(vs, tag, now, elapsedNow)) v else none
                 val point = DrivePointEntity(
                     driveId        = driveId,
-                    timestamp      = now,
+                    timestamp      = fix.pointAt,
                     lat            = location.latitude,
                     lng            = location.longitude,
                     speedKph       = speed ?: DrivePointEntity.NO_SPEED,
@@ -1039,11 +1104,15 @@ class DriveRecorder(
                 // showing retard (positive). Written inline under NonCancellable so a stopDrive()
                 // cancel can't drop it (#193); events are rare, so the brief suspend is fine.
                 if (rpmNow != null && throttleNow != null) run.pulls.update(now, rpmNow, throttleNow)   // held values feed no pull
-                val knocks = KnockCapture.eventsFrom(vs, gate, driveId, now, location.latitude, location.longitude, elapsedNow, motion)
+                val knocks = KnockCapture.eventsFrom(vs, gate, driveId, now, location.latitude, location.longitude,
+                    elapsedNow, motion, fix.pointAt)
+                // The row IDs belong to this fix. They become exportable only with its point,
+                // even if another fix has the same timestamp and the same coordinates.
+                var lastResearch = run.latest.lastResearch
                 if (knocks.isNotEmpty()) {
                     run.pulls.markKnock(now)
                     try {
-                        withContext(NonCancellable + Dispatchers.IO) { dao.insertKnockEvents(knocks) }
+                        lastResearch = withContext(NonCancellable + Dispatchers.IO) { dao.insertKnockEvents(knocks).last() }
                     } catch (e: Exception) {
                         Log.w(TAG, "knock insert failed (${knocks.size} events)", e)
                     }
@@ -1056,9 +1125,8 @@ class DriveRecorder(
                     coolantC = vs.coolantTempC, rpm = rpmNow ?: 0.0
                 )
 
-                // Thermal record: fresh readings judged against the profile in effect now (a mid-drive
-                // change starts a new segment). Prefs are loaded before any connection (CanDataService).
-                run.thermal.sample(vs, UserPrefsStore.prefs.value, now)
+                // Judge freshness at observation and place the profile segment at the saved point.
+                run.thermal.sample(vs, fix.limits, now, elapsedNow, fix.pointAt)
                 // Use the same clock for the fit and its later expiry. Keep wall times in the drive and CSV.
                 val thermalTime = ThermalTime(now, elapsedNow, run.latest.parts.time)
                 run.thermalPredictor.let { tp ->
@@ -1101,7 +1169,6 @@ class DriveRecorder(
                 }
 
                 // Update live state
-                val newInterval = run.prevInterval != state.recordingInterval
                 val prev = run.prevPoint.takeUnless { newInterval }
                 val segDist = if (prev != null)
                     DriveState.drivenStepKm(prev.lat, prev.lng, point.lat, point.lng, parked)   // #335
@@ -1114,7 +1181,7 @@ class DriveRecorder(
                     (epoch == null && run.fuelStamp?.let { stamp != null && stamp - it !in 0L..com.openrs.dash.data.BoostRule.LINK_FRESH_MS } == true)
                 run.fuelEpoch = epoch
                 run.fuelStamp = stamp
-                val peaks = buildPeakEvents(state, rpmNow, latGNow, boost, speed, point, now)
+                val peaks = buildPeakEvents(state, rpmNow, latGNow, boost, speed, point, fix.pointAt)
                 val newBoostPeak = com.openrs.dash.data.BoostRule.nextDrivePeak(state.peakBoostPsi, state.peakBoostSource, boost)
                 val isRaceReady = raceReady
                 val rtrPt = state.rtrAchievedPoint ?: if (isRaceReady) point else null
@@ -1122,7 +1189,11 @@ class DriveRecorder(
                 // A point still in progress when STOP cancelled this loop finishes here; once another drive
                 // owns the live state it isn't counted there (#236)
                 val recent = run.recentPoints.toList()
-                fun advance(s: DriveState) = s.copy(
+                // Earlier queued points may have been sampled since this callback. Retain
+                // those, but never put a later frame in the durable fix's RPM checkpoint.
+                val peakAtFix = maxOf(run.latest.state?.peakRpm ?: 0.0, fix.peakRpm, rpmNow ?: 0.0)
+                fun advance(s: DriveState, rpmPeak: Double = maxOf(s.peakRpm, peakAtFix)) = s.copy(
+                    currentLocationRecorded = run.motionWindow?.active?.get() === interval && !linkPending,
                     recentPoints         = recent,
                     totalPointCount      = s.totalPointCount + 1,
                     cumulativeDistanceKm = s.cumulativeDistanceKm + segDist,
@@ -1136,7 +1207,7 @@ class DriveRecorder(
                         it[vs.driveMode] = (it[vs.driveMode] ?: 0) + 1
                     },
                     maxSpeedKph          = maxOf(s.maxSpeedKph, speed ?: 0.0),
-                    peakRpm              = maxOf(s.peakRpm, state.peakRpm, rpmNow ?: 0.0),
+                    peakRpm              = rpmPeak,
                     peakBoostPsi         = newBoostPeak?.first ?: s.peakBoostPsi,
                     peakBoostSource      = newBoostPeak?.second ?: s.peakBoostSource,
                     peakLateralG         = maxOf(s.peakLateralG, abs(latGNow ?: 0.0)),
@@ -1147,9 +1218,9 @@ class DriveRecorder(
                     pullCount            = run.pulls.pullCount,
                     knockPullCount       = run.pulls.knockPullCount
                 )
-                run.addPoint(point, RecordedFix(advance(state), SummaryParts.of(run, thermalTime)))
+                run.addPoint(point, RecordedFix(advance(state, peakAtFix), SummaryParts.of(run, thermalTime), lastResearch))
                 _driveState.update { s -> if (s.driveId == driveId) advance(s) else s }
-                run.prevInterval = state.recordingInterval
+                run.prevInterval = interval
                 run.prevPoint = point
                 run.lastPointMs = point.timestamp
 
@@ -1165,7 +1236,7 @@ class DriveRecorder(
                     run.lastCheckpointMs = now
                     // An orphan ends at its last stored fix. A newer 0x090 received during the
                     // insert belongs to the live drive and STOP, but is beyond this checkpoint.
-                    checkpointSummary(driveId, run, vs, maxOf(state.peakRpm, rpmNow ?: 0.0))
+                    checkpointSummary(driveId, run, vs, peakAtFix)
                 }
             }
         } finally {
@@ -1300,7 +1371,7 @@ class DriveRecorder(
         ) == PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
-    private fun locationFlow(): Flow<Location> = callbackFlow {
+    private fun <T> locationFlow(capture: (Location) -> T): Flow<T> = callbackFlow {
         if (!hasLocationPermission()) {
             close(SecurityException("Location permission not granted"))
             return@callbackFlow
@@ -1312,7 +1383,7 @@ class DriveRecorder(
 
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
-                result.lastLocation?.let { trySend(it) }
+                result.lastLocation?.let { trySend(capture(Location(it))) }
             }
         }
 
@@ -1330,6 +1401,9 @@ class DriveRecorder(
      * gap (the last fix is then not where the car is).
      */
     fun freshFix(nowMs: Long = clock()): Location? = CarPosition.placeable(_driveState.value, nowMs)
+
+    internal fun logPosition(): CarPosition.LoggedFix? =
+        if (linkPending) null else CarPosition.forLog(_driveState.value, clock())
 
     @SuppressLint("MissingPermission")
     private suspend fun fusedLastLocation(): Location? =
@@ -1391,7 +1465,7 @@ class DriveRecorder(
                 // STOP may have finalized the row before the first read. This export
                 // was requested while open. Leave the saved name and end time in Room.
                 // The same locked observation supplied either this run's STOP time or its live cutoff.
-                DriveSnapshot(summarize(drive.copy(endTime = 0L, name = null), allPoints, live), allPoints, live.at, live.cutoff)
+                DriveSnapshot(summarize(drive.copy(endTime = 0L, name = null), allPoints, live), allPoints, live.at, live.cutoff, live.room)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e                                       // the caller went away — not a failed export
             } catch (e: Exception) {
@@ -1623,6 +1697,7 @@ class DriveRecorder(
         val state: DriveState, val parts: SummaryParts, val startOilTempC: Double, val startCoolantTempC: Double,
         val endVs: VehicleState, val at: Long, val cutoff: DriveSnapshot.LogCutoff? = null,
         val elapsedAt: Long = parts.time.elapsedNanos, // checkpoints describe the persisted fix
+        val room: DriveSnapshot.RoomCutoff? = null,
     )
 
     // ── Event bookmarks ──────────────────────────────────────────────────
@@ -1644,8 +1719,8 @@ class DriveRecorder(
         val capture = captureTrip()
         val now = clock()
         val elapsed = android.os.SystemClock.elapsedRealtimeNanos()
-        return NoteMark(state.driveId, now, elapsed, CarPosition.placeable(state, now), capture.frame,
-            capture.motion(state, now, elapsed))
+        val location = if (linkPending) null else CarPosition.recorded(state, now)
+        return NoteMark(state.driveId, now, elapsed, location, capture.frame, capture.motion(state, now, elapsed))
     }
 
     /**
@@ -1655,8 +1730,9 @@ class DriveRecorder(
      * when the form opened. No-op without a mark, or when its drive is no longer the one recording.
      */
     fun addBookmark(label: String = "", at: NoteMark? = markNow()) {
+        val owner = run
         val state = _driveState.value
-        if (at == null || !state.isRecording || state.driveId != at.driveId) return
+        if (at == null || !state.isRecording || state.driveId != at.driveId || owner.driveId != at.driveId) return
         val note = com.openrs.dash.data.ObserverNote.clean(label)
         val loc = at.location
         DiagnosticLogger.eventAt(com.openrs.dash.data.ObserverNote.EVENT,
@@ -1665,7 +1741,7 @@ class DriveRecorder(
         val vs = at.vs
         scope.launch(Dispatchers.IO) {
             try {
-                dao.insertBookmark(
+                val rowId = dao.insertBookmark(
                     DriveBookmarkEntity(
                         driveId = at.driveId,
                         timestamp = at.atMs,
@@ -1678,6 +1754,7 @@ class DriveRecorder(
                         boostPsi = com.openrs.dash.data.BoostSession.read(vs, at.atMs, at.elapsedNanos).psi ?: 0.0
                     )
                 )
+                owner.lastBookmark.accumulateAndGet(rowId, ::maxOf)
                 Log.d(TAG, "Bookmark added at (${loc.latitude}, ${loc.longitude})")
             } catch (e: Exception) {
                 Log.w(TAG, "Bookmark insert failed", e)
@@ -1714,13 +1791,12 @@ class DriveRecorder(
  * Preserve live values separately for warnings. Room and CSV already understand these absent values. */
 internal fun VehicleState.forRecording(now: Long, elapsedNow: Long? = null): VehicleState {
     fun current(value: Double, tag: String) =
-        if (tempAvail(value, tag, now) == TempAvail.AVAILABLE &&
-            fieldAgeMs(tag, now, elapsedNow)?.let { it in 0L..tempStaleAfterMs(tag) } == true) value else -99.0
+        if (tempAvail(value, tag, now, elapsedNow) == TempAvail.AVAILABLE) value else -99.0
     return copy(
         oilTempC = if (recordOil) current(oilTempC, "oilTempC") else -99.0,
         coolantTempC = if (recordCoolant) current(coolantTempC, "coolantTempC") else -99.0,
         intakeTempC = current(intakeTempC, "intakeTempC"),
-        ambientTempC = current(ambientForHistory(now), "ambientTempC"),
+        ambientTempC = ambientForHistory(now, elapsedNow),
         ptuTempC = current(ptuTempC, "ptuTempC"),
         rduTempC = current(rduTempC, "rduTempC"),
         fuelLevelPct = PointGap.liveFuel(this, now, elapsedNow) ?: -1.0

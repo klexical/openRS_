@@ -16,11 +16,15 @@ object FreezeFrameParser {
         }.distinctBy { (dtc, record) -> dtc.toList() to record }
     }
 
+    /** Check the complete echo while the transport can still wait for the requested record. */
+    internal fun matchesRecord(dtc: ByteArray, record: Int, reply: ByteArray): Boolean =
+        dtc.size == 3 && record in 0..0xFE && hasHeader(reply, 0x04) &&
+            reply.size >= FreezeFrame.DATA_OFFSET && dtc.indices.all { reply[2 + it] == dtc[it] } &&
+            (reply[6].toInt() and 0xFF) == record
+
     /** 59 04, requested DTC (including failure type), status, requested record, identifier count, data. */
     fun parseRecord(dtc: ByteArray, record: Int, reply: ByteArray): FreezeFrame? {
-        if (dtc.size != 3 || record !in 0..0xFE || !hasHeader(reply, 0x04)) return null
-        if (reply.size < FreezeFrame.DATA_OFFSET || dtc.indices.any { reply[2 + it] != dtc[it] }) return null
-        if ((reply[6].toInt() and 0xFF) != record) return null
+        if (!matchesRecord(dtc, record, reply)) return null
         val count = reply[7].toInt() and 0xFF
         // Conservative acceptance rule for the two-byte DID convention. Even with at least one data byte
         // each, the individual widths and units remain unknown. Never search the data for another DID.
@@ -28,6 +32,6 @@ object FreezeFrameParser {
         return FreezeFrame(record, count, reply)
     }
 
-    private fun hasHeader(payload: ByteArray, subFunction: Int) =
+    internal fun hasHeader(payload: ByteArray, subFunction: Int) =
         payload.size >= 2 && payload[0].toInt() == 0x59 && payload[1].toInt() == subFunction
 }

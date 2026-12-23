@@ -278,9 +278,10 @@ import kotlin.math.roundToInt
 
         // ── CAR: the fault-code result is the headline; the card opens the Car sheet ──
         run {
-            val chgAvail = chargeTargetAvail(vs, wallClockMs())
+            val batteryAt = wallClockMs()
+            val chgAvail = chargeTargetAvail(vs, batteryAt)
             val chgShown = chgAvail == TempAvail.AVAILABLE || chgAvail == TempAvail.STALE
-            val socAvail = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
+            val socAvail = vs.batteryAvailability("batterySoc", vs.batterySoc >= 0, batteryAt)
             val socShown = socAvail == TempAvail.AVAILABLE || socAvail == TempAvail.STALE
             GarageCarCard(
                 headline = carHeadline(scanRecord, dtcScanning, dtcScanElapsed, vs.isConnected),
@@ -780,12 +781,13 @@ import kotlin.math.roundToInt
                     TempAvail.AVAILABLE   -> null
                 }
                 fun shown(a: TempAvail) = a == TempAvail.AVAILABLE || a == TempAvail.STALE
-                val battVAvail    = chargeTargetAvail(vs, wallClockMs())
-                val battAAvail    = scalarAvailFor(vs.batteryCurrentA > -900, vs.fieldLastUpdateMs["batteryCurrentA"]).whenDisconnected(vs.isConnected)
-                val battSocAvail  = scalarAvailFor(vs.batterySoc >= 0, vs.fieldLastUpdateMs["batterySoc"]).whenDisconnected(vs.isConnected)
+                val batteryAt = wallClockMs()
+                val battVAvail    = chargeTargetAvail(vs, batteryAt)
+                val battAAvail    = vs.batteryAvailability("batteryCurrentA", vs.batteryCurrentA > -900, batteryAt)
+                val battSocAvail  = vs.batteryAvailability("batterySoc", vs.batterySoc >= 0, batteryAt)
                 val prefs by UserPrefsStore.prefs.collectAsState()
-                val battTempAvail = scalarAvailFor(vs.batteryTempC > -90, vs.fieldLastUpdateMs["batteryTempC"]).whenDisconnected(vs.isConnected)
-                val chgTgtAvail   = scalarAvailFor(vs.batteryChargingVoltageDesired >= 0, vs.fieldLastUpdateMs["batteryChargingVoltageDesired"]).whenDisconnected(vs.isConnected)
+                val battTempAvail = vs.batteryAvailability("batteryTempC", vs.batteryTempC > -90, batteryAt)
+                val chgTgtAvail   = vs.batteryAvailability("batteryChargingVoltageDesired", vs.batteryChargingVoltageDesired >= 0, batteryAt)
                 val socColor = when {
                     battSocAvail != TempAvail.AVAILABLE -> Color.Unspecified
                     vs.batterySoc < 50 -> Orange
@@ -1312,5 +1314,8 @@ internal fun startStopLatchText(latched: Boolean?): String = when (latched) {
 /** GARAGE shows the raw PCM 0x0304 target in volts. Only a stamped reply distinguishes zero from startup (#770). */
 internal fun chargeTargetAvail(vs: VehicleState, now: Long): TempAvail {
     val stamp = vs.fieldLastUpdateMs[ChargeTarget.TAG]
-    return scalarAvailFor(vs.batteryVoltage >= 0 && (stamp ?: 0L) > 0L, stamp, now = now).whenDisconnected(vs.isConnected)
+    return vs.batteryAvailability(ChargeTarget.TAG, vs.batteryVoltage >= 0 && (stamp ?: 0L) > 0L, now)
 }
+
+private fun VehicleState.batteryAvailability(tag: String, present: Boolean, now: Long) =
+    scalarAvailFor(present, fieldLastUpdateMs[tag], now = now, receiptAgeMs = fieldAgeMs(tag, now)).whenDisconnected(isConnected)

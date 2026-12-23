@@ -131,12 +131,12 @@ class BleFirmwareApi(
     private fun current(pending: PendingReply) =
         connection.transport === pending.transport && connection.isCurrentAttempt(pending.attempt)
 
-    private suspend fun nextReply(pending: PendingReply): String? {
+    private suspend fun nextReply(pending: PendingReply): SlcanConnection.FirmwareReply? {
         while (current(pending)) {
             val reply = connection.commandResponseChannel.receive()
             if (!current(pending)) return null
             if (reply.transport === pending.transport && reply.attempt == pending.attempt &&
-                reply.receivedNanos - pending.submittedNanos > 0L) return reply.text
+                reply.receivedNanos - pending.submittedNanos > 0L) return reply
         }
         return null
     }
@@ -207,7 +207,7 @@ class BleFirmwareApi(
         val response = withTimeoutOrNull(REPLY_WAIT_MS) { nextReply(sent) }
             ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
         unanswered = null
-        return classifyReply(response)
+        return classifyReply(response.text).onSuccess { FirmwareAnswer.accepted(response.elapsedNanos) }
     }
 
     companion object {
@@ -324,7 +324,8 @@ object FirmwareApi {
             val port = if (hasPort) host.substringAfter(':').toInt() else 80
             val hostname = if (hasPort) host.substringBefore(':') else host
 
-            createSocket(ctx).use { s ->
+            val s = createSocket(ctx)
+            try {
                 // A connection never made is "not reached", not "no answer": NO_REPLY means the request was written,
                 // and the drive-mode flow watches the car on it (#694).
                 try { s.connect(InetSocketAddress(hostname, port), 3_000) }
@@ -380,7 +381,12 @@ object FirmwareApi {
                     }
                 }
 
+                // Capture the accepted response before closing the socket or resuming the caller.
+                FirmwareAnswer.accepted()
                 Result.success(Unit)
+            } finally {
+                // Closing a completed exchange cannot change its answer, receipt or original failure.
+                try { s.close() } catch (_: java.io.IOException) { }
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e

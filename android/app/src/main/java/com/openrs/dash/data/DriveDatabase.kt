@@ -157,10 +157,8 @@ object PointGap {
     /** A polled tyre reading is current for this long (the rule of `tyreView`, TPMS poll about every 30 s). */
     const val TYRE_FRESH_MS = 60_000L
 
-    private fun current(vs: VehicleState, tag: String, nowMs: Long): Boolean {
-        val at = vs.fieldLastUpdateMs[tag] ?: return false
-        return nowMs - at in 0L..BoostRule.LINK_FRESH_MS
-    }
+    private fun current(vs: VehicleState, tag: String, nowMs: Long, elapsedNow: Long? = null): Boolean =
+        currentAge(vs.fieldAgeMs(tag, nowMs, elapsedNow))
 
     // Live gauges also require a connected link. Recording keeps its existing per-frame rule.
     private fun throttleTag(vs: VehicleState) =
@@ -245,27 +243,26 @@ object PointGap {
 
     /** The bits of the values [vs] holds no current reading of at [nowMs]. */
     fun of(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Int =
-        of(vs, nowMs, motion(vs, nowMs, elapsedNow))
+        of(vs, nowMs, motion(vs, nowMs, elapsedNow), elapsedNow)
 
-    internal fun of(vs: VehicleState, nowMs: Long, motion: Motion): Int {
+    internal fun of(vs: VehicleState, nowMs: Long, motion: Motion, elapsedNow: Long? = null): Int {
         var bits = 0
         if (motion.rpm == null) bits = bits or RPM
         // throttleOrPedalPct: 0x076 where the car sends it, else the pedal (0x080)
-        if (!current(vs, throttleTag(vs), nowMs)) bits = bits or THROTTLE
-        if (!current(vs, com.openrs.dash.can.CanDecoder.LAT_G_TAG, nowMs)) bits = bits or LAT_G
-        if (!current(vs, com.openrs.dash.can.CanDecoder.LONG_G_TAG, nowMs)) bits = bits or LONG_G
-        if (!current(vs, com.openrs.dash.can.CanDecoder.WHEELS_TAG, nowMs)) bits = bits or WHEELS
-        if (!current(vs, com.openrs.dash.can.CanDecoder.BRAKE_TAG, nowMs)) bits = bits or BRAKE
-        if (!current(vs, com.openrs.dash.can.CanDecoder.STEERING_TAG, nowMs)) bits = bits or STEERING
+        if (!current(vs, throttleTag(vs), nowMs, elapsedNow)) bits = bits or THROTTLE
+        if (!current(vs, CanDecoder.LAT_G_TAG, nowMs, elapsedNow)) bits = bits or LAT_G
+        if (!current(vs, CanDecoder.LONG_G_TAG, nowMs, elapsedNow)) bits = bits or LONG_G
+        if (!current(vs, CanDecoder.WHEELS_TAG, nowMs, elapsedNow)) bits = bits or WHEELS
+        if (!current(vs, CanDecoder.BRAKE_TAG, nowMs, elapsedNow)) bits = bits or BRAKE
+        if (!current(vs, CanDecoder.STEERING_TAG, nowMs, elapsedNow)) bits = bits or STEERING
         if (motion.gear == null) bits = bits or GEAR
         return bits
     }
 
     /** True when the tyre reading stamped [tag] is current at [nowMs]. */
-    fun tyreCurrent(vs: VehicleState, tag: String, nowMs: Long): Boolean {
-        val at = vs.fieldLastUpdateMs[tag] ?: return false
-        return vs.isConnected && at > 0L && nowMs - at in 0L..TYRE_FRESH_MS
-    }
+    fun tyreCurrent(vs: VehicleState, tag: String, nowMs: Long, elapsedNow: Long? = null): Boolean =
+        vs.isConnected && (vs.fieldLastUpdateMs[tag] ?: 0L) > 0L &&
+            vs.fieldAgeMs(tag, nowMs, elapsedNow)?.let { it in 0L..TYRE_FRESH_MS } == true
 }
 
 private fun DrivePointEntity.has(bit: Int): Boolean = noReading?.let { it and bit == 0 } ?: true
@@ -648,7 +645,7 @@ interface DriveDao {
     fun insertKnockEvent(event: KnockEventEntity): Long
 
     @Insert
-    fun insertKnockEvents(events: List<KnockEventEntity>)
+    fun insertKnockEvents(events: List<KnockEventEntity>): List<Long>
 
     @Query("SELECT * FROM knock_events WHERE driveId = :driveId ORDER BY timestamp")
     fun observeKnockEvents(driveId: Long): kotlinx.coroutines.flow.Flow<List<KnockEventEntity>>
@@ -671,8 +668,8 @@ interface DriveDao {
     @Query("SELECT COALESCE(SUM(pullCount), 0) AS total, COALESCE(SUM(knockPullCount), 0) AS knocked FROM drives WHERE pullCount IS NOT NULL")
     fun observePullTotals(): kotlinx.coroutines.flow.Flow<PullTotals>
 
-    @Query("SELECT * FROM knock_events WHERE driveId = :driveId ORDER BY timestamp")
-    fun getKnockEvents(driveId: Long): List<KnockEventEntity>
+    @Query("SELECT * FROM knock_events WHERE driveId = :driveId AND id <= :through ORDER BY timestamp, id")
+    fun getKnockEvents(driveId: Long, through: Long = Long.MAX_VALUE): List<KnockEventEntity>
 
     @Query("SELECT * FROM knock_events ORDER BY timestamp DESC LIMIT :limit")
     fun getRecentKnockEvents(limit: Int = 500): List<KnockEventEntity>
@@ -687,8 +684,8 @@ interface DriveDao {
     @Insert
     fun insertBookmark(bookmark: DriveBookmarkEntity): Long
 
-    @Query("SELECT * FROM drive_bookmarks WHERE driveId = :driveId ORDER BY timestamp ASC")
-    fun getBookmarks(driveId: Long): List<DriveBookmarkEntity>
+    @Query("SELECT * FROM drive_bookmarks WHERE driveId = :driveId AND id <= :through ORDER BY timestamp, id")
+    fun getBookmarks(driveId: Long, through: Long = Long.MAX_VALUE): List<DriveBookmarkEntity>
 
     @Query("SELECT COUNT(*) FROM drive_bookmarks WHERE driveId = :driveId")
     fun getBookmarkCount(driveId: Long): Int

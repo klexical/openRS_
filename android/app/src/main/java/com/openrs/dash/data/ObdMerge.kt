@@ -14,7 +14,7 @@ import com.openrs.dash.can.CanDecoder
 object ObdMerge {
     /** Prefix of every drive-mode stamp key — all written by CanDecoder.stampFresh only (#252); OBD never stamps one. */
     private const val DRIVE_MODE_KEYS = "driveMode"
-    private val eventTags = listOf("shortFuelTrim", "longFuelTrim", "rduTempC") + KnockCapture.KR_TAGS
+    private val sensorTags = setOf("tpmsSensorIdLF", "tpmsSensorIdRF", "tpmsSensorIdLR", "tpmsSensorIdRR")
     private val canOnly = CanDecoder.canStampTags + StartStop.TAG + CanDecoder.ESC_REPORT_TICK_TAG
     private fun polledKey(tag: String) = tag !in canOnly && tag != VehicleState.READINGS_ID &&
         !tag.startsWith(DRIVE_MODE_KEYS) && !tag.startsWith(CanDecoder.ESC_FRAME_PREFIX)
@@ -50,13 +50,14 @@ object ObdMerge {
         val desiredAngle = carried("etcAngleDesired", current, obd)
         val prior = current.controlReceipts
         val reply = obd.controlReceipts
-        var events = prior.eventElapsedNanos
-        for (tag in eventTags) {
-            if (carried(tag, current, obd)) {
-                events = reply.obdElapsedNanos?.let { events + (tag to it) } ?: (events - tag)
-            }
+        // One set of winning fields for both clocks, including the independent wheel
+        // readings and pressure footer. A copied snapshot cannot renew a sibling.
+        val accepted = obd.fieldLastUpdateMs.filterKeys { polledKey(it) && carried(it, current, obd) }
+        val events = if (accepted.isEmpty()) prior.eventElapsedNanos else prior.eventElapsedNanos.toMutableMap().apply {
+            val at = reply.obdElapsedNanos
+            for (tag in accepted.keys) if (at != null) put(tag, at) else remove(tag)
         }
-        return current.copy(
+        val merged = current.copy(
             controlReceipts = if (rdu || tip || map || target || duty || actualAngle || desiredAngle ||
                     events !== prior.eventElapsedNanos) prior.copy(
                 eventElapsedNanos = events,
@@ -149,10 +150,31 @@ object ObdMerge {
             // Receipt time belongs to the winning decode, even if the phone clock moved back.
             // Ignore every other stamp in this reply's snapshot, including CAN-only provenance
             // keys where absence matters (#252, #125, #289).
-            fieldLastUpdateMs = current.fieldLastUpdateMs + obd.fieldLastUpdateMs.filterKeys {
-                carried(it, current, obd) && polledKey(it)
-            },
+            fieldLastUpdateMs = current.fieldLastUpdateMs + accepted,
             decodeSeq = VehicleState.mergeStamps(current.decodeSeq, obd.decodeSeq.filterKeys(::polledKey)),
+        )
+        if (accepted.keys.none { it in sensorTags }) return merged
+
+        // A late ID can disprove the earlier 0x280B assignment. Retire only the
+        // temperature, keeping decode order so a delayed older callback cannot restore it.
+        val retire = mutableSetOf<String>()
+        fun checkWheel(tag: String, before: Long, after: Long) {
+            if (tag in merged.fieldLastUpdateMs && (before != after || !merged.hasUniqueTpmsSensor(after))) retire += tag
+        }
+        checkWheel("tireTempLF", current.tpmsSensorIdLF, merged.tpmsSensorIdLF)
+        checkWheel("tireTempRF", current.tpmsSensorIdRF, merged.tpmsSensorIdRF)
+        checkWheel("tireTempLR", current.tpmsSensorIdLR, merged.tpmsSensorIdLR)
+        checkWheel("tireTempRR", current.tpmsSensorIdRR, merged.tpmsSensorIdRR)
+        if (retire.isEmpty()) return merged
+        val sequence = accepted.keys.filter { it in sensorTags }.maxOf { merged.decodeSeq.getValue(it) }
+        return merged.copy(
+            tireTempLF = if ("tireTempLF" in retire) -99.0 else merged.tireTempLF,
+            tireTempRF = if ("tireTempRF" in retire) -99.0 else merged.tireTempRF,
+            tireTempLR = if ("tireTempLR" in retire) -99.0 else merged.tireTempLR,
+            tireTempRR = if ("tireTempRR" in retire) -99.0 else merged.tireTempRR,
+            fieldLastUpdateMs = merged.fieldLastUpdateMs - retire,
+            decodeSeq = merged.decodeSeq + retire.associateWith { maxOf(sequence, merged.decodeSeq[it] ?: 0L) },
+            controlReceipts = merged.controlReceipts.copy(eventElapsedNanos = events - retire),
         )
     }
 }

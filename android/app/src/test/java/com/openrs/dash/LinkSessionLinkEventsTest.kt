@@ -164,4 +164,38 @@ class LinkSessionLinkEventsTest {
         assertEquals("the link flags stay", true, state.value.isConnected)
         assertEquals("a drop keeps the knock record (the owner's decision, ADR 0002)", 1, telemetry.knockCount.value)
     }
+
+    @Test fun onePhysicalHandshakeOpensOnceEvenIfPresentationAndEndArriveLate() {
+        val recorder = Rec()
+        val gen = own.begin()
+        val session = session(gen, recorder)
+        val first = com.openrs.dash.can.TransportAttempt()
+        session.onHandshake(first)
+        val initial = own.connectionEpoch
+        session.onHandshake(first)
+        session.onConnectionBack()
+        assertEquals(false, own.publish(gen, LinkPhase.RECONNECTING) { error("stale retry published") })
+        assertEquals(initial, own.connectionEpoch)
+        assertEquals(listOf("back"), recorder.events)
+
+        first.end()
+        val loss = own.connectionEpoch
+        assertEquals(false, loss == initial)
+        assertEquals(false, own.publish(gen, LinkPhase.CONNECTED) { error("late connected published") })
+        session.onHandshake(first)
+        assertEquals(loss, own.connectionEpoch)
+        val second = com.openrs.dash.can.TransportAttempt()
+        session.onHandshake(second)
+        val replacement = own.connectionEpoch
+        assertEquals(false, replacement == loss || replacement == initial)
+        first.end()
+        session.onHandshake(first)
+        session.onHandshake(second)
+        assertEquals(true, own.publish(gen, LinkPhase.CONNECTED) {})
+        assertEquals(replacement, own.connectionEpoch)
+        own.end(LinkPhase.OFF)
+        assertEquals(true, second.ended)
+        session.onHandshake(com.openrs.dash.can.TransportAttempt())
+        assertEquals(listOf("back", "back"), recorder.events)
+    }
 }

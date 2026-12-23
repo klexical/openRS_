@@ -27,6 +27,9 @@ import com.openrs.dash.data.AutoStopWatch
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.StartStop
+import com.openrs.dash.can.StartStopCommand
+import com.openrs.dash.diagnostics.CarControl
+import com.openrs.dash.diagnostics.CommandLog
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.StartStopRules
 import com.openrs.dash.ui.StartStopTile
@@ -255,5 +258,289 @@ class StartStopTileTest {
         assertEquals(listOf(false), r.startStop)
         assertEquals(1, h.events().count { it.getString("k") == "ui" })
         assertEquals(0, h.events().count { it.getString("k") == "cmd.result" })
+    }
+
+    private fun switchReport(
+        old: VehicleState, off: Boolean = false, elapsed: Long = SystemClock.elapsedRealtimeNanos(),
+    ): VehicleState {
+        val decoded = checkNotNull(CanDecoder.decode(0x2D8, byteArrayOf(if (off) 0x80.toByte() else 0, 0), old))
+        return CanDecoder.stampFresh(0x2D8, old, decoded, wallMs, System.nanoTime(), elapsed)
+    }
+
+    private fun repeatedSwitch(): VehicleState {
+        val first = switchReport(VehicleState(isConnected = true))
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(900))
+        wallMs += 900
+        return switchReport(first)
+    }
+
+    @Test fun repeatedReportExpiresOnElapsedTimeEvenAfterWallCorrection() {
+        val car = repeatedSwitch()
+        // Robolectric's advanceBy(Duration) rounds down to ms. Vary the transport
+        // receipt by 1 ns and check both sides of the cutoff at the same observation.
+        val at = SystemClock.elapsedRealtimeNanos()
+        val earlier = switchReport(VehicleState(isConnected = true), elapsed = at - 1)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(3000))
+        wallMs += 2500
+        assertEquals(3_000_000_000L, SystemClock.elapsedRealtimeNanos() - at)
+        assertEquals(false, StartStop.reported(car, wallMs))
+        assertEquals(null, StartStop.reported(earlier, wallMs))
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+        assertEquals(null, StartStop.reported(car, wallMs))
+    }
+
+    @Test fun expiredSwitchCannotEnableTheTileOrSendAfterRollback() {
+        val sender = Recorder()
+        val car = repeatedSwitch()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(3600))
+        wallMs += 2600
+        val a = open(car.copy(rpm = 950.0), sender)
+        press(a, "startStopButton_OFF", 60L)
+        assertEquals(emptyList<Boolean>(), sender.startStop)
+        assertTrue(disabled(a, "startStopButton_OFF") && disabled(a, "startStopButton_ON"))
+        live = switchReport(car)
+        idleFrames(100)
+        assertFalse(disabled(a, "startStopButton_OFF"))
+    }
+
+    @Test fun expiryWhileWaitingForGattRefusesTheQueuedSwitch() {
+        val car = repeatedSwitch()
+        BleCommandSendFailureTest().expireQueuedSwitch(car, { wallMs }) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(3600))
+            wallMs += 2600
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun anExpiredPostSubmissionSwitchCannotConfirm() = kotlinx.coroutines.test.runTest {
+        var car = repeatedSwitch()
+        var writes = 0
+        val sender = object : FirmwareCommandSender {
+            override suspend fun setDriveMode(mode: Int) = error("wrong command")
+            override suspend fun setEscMode(mode: Int) = error("wrong command")
+            override suspend fun setStartStop(on: Boolean): Result<Unit> {
+                writes++
+                car = switchReport(car, off = true)
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(3600))
+                return Result.success(Unit)
+            }
+        }
+        val answer = com.openrs.dash.can.StartStopCommand.execute(sender, false, { car }, connectionId = { 1 },
+            clock = { wallMs + testScheduler.currentTime }, supported = { true })
+        assertEquals(1, writes)
+        assertTrue("$answer", answer is com.openrs.dash.can.StartStopCommand.Outcome.NotConfirmed)
+    }
+
+    @Test fun expiredDuringCharacteristicPreparationPreventsActualStackSubmission() {
+        val car = repeatedSwitch()
+        BleCommandSendFailureTest().expireQueuedSwitch(car, { wallMs }, atStack = true) {
+            org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(Duration.ofMillis(3600))
+            wallMs += 2600
+        }
+    }
+
+    @Test fun aHeldReportAfterDisconnectCannotAuthorizeTheSwitch() {
+        val car = repeatedSwitch().copy(isConnected = false)
+        assertEquals(null, StartStop.reported(car, wallMs))
+    }
+
+    @Test fun elapsedOnlySwitchStampRejectsFutureReceiptAndRenewsOnFreshInput() {
+        val base = VehicleState(isConnected = true)
+        val at = SystemClock.elapsedRealtimeNanos()
+        val decoded = checkNotNull(CanDecoder.decode(0x2D8, byteArrayOf(0, 0), base))
+        val future = CanDecoder.stampFresh(0x2D8, base, decoded, wallMs, elapsedNanos = at + 1)
+        assertEquals(null, StartStop.reported(future, wallMs))
+        val current = CanDecoder.stampFresh(0x2D8, future, decoded, wallMs, elapsedNanos = at)
+        assertEquals(false, StartStop.reported(current, wallMs))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun watchAcrossSleep(asleepMs: Long) = kotlinx.coroutines.test.runTest {
+        var car = repeatedSwitch()
+        var writes = 0
+        var woke = false
+        val sender = object : FirmwareCommandSender {
+            override suspend fun setDriveMode(mode: Int) = error("wrong command")
+            override suspend fun setEscMode(mode: Int) = error("wrong command")
+            override suspend fun setStartStop(on: Boolean): Result<Unit> {
+                writes++
+                assertFalse(on)
+                return Result.success(Unit)
+            }
+        }
+        // The adapter has already answered. An independently controlled awake clock advances
+        // by only one poll. Every switch report following the simulated suspend is genuinely new.
+        val answer = StartStopCommand.execute(sender, false, {
+            if (writes > 0 && testScheduler.currentTime >= 100) {
+                if (!woke) org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(Duration.ofMillis(asleepMs))
+                woke = true
+                car = switchReport(car, off = true)
+            }
+            car
+        }, connectionId = { 1 }, clock = { wallMs + testScheduler.currentTime }, supported = { true })
+        assertTrue(woke)
+        assertEquals(1, writes)
+        if (asleepMs > StartStopCommand.WINDOW_MS) assertTrue("$answer", answer is StartStopCommand.Outcome.NotConfirmed)
+        else assertTrue("$answer", answer is StartStopCommand.Outcome.Confirmed)
+    }
+
+    @Test fun freshSwitchAfterLongSuspendCannotConfirmExpiredRequest() = watchAcrossSleep(5000)
+    @Test fun freshSwitchInsideWindowStillConfirmsAfterShortSuspend() = watchAcrossSleep(500)
+
+    @Test fun sleepExpiresBothCommandAttributionsWithoutClockOrLinkChange() = withEventLog { h ->
+        val sent = CommandLog.sent(CarControl.DRIVE_MODE, "Sport")
+        val change = CommandLog.Change(CarControl.DRIVE_MODE, "Normal", "Sport")
+        fun report(delay: Long) = CommandLog.changed(change, 0x123, "01", sent.tMs + delay, sent.nanos + delay * 1_000_000L)
+        report(10)
+        assertTrue(CommandLog.modeRequested(sent.nanos + 10_000_000L))
+        org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(Duration.ofMillis(20_001))
+        report(20)
+        val events = h.events().filter { it.getString("k") == "change" }
+        assertEquals(listOf(true, false), events.map { it.has("req") })
+        assertFalse(CommandLog.modeRequested(sent.nanos + 20_000_000L))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun lateEscReportCannotConfirmAfterSleep() = kotlinx.coroutines.test.runTest {
+        val api = object : FirmwareCommandSender {
+            var writes = 0
+            override suspend fun setDriveMode(mode: Int) = error("wrong command")
+            override suspend fun setEscMode(mode: Int): Result<Unit> { writes++; return Result.success(Unit) }
+        }
+        val before = VehicleState(isConnected = true, escStatus = EscStatus.ON)
+        var after = before
+        val result = com.openrs.dash.can.EscCommand.execute(api, EscStatus.OFF, {
+            if (testScheduler.currentTime >= 100 && after === before) {
+                org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(9))
+                after = before.copy(escStatus = EscStatus.OFF)
+                    .markFresh(CanDecoder.ESC_FRAME_TAG, CanDecoder.ESC_FRAME_PREV_TAG, now = wallMs + 99)
+            }
+            after
+        }, connectionId = { 1 }, clock = { wallMs + testScheduler.currentTime })
+        assertEquals(1, api.writes)
+        assertTrue("$result", result is com.openrs.dash.can.EscCommand.Outcome.NotConfirmed)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun driveModeConfirmationCannotOutliveItsSettleAndWatchDeadline() = kotlinx.coroutines.test.runTest {
+        val api = object : FirmwareCommandSender {
+            var writes = 0
+            override suspend fun setEscMode(mode: Int) = error("wrong command")
+            override suspend fun setDriveMode(mode: Int): Result<Unit> { writes++; return Result.success(Unit) }
+        }
+        val target = DriveMode.NORMAL
+        var car = VehicleState(isConnected = true, driveMode = DriveMode.SPORT)
+        val answer = com.openrs.dash.can.executeDriveModeChange(api, target, car.driveMode, state = {
+            if (testScheduler.currentTime >= 2000 && car.driveMode != target) {
+                org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(18))
+                car = car.copy(driveMode = target).markFresh("driveMode", CanDecoder.modeRunTag(target),
+                    CanDecoder.MODE_RUN_PREV_TAG, now = wallMs + 2000)
+            }
+            car
+        }, connectionId = { 1 }, clock = { wallMs + testScheduler.currentTime }, firmwareLabel = { "synthetic" })
+        assertEquals(1, api.writes)
+        assertEquals(com.openrs.dash.can.DriveCommandResult.NoConfirmation, answer)
+    }
+
+    @Test fun attributionUsesReceiptInsteadOfTheTimeAQueuedFrameDrains() = withEventLog { h ->
+        val t = SystemClock.elapsedRealtimeNanos()
+        val sent = CommandLog.sent(CarControl.DRIVE_MODE, "Sport", elapsedNanos = t)
+        val change = CommandLog.Change(CarControl.DRIVE_MODE, "Normal", "Sport")
+        org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(22))
+        val deltas = listOf(-1L, 20_000_000_000L, 20_000_000_001L)
+        val stamp = sent.nanos + 100_000_000L
+        for (delta in deltas) CommandLog.changed(change, 0x123, "01", sent.tMs - 1, stamp, t + delta)
+        val allowed = listOf(false, true, false)
+        assertEquals(allowed, h.events().filter { it.getString("k") == "change" }.map { it.has("req") })
+        assertEquals(allowed, deltas.map { CommandLog.modeRequested(stamp, t + it) })
+        assertFalse(CommandLog.modeRequested(sent.nanos, t + 1))
+    }
+
+    @Test fun switchWindowStartsAtBleOkEvenBeforeTheWriteCallback() =
+        BleCommandSendFailureTest().watchDelayedAnswer(false, false, 5_000, false)
+
+    @Test fun modeWindowStartsAtBleOkEvenBeforeTheWriteCallback() =
+        BleCommandSendFailureTest().watchDelayedAnswer(true, false, 18_000, false)
+
+    @Test fun splitOkCannotReopenTheWindowOnLineCompletion() =
+        BleCommandSendFailureTest().watchDelayedAnswer(false, false, 5_000, false, fragmented = true)
+
+    @Test fun delayedContinuationConsumesPartOfTheSwitchWindow() =
+        BleCommandSendFailureTest().watchDelayedAnswer(false, false, 3_000, false, matchAfterMs = 400, logged = false)
+
+    @Test fun delayedContinuationAllowsTheOriginalHoldToFinish() =
+        BleCommandSendFailureTest().watchDelayedAnswer(false, false, 3_000, true, matchAfterMs = 300)
+
+    @Test fun aSlowSwitchAnswerStillAllowsConfirmation() =
+        BleCommandSendFailureTest().watchDelayedAnswer(false, true, 5_000, true)
+
+    @Test fun aSlowModeAnswerStillAllowsConfirmation() =
+        BleCommandSendFailureTest().watchDelayedAnswer(true, true, 18_000, true)
+
+    @Test fun modeSettleAlreadyElapsedAtContinuationIsNotRepeated() =
+        BleCommandSendFailureTest().watchDelayedAnswer(true, false, 16_500, true, logged = false)
+
+    @Test fun acceptedHttpAnswerCannotGainTimeDuringSocketClose() = closingSocket()
+    @Test fun throwingCloseAfterOkCannotResurrectACommand() = closingSocket(failClose = true)
+    @Test fun closeFailureCannotEraseAnInWindowOk() = closingSocket(failClose = true, sleep = false)
+    @Test fun closeFailureWithoutAnyReplyStillWatchesOnce() = closingSocket(failClose = true, noAnswer = true)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun closingSocket(failClose: Boolean = false, sleep: Boolean = true, noAnswer: Boolean = false) = kotlinx.coroutines.test.runTest {
+        var car = repeatedSwitch()
+        var writes = 0
+        val socket = object : java.net.Socket() {
+            override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {}
+            override fun getOutputStream() = java.io.ByteArrayOutputStream().also { writes++ }
+            override fun getInputStream() = if (noAnswer) throw java.io.IOException("no answer") else
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".byteInputStream()
+            override fun close() {
+                super.close()
+                if (sleep) org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(5))
+                if (failClose) throw java.io.IOException("close")
+            }
+        }
+        val sender = object : FirmwareCommandSender {
+            override suspend fun setDriveMode(mode: Int) = error("wrong command")
+            override suspend fun setEscMode(mode: Int) = error("wrong command")
+            override suspend fun setStartStop(on: Boolean) = com.openrs.dash.can.FirmwareApi.post(
+                OpenRSDashApp.instance, "127.0.0.1", "{}", checkBusy = true) { socket }
+        }
+        val outcome = StartStopCommand.execute(sender, false, {
+            if (socket.isClosed) car = switchReport(car, off = true)
+            car
+        }, connectionId = { 1 }, clock = { wallMs + testScheduler.currentTime }, supported = { true })
+        assertEquals(1, writes)
+        assertTrue(socket.isClosed)
+        if (sleep && !noAnswer) assertTrue("$outcome", outcome is StartStopCommand.Outcome.NotConfirmed)
+        else {
+            assertTrue("$outcome", outcome is StartStopCommand.Outcome.Confirmed)
+            assertEquals(if (noAnswer) com.openrs.dash.can.FirmwareFailure.NO_REPLY else null,
+                (outcome as StartStopCommand.Outcome.Confirmed).unanswered)
+        }
+    }
+
+    @Test fun closeCannotChangeARefusalBusyOrLockedIntoAnUnansweredCommand() = kotlinx.coroutines.test.runTest {
+        val observed = mutableListOf<String>()
+        for ((status, body) in listOf(403 to "", 200 to """{"busy":true}""", 200 to """{"locked":true}""")) {
+            var writes = 0
+            val socket = object : java.net.Socket() {
+                override fun connect(endpoint: java.net.SocketAddress, timeout: Int) {}
+                override fun getOutputStream() = java.io.ByteArrayOutputStream().also { writes++ }
+                override fun getInputStream() =
+                    "HTTP/1.1 $status test\r\nContent-Length: ${body.length}\r\n\r\n$body".byteInputStream()
+                override fun close() {
+                    super.close()
+                    throw java.io.IOException("close")
+                }
+            }
+            val result = com.openrs.dash.can.FirmwareApi.post(OpenRSDashApp.instance, "127.0.0.1", "{}", true) { socket }
+            assertEquals(1, writes)
+            assertTrue(socket.isClosed)
+            val error = checkNotNull(result.exceptionOrNull())
+            observed += if (error is com.openrs.dash.can.BusyException) "busy" else com.openrs.dash.can.FirmwareFailure.textOf(error)
+        }
+        assertEquals(listOf(com.openrs.dash.can.FirmwareFailure.http(403), "busy",
+            com.openrs.dash.can.FirmwareFailure.LINK_DEFAULTS), observed)
     }
 }

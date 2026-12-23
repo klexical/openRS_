@@ -35,6 +35,8 @@ data class DriveState(
     val startTime: Long = 0L,
     val currentWeather: WeatherData? = null,
     val currentLocation: Location? = null,
+    /** A pending, paused or disconnected fix moves the dot but cannot position exported evidence. */
+    val currentLocationRecorded: Boolean = false,
     // ── Running accumulators (updated incrementally) ─────────
     val cumulativeDistanceKm: Double = 0.0,
     val rpmSum: Double = 0.0,

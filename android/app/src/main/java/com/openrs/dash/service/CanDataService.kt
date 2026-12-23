@@ -30,6 +30,7 @@ import com.openrs.dash.can.PidRegistry
 import com.openrs.dash.can.SlcanConnection
 import com.openrs.dash.can.SlcanTransport
 import com.openrs.dash.can.TcpSlcanTransport
+import com.openrs.dash.can.TransportAttempt
 import com.openrs.dash.can.WebSocketSlcanTransport
 import com.openrs.dash.can.WicanApi
 import com.openrs.dash.can.WiFiFirmwareApi
@@ -784,6 +785,7 @@ class CanDataService : Service() {
         boundNetwork = wifiNet
         finder.stopAll()   // a connection is starting: no network is probed beside it (#324)
         // Every reading is forgotten and the running figures restart; a Connect / RETRY also starts the knock record fresh (#600)
+        recorder().onLocationLinkPending()
         OpenRSDashApp.instance.liveTelemetry.newConnection(start)
         startSessionRecording()
 
@@ -815,7 +817,6 @@ class CanDataService : Service() {
                         else -> link.publish(gen, phase) {
                             DiagnosticLogger.event("STATE", state.label)
                             applyPhase(it)
-                            if (it == LinkPhase.CONNECTED) session.onConnectionBack()       // #316
                         }
                     }
                 }
@@ -922,7 +923,7 @@ class CanDataService : Service() {
         if (DemoMode.isActive) return   // late poll response after demo took over
         // Session knock log (#174) position only from the recording drive's own fix, at most 2 s old (#311): none outside
         // a drive, before its first fix or in a GPS gap
-        val position = KnockSessionLog.position { recorder().freshFix()?.let { it.latitude to it.longitude } }
+        val position = KnockSessionLog.position { recorder().logPosition() }
         OpenRSDashApp.instance.liveTelemetry.onObdReply(obdState, position)
     }
 
@@ -939,7 +940,9 @@ class CanDataService : Service() {
             override fun onRpmFrame(frame: VehicleState) = r.onRpmFrame(frame)
             override fun onEngineRunning(sessionId: Long) { r.onEngineRunning(sessionId) }
             override fun onConnectionLost(atMs: Long) { r.onConnectionLost(atMs) }
-            override fun onConnectionBack() { r.onConnectionBack() }
+            override fun onConnectionBack() { r.onConnectionBack() } // Direct sources without a transport.
+            override fun onConnectionBack(attempt: TransportAttempt) { r.onConnectionBack(attempt) }
+            override fun onLocationLinkPending() { r.onLocationLinkPending() }
         },
         onFrameCounted = { sessionFrameCount.incrementAndGet() },
         perfRunSink = { run ->

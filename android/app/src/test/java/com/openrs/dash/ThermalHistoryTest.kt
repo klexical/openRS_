@@ -18,7 +18,11 @@ class ThermalHistoryTest {
     private val saved get() = state.forRecording(now)
 
     @Test fun ordinaryTemperaturePairsNeedSeparateReceiptsWithinOneElapsedSecond() {
+        // Recording must observe the same elapsed clock as the synthetic receipts.
+        var elapsed = 0L
+        fun recorded() = state.forRecording(now, elapsed)
         fun sample(delta: Int, awakeMs: Long, elapsedMs: Long) {
+            elapsed = elapsedMs * 1_000_000L
             now += 100
             for (id in listOf(0x0F8, 0x2F0, 0x340)) {
                 val data = ByteArray(8)
@@ -29,7 +33,7 @@ class ThermalHistoryTest {
                 }
                 val ns = awakeMs * 1_000_000L
                 live.onCanFrame(id, 5.0, ns) { old ->
-                    CanDecoder.stampFresh(id, old, CanDecoder.decode(id, data, old)!!, now, ns, elapsedMs * 1_000_000L)
+                    CanDecoder.stampFresh(id, old, CanDecoder.decode(id, data, old)!!, now, ns, elapsed)
                 }
             }
         }
@@ -38,12 +42,15 @@ class ThermalHistoryTest {
         sample(11, 300, 3300)
         fun temps(v: VehicleState) = listOf(v.oilTempC, v.coolantTempC, v.ambientTempC)
         assertEquals(listOf(101.0, 101.0, 21.0), temps(state))
-        assertEquals(listOf(-99.0, -99.0, -99.0), temps(saved))
+        assertEquals(listOf(-99.0, -99.0, -99.0), temps(recorded()))
         assertEquals(90.0, state.session.peakCoolantTempC, 0.0)
         sample(11, 400, 3300) // two lines in one elapsed receipt
-        assertEquals(listOf(-99.0, -99.0, -99.0), temps(saved))
+        assertEquals(listOf(-99.0, -99.0, -99.0), temps(recorded()))
         sample(11, 500, 4300)
-        assertEquals(temps(state), temps(saved))
+        assertEquals(temps(state), temps(recorded()))
+        assertEquals(101.0, state.session.peakCoolantTempC, 0.0)
+        assertEquals(List(3) { -99.0 }, temps(state.forRecording(now, elapsed - 1))) // future receipt
+        assertEquals(List(3) { -99.0 }, temps(state.forRecording(now, elapsed + 60_000_000_001L)))
     }
 
     init {
@@ -188,5 +195,20 @@ class ThermalHistoryTest {
         send(0x2F0, 0)
         assertEquals(0.0, saved.coolantTempC, 0.0)
         assertEquals(80.0, state.session.peakCoolantTempC, 0.0)
+    }
+
+    @Test fun exactNanosecondEdgesForTemperatureCorroboration() {
+        fun accept(delay: Long): Double {
+            val original = VehicleState(isConnected = true)
+            fun report(old: VehicleState, c: Double, i: Long, elapsed: Long) =
+                CanDecoder.stampFresh(0x2F0, old, old.copy(coolantTempC = c), now + i, i * 1_000_000L, elapsed)
+            val base = report(original, 90.0, 1L, 1L)
+            val pending = report(base, 100.0, 2L, 2L)
+            return report(pending, 101.0, 3L, 2L + delay).forRecording(now + 3, 2L + delay).coolantTempC
+        }
+        assertEquals(-99.0, accept(0), 0.0)
+        assertEquals(101.0, accept(1), 0.0)
+        assertEquals(101.0, accept(1_000_000_000L), 0.0)
+        assertEquals(-99.0, accept(1_000_000_001L), 0.0)
     }
 }

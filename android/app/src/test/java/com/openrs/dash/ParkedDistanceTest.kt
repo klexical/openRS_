@@ -111,10 +111,10 @@ class ParkedDistanceTest {
 
     @Test fun aSlowWriteCannotTurnAParkedFixIntoMovingDistanceOrFuel() {
         val store = object : DriveDao by dao {
-            override fun insertKnockEvents(events: List<KnockEventEntity>) {
+            override fun insertKnockEvents(events: List<KnockEventEntity>): List<Long> {
                 // The same fix still has to update distance and fuel after this write.
                 ShadowSystemClock.advanceBy(Duration.ofMillis(30))
-                dao.insertKnockEvents(events)
+                return dao.insertKnockEvents(events)
             }
         }
         val rec = recorder(store)

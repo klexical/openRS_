@@ -245,6 +245,30 @@ class ExportVinScanTest {
         files.forEach { (name, text) -> assertNoVin(name, text) }
     }
 
+    private fun lateSnapshot(id: Int) {
+        DiagnosticLogger.sessionStart("test", 0, prefs = null, logDir = File(root, "diagnostics"))
+        com.openrs.dash.can.CanDecoder.resetSessionState()
+        val own = LinkOwnership()
+        val gen = own.transition { own.begin() }
+        val live = com.openrs.dash.data.LiveTelemetry(MutableStateFlow(VehicleState(isConnected = true)))
+        val session = LinkSession(own, gen, live, Rec(), onFrameCounted = {}, perfRunSink = {})
+        IsoTpCoverageTest().delayedSnapshot(id, hexBytes(VIN)) { canId, bytes, at ->
+            session.onCanFrame(canId, bytes, 0.0, at)
+        }
+        DiagnosticLogger.flushSlcan()
+        DiagnosticExporter.export(ctx)
+        val files = zip("openrs_diag_")
+        val raw = files.entries.single { it.key.startsWith("slcan_log_") }.value
+        assertEquals(listOf("112233"), lines(raw, "336"))
+        assertEquals(listOf("4601020304050670"), lines(raw, "0F8"))
+        assertEquals(listOf("101B590401230108", "2100000000000000", "2200000000000000", "2300000000000000",
+            "100B5902FF01231C", "210901241C09CCCC"), lines(raw, "%03X".format(id)))
+        files.forEach { (name, text) -> assertNoVin(name, text) }
+    }
+
+    @Test fun lateAbsSnapshotCannotLeakThroughHeldUnknownCollector() = lateSnapshot(0x768)
+    @Test fun lateGfmSnapshotCannotLeakThroughHeldUnknownCollector() = lateSnapshot(0x7DA)
+
     private fun f190(): Map<String, String> {
         DiagnosticLogger.logObdFrame(0x72E, byteArrayOf(0x10, 0x14, 0x62, 0xF1.toByte(), 0x90.toByte()) + hexBytes(VIN.substring(0, 3)))
         DiagnosticLogger.logObdFrame(0x72E, byteArrayOf(0x21) + hexBytes(VIN.substring(3, 10)))

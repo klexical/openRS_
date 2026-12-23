@@ -1017,4 +1017,52 @@ class TripRpmPeakTest {
             assertEquals(2000, saved.peakRpm)
         } finally { com.openrs.dash.diagnostics.DiagnosticLogger.sessionClock = was }
     }
+
+    private fun deliverFix(lat: Double) {
+        h.now += 100
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+        check(h.gps.current!!.trySend(Location("test").apply {
+            time = h.now
+            latitude = lat
+            elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+        }).isSuccess)
+        check(h.waitUntil { rec.driveState.value.currentLocation?.latitude == lat })
+    }
+
+    @Test fun handshakeBeforeConnectedPublicationCannotRecordUnderThePreviousLink() {
+        val id = start()
+        deliverFix(51.125)
+        check(h.waitUntil { h.dao.getPointCount(id) == 1 })
+        // The stream can end before any state observer sees disconnection.
+        session.onStreamEnd()
+        deliverFix(61.875)
+        assertEquals(null, rec.logPosition())
+        session.onConnectionBack()
+        // Same job, no final loss callback. Handshake can beat the collector's phase publication.
+        session.onHandshake()
+        assertTrue(live.readings.value.isConnected)
+        deliverFix(62.875)
+        session.onConnectionBack()
+        deliverFix(51.25)
+        check(h.waitUntil { h.dao.getPoints(id).any { it.lat == 51.25 } })
+        h.join(rec.stopDrive())
+        assertEquals(listOf(51.125, 51.25), h.dao.getPoints(id).map { it.lat })
+    }
+
+    @Test fun lateConnectedAfterStreamEndRequiresAnotherHandshakeBeforeGps() {
+        val id = start()
+        // The state collector picked up CONNECTED, then the reader ended before
+        // the collector could notify the recorder. No later handshake yet.
+        session.onHandshake()
+        session.onStreamEnd()
+        session.onConnectionBack()
+        assertTrue(live.readings.value.isConnected)
+        deliverFix(61.625)
+        session.onHandshake()
+        session.onConnectionBack()
+        deliverFix(51.25)
+        check(h.waitUntil { h.dao.getPoints(id).any { it.lat == 51.25 } })
+        h.join(rec.stopDrive())
+        assertEquals(listOf(51.25), h.dao.getPoints(id).map { it.lat })
+    }
 }

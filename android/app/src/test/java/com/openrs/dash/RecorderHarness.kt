@@ -34,18 +34,26 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class RecorderHarness {
 
-    class FakeGps : DriveRecorder.LocationSource {
-        @Volatile var current: Channel<Location>? = null
+    class FakeGps : DriveRecorder.CallbackLocations {
+        class Input(val trySend: (Location) -> kotlinx.coroutines.channels.ChannelResult<Unit>) {
+            fun send(location: Location) { trySend(location).getOrThrow() }
+        }
+        @Volatile var current: Input? = null
         val opened = AtomicInteger()
-        override fun updates(): Flow<Location> = Channel<Location>(Channel.UNLIMITED).also { current = it; opened.incrementAndGet() }.receiveAsFlow()
+        override fun <T> received(capture: (Location) -> T): Flow<T> {
+            val queue = Channel<T>(Channel.UNLIMITED)
+            current = Input { queue.trySend(capture(it)) }
+            opened.incrementAndGet()
+            return queue.receiveAsFlow()
+        }
         override suspend fun last(): Location? = null
     }
 
     /**
-     * Holds the [nth] call of [method] before the real call, until [release]. Calls count only while [armed] (default from
+     * Holds the [nth] call of [method] before the real call (or just after it returns), until [release]. Calls count only while [armed] (default from
      * the start): a test that holds a later call (a STOP's save) arms it just before that call.
      */
-    class Hold(val method: String, val nth: Int = 1, @Volatile var armed: Boolean = true) {
+    class Hold(val method: String, val nth: Int = 1, @Volatile var armed: Boolean = true, val after: Boolean = false) {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val used = AtomicInteger()
@@ -77,10 +85,16 @@ class RecorderHarness {
         val real = db.driveDao()
         if (holds.isEmpty()) return real
         return Proxy.newProxyInstance(DriveDao::class.java.classLoader, arrayOf(DriveDao::class.java)) { _, m, args ->
-            for (hold in holds) if (hold.armed && m.name == hold.method && hold.used.incrementAndGet() == hold.nth) {
-                hold.entered.countDown(); check(hold.release.await(10, TimeUnit.SECONDS)) { "hold never released" }
+            fun barrier(after: Boolean) {
+                for (hold in holds) if (hold.after == after && hold.armed && m.name == hold.method && hold.used.incrementAndGet() == hold.nth) {
+                    hold.entered.countDown()
+                    check(hold.release.await(10, TimeUnit.SECONDS)) { "hold never released" }
+                }
             }
-            try { m.invoke(real, *(args ?: emptyArray())) } catch (e: InvocationTargetException) { throw e.targetException }
+            barrier(false)
+            val value = try { m.invoke(real, *(args ?: emptyArray())) } catch (e: InvocationTargetException) { throw e.targetException }
+            barrier(true)
+            value
         } as DriveDao
     }
 

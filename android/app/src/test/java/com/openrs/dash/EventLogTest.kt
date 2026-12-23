@@ -1,5 +1,6 @@
 package com.openrs.dash
 
+import com.openrs.dash.data.CarPosition
 import com.openrs.dash.diagnostics.EventLog
 import org.json.JSONObject
 import org.junit.After
@@ -19,12 +20,15 @@ import java.util.concurrent.CountDownLatch
  */
 class EventLogTest {
     private val h = EventLogHarness()
+    private val owner = CarPosition.Owner(7, EventLogHarness.START)
     @Before fun start() = h.start()
     @After fun end() = h.close()
 
     private fun copied(s: EventLog.SessionFile, keepPosition: Boolean) = copied(s, if (keepPosition) Long.MIN_VALUE..Long.MAX_VALUE else null)
     private fun copied(s: EventLog.SessionFile, keepPositionMs: LongRange?) =
-        ByteArrayOutputStream().also { EventLog.copy(s, it, keepPositionMs) }.toString(Charsets.UTF_8.name())
+        ByteArrayOutputStream().also { out ->
+            EventLog.copy(s, out, keepPositionMs?.let { EventLog.PositionScope(owner, it) })
+        }.toString(Charsets.UTF_8.name()).also { assertFalse("\"_drive\"" in it) }
 
     @Test fun `a session writes its header, then one line per event in order, on the session clock`() {
         h.nowMs += 1_250
@@ -54,12 +58,12 @@ class EventLogTest {
     }
 
     @Test fun `a line carries the position only while there is one, as its last field`() {
-        EventLog.position = { 12.3456789 to -98.7654321 }
+        EventLog.position = { CarPosition.LoggedFix(owner, 12.3456789, -98.7654321) }
         EventLog.emit("ui") { put("what", "a") }
         EventLog.position = { null }
         EventLog.emit("ui") { put("what", "b") }
         assertEquals(listOf(
-            """{"t":0.000,"seq":1,"k":"ui","what":"a","pos":[12.345679,-98.765432]}""",
+            """{"t":0.000,"seq":1,"k":"ui","what":"a","_drive":"7:1000000000","pos":[12.345679,-98.765432]}""",
             """{"t":0.000,"seq":2,"k":"ui","what":"b"}""",
         ), h.lines().drop(1))
     }
@@ -241,7 +245,7 @@ class EventLogTest {
     // ── What an export copies ────────────────────────────────────────────────
 
     @Test fun `an export without the drive gets every line without its position`() {
-        EventLog.position = { 1.5 to 2.5 }
+        EventLog.position = { CarPosition.LoggedFix(owner, 1.5, 2.5) }
         EventLog.emit("change") { put("what", "esc").put("to", "Off") }
         val s = EventLog.sessionsForExport(h.dir).single()
         assertTrue(s.current)
@@ -250,7 +254,7 @@ class EventLogTest {
     }
 
     @Test fun `a position stays only on a line written inside the drive's span on the clock`() {
-        EventLog.position = { 1.5 to 2.5 }
+        EventLog.position = { CarPosition.LoggedFix(owner, 1.5, 2.5) }
         for (at in listOf(1_000L, 5_000L, 9_000L)) { h.nowMs = EventLogHarness.START + at; EventLog.emit("ui") { put("what", "a") } }
         val s = EventLog.sessionsForExport(h.dir).single()
         val pos = ""","pos":[1.500000,2.500000]}"""
@@ -315,5 +319,17 @@ class EventLogTest {
         assertEquals(47.5, b.getDouble("gapBeforeS"), 0.0)
         assertTrue(b.getBoolean("current"))
         assertEquals("Maker Model", b.getString("phone")); assertEquals("MeatPi USB", b.getString("adapter"))
+    }
+
+    @Test fun equalWallStartOrReusedIdAloneCannotProvePositionOwnership() {
+        EventLog.position = { CarPosition.LoggedFix(owner, 1.5, 2.5) }
+        EventLog.emit("change") { put("what", "esc") }
+        val session = EventLog.sessionsForExport(h.dir).single()
+        for (other in listOf(owner.copy(driveId = 8), owner.copy(startTime = owner.startTime + 1))) {
+            val bytes = ByteArrayOutputStream()
+            EventLog.copy(session, bytes, EventLog.PositionScope(other, Long.MIN_VALUE..Long.MAX_VALUE))
+            assertEquals(EventLogHarness.HEADER_LINE + "\n" +
+                """{"t":0.000,"seq":1,"k":"change","what":"esc"}""" + "\n", bytes.toString("UTF-8"))
+        }
     }
 }

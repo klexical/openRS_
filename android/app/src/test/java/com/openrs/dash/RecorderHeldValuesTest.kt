@@ -3,9 +3,26 @@ package com.openrs.dash
 import android.location.Location
 import android.os.SystemClock
 import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.can.ObdResponseParser
+import com.openrs.dash.ui.driveTyreViews
+import com.openrs.dash.ui.tyrePanel
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.data.LiveTelemetry
 import com.openrs.dash.data.ObdMerge
+import com.openrs.dash.data.PerformanceTimer
+import com.openrs.dash.data.PointGap
+import com.openrs.dash.data.toPerfRun
+import com.openrs.dash.ui.TempAvail
+import com.openrs.dash.ui.tempAvail
+import com.openrs.dash.ui.ThermalLimits
+import com.openrs.dash.ui.ThermalReadinessEngine
+import com.openrs.dash.ui.ThermalReadinessSession
+import com.openrs.dash.ui.ThermalSensor
+import com.openrs.dash.ui.ThermalState
+import com.openrs.dash.ui.ThermalVerdict
+import com.openrs.dash.ui.UserPrefs
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.service.forRecording
 import com.openrs.dash.diagnostics.DriveExportBuilder
@@ -508,5 +525,255 @@ class RecorderHeldValuesTest {
         assertEquals(List(5) { -99.0 } + 66.0, saved(60_000_000_001L))
         assertEquals(List(5) { -99.0 } + 66.0, saved(90_000_000_000L))
         assertEquals(List(6) { -99.0 }, saved(90_000_000_001L))
+    }
+
+    private val street = ThermalLimits.from(UserPrefs(tempPreset = "street"))
+
+    private fun warmCar(ambient: Double = 20.0): VehicleState {
+        val elapsed = SystemClock.elapsedRealtimeNanos()
+        val base = VehicleState(isConnected = true)
+        val oil = CanDecoder.stampFresh(CanDecoder.ID_ENGINE_TEMPS, base,
+            base.copy(oilTempC = 95.0, ptuTempC = 60.0), h.now, System.nanoTime(), elapsed)
+        val water = CanDecoder.stampFresh(CanDecoder.ID_COOLANT, oil,
+            oil.copy(coolantTempC = 90.0), h.now, System.nanoTime(), elapsed)
+        return CanDecoder.stampFresh(CanDecoder.ID_PCM_AMBIENT, water,
+            water.copy(ambientTempC = ambient), h.now, System.nanoTime(), elapsed)
+    }
+
+    @Test fun rollbackCannotResurrectThermalReadinessWithoutAnotherReport() {
+        val engine = ThermalReadinessEngine()
+        val start = h.now
+        val car = warmCar()
+        val ticks = listOf(60L, 61L, 59L, 60L, 61L).mapIndexed { i, wall ->
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(if (i == 0) 60L else 1L))
+            h.now = start + wall * 1000
+            engine.evaluate(car, street, h.now, SystemClock.elapsedRealtime(), nowNanos = System.nanoTime())
+        }
+        assertEquals(listOf(ThermalState.TEMPS_READY) + List(4) { ThermalState.CHECKING }, ticks.map { it.state })
+        assertEquals(62_000L, ticks[2].reading(ThermalSensor.OIL)!!.ageMs)
+        assertTrue(engine.evaluate(warmCar(), street, h.now, SystemClock.elapsedRealtime()).isReady)
+    }
+
+    @Test fun elapsedExpiryBeforeReadinessTickCannotSaveReadyWithMissingInputs() = readyAtFix(61)
+    @Test fun exactFreshBoundaryKeepsReadyInThePointAndCsv() = readyAtFix(60)
+
+    private fun readyAtFix(seconds: Long) {
+        val car = warmCar()
+        h.vs.value = car
+        val rec = with(h) { recorder().recording() }
+        val id = rec.driveState.value.driveId
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        // Hold the last published verdict while the GPS consumer wakes first after suspend.
+        @Suppress("UNCHECKED_CAST")
+        val shared = ThermalReadinessSession::class.java.getDeclaredField("_verdict")
+            .apply { isAccessible = true }.get(ThermalReadinessSession) as MutableStateFlow<ThermalVerdict>
+        val prior = shared.value
+        try {
+            shared.value = ThermalReadinessEngine().evaluate(car, street, h.now, SystemClock.elapsedRealtime())
+            check(shared.value.isReady)
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(seconds))
+            h.now += 1000
+            check(h.gps.current!!.trySend(fix(0)).isSuccess)
+            check(h.waitUntil { rec.driveState.value.totalPointCount == 1 })
+            val achieved = rec.driveState.value.rtrAchievedPoint != null
+            h.join(rec.stopDrive())
+            val point = h.dao.getPoints(id).single()
+            val csv = DriveExportBuilder.buildCsv(listOf(point)).lines()
+            val ready = seconds == 60L
+            assertEquals(if (ready) listOf(95.0, 90.0, 60.0) else List(3) { -99.0 },
+                listOf(point.oilTempC, point.coolantTempC, point.ptuTempC))
+            assertEquals(listOf(ready, ready, ready.toString()), listOf(point.isRaceReady, achieved,
+                csv[2].split(',')[csv[1].split(',').indexOf("race_ready")]))
+        } finally {
+            shared.value = prior
+        }
+    }
+
+    @Test fun perfDoesNotSaveElapsedExpiredAmbientAfterWallCorrection() = perfAmbient(61, 20.0, -99.0)
+    @Test fun perfRetainsRealZeroAtTheElapsedLimit() = perfAmbient(60, 0.0, 0.0)
+
+    private fun perfAmbient(seconds: Long, value: Double, expected: Double) {
+        val car = warmCar(value)
+        val telemetry = LiveTelemetry(wallClock = { h.now })
+        telemetry.showForTest(car)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(seconds))
+        h.now += 1000
+        PerformanceTimer.resetSession()
+        try {
+            check(PerformanceTimer.arm())
+            fun speed(kph: Double) = telemetry.onCanFrame(0x130, 50.0) {
+                it.copy(speedKph = kph).markFresh(CanDecoder.SPEED_TAG, now = h.now)
+            }.finishedRun
+            speed(0.0)
+            speed(4.0)
+            val run = requireNotNull(speed(165.0))
+            h.dao.insertPerfRun(run.result.toPerfRun(null, run.atMs, run.ambientTempC))
+            assertEquals(List(3) { expected }, listOf(car.ambientForHistory(h.now),
+                run.ambientTempC, h.dao.getRecentPerfRuns().single().ambientTempC))
+        } finally {
+            PerformanceTimer.resetSession()
+        }
+    }
+
+    private fun airAndTyres(): VehicleState {
+        var state = VehicleState(isConnected = true)
+        val at = SystemClock.elapsedRealtimeNanos()
+        fun merge(reply: VehicleState) {
+            state = ObdMerge.merge(state, reply.copy(controlReceipts = reply.controlReceipts.copy(obdElapsedNanos = at)))
+        }
+        ObdResponseParser.parsePcmResponseAt(byteArrayOf(4, 0x62, 3, 0xCA.toByte(), 67), state, h.now, onObdUpdate = ::merge)
+        ObdResponseParser.parseBcmResponseAt(byteArrayOf(5, 0x62, 0x28, 0x13, 3, 72), state, h.now, ::merge)
+        ObdResponseParser.parseBcmResponseAt(byteArrayOf(7, 0x62, 0x28, 0x0F, 0, 0, 0, 1), state, h.now, ::merge)
+        ObdResponseParser.parseBcmReassembledAt(byteArrayOf(0x62, 0x28, 0x0B, 0, 0, 0, 1, 2, 87, 40, 6, 0), state, h.now, ::merge)
+        assertEquals(listOf(27.0, 42.0, 0.0), listOf(state.manifoldChargeTempC, state.tirePressLF, state.tireTempLF))
+        return state
+    }
+
+    private fun freshWheels(old: VehicleState, range: IntRange = 0x14..0x16): VehicleState {
+        var car = old
+        for (did in range) {
+            ObdResponseParser.parseBcmResponseAt(byteArrayOf(5, 0x62, 0x28, did.toByte(), 2, 0xD0.toByte()), car, h.now) {
+                car = ObdMerge.merge(car, it.copy(controlReceipts = it.controlReceipts.copy(obdElapsedNanos = SystemClock.elapsedRealtimeNanos())))
+            }
+        }
+        return car
+    }
+
+    @Test fun airAndWheelTemperaturesCannotReviveOnClockCorrection() {
+        val at = SystemClock.elapsedRealtimeNanos()
+        val car = airAndTyres()
+        fun views(elapsed: Long) = listOf(car.tempAvail(car.manifoldChargeTempC, "manifoldChargeTempC", h.now, elapsed),
+            car.tempAvail(car.tireTempLF, "tireTempLF", h.now, elapsed))
+        h.now += 60_000
+        assertEquals(List(2) { TempAvail.AVAILABLE }, views(at + 60_000_000_000L))
+        h.now += 1000
+        assertEquals(List(2) { TempAvail.STALE }, views(at + 61_000_000_000L))
+        h.now -= 2000
+        assertEquals(List(2) { TempAvail.STALE }, views(at + 62_000_000_000L))
+        assertEquals(List(2) { TempAvail.STALE }, views(at + 60_000_000_001L))
+        assertEquals(62_000L, car.fieldAgeMs("manifoldChargeTempC", h.now, at + 62_000_000_000L))
+    }
+
+    @Test fun threeFreshSiblingsCannotRestoreExpiredPressureOrRaiseAnImbalance() {
+        val car = airAndTyres()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(60))
+        h.now += 60_000
+        fun views(v: VehicleState) = driveTyreViews(v, 30.0, 33.0, 41.0, h.now)
+        assertTrue(views(car).first().current)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        h.now += 1000
+        assertTrue(views(car).first().stale)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        h.now -= 2000
+        val updated = freshWheels(car)
+        val wheels = views(updated)
+        assertEquals(0.0, tyrePanel(wheels).currentSpreadPsi, 0.0)
+        assertEquals(listOf(false, true, true, true), wheels.map { it.current })
+        assertEquals(62_000L, wheels.first().ageMs)
+        assertTrue(views(freshWheels(updated, 0x13..0x13)).all { it.current })
+        assertTrue(views(updated.copy(isConnected = false)).none { it.current })
+    }
+
+    @Test fun recorderCannotWriteExpiredWheelValuesAlongsideFreshSiblings() {
+        val car = airAndTyres()
+        val rec = with(h) { recorder().recording() }
+        val id = rec.driveState.value.driveId
+        check(h.waitUntil { h.gps.opened.get() > 0 })
+        fun point(s: VehicleState, index: Int) {
+            h.vs.value = s
+            check(h.gps.current!!.trySend(fix(index * 20)).isSuccess)
+            check(h.waitUntil { rec.driveState.value.totalPointCount == index + 1 })
+        }
+        point(car, 0)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(62))
+        h.now += 59_000
+        point(freshWheels(car), 1)
+        h.join(rec.stopDrive())
+        val points = h.dao.getPoints(id)
+        assertEquals(listOf(42.0, 0.0), points.first().let { listOf(it.tirePressLF, it.tireTempLF) })
+        assertEquals(listOf(-1.0, -99.0, 36.0), points.last().let { listOf(it.tirePressLF, it.tireTempLF, it.tirePressRF) })
+    }
+
+    @Test fun independentMotionReceiptsExpireEvenWhenWallStampsStillLookCurrent() {
+        val at = SystemClock.elapsedRealtimeNanos()
+        var car = VehicleState(isConnected = true, throttleHasSource = true)
+        val frames = mapOf(CanDecoder.ID_THROTTLE to PointGap.THROTTLE, CanDecoder.ID_LAT_ACCEL to PointGap.LAT_G,
+            CanDecoder.ID_LONG_ACCEL to PointGap.LONG_G, CanDecoder.ID_WHEEL_SPEEDS to PointGap.WHEELS,
+            CanDecoder.ID_BRAKE_PRESS to PointGap.BRAKE, CanDecoder.ID_STEERING to PointGap.STEERING)
+        val all = frames.values.sum()
+        for (id in frames.keys) car = CanDecoder.stampFresh(id, car, car, h.now, System.nanoTime(), at)
+        fun missing(elapsed: Long) = PointGap.of(car, h.now, elapsed) and all
+        assertEquals(0, missing(at + 2_000_000_000L))
+        assertEquals(all, missing(at + 2_000_000_001L))
+        h.now++
+        for ((id, bit) in frames) {
+            val prior = car
+            car = CanDecoder.stampFresh(id, car, car, h.now, System.nanoTime(), at + 5_000_000_000L)
+            assertEquals(all - bit, missing(at + 5_000_000_000L))
+            car = prior
+        }
+        car = car.copy(throttleHasSource = false)
+        h.now += 10
+        car = CanDecoder.stampFresh(CanDecoder.ID_PEDALS, car, car, h.now, System.nanoTime(), at + 5_000_000_000L)
+        assertEquals(all - PointGap.THROTTLE, missing(at + 5_000_000_000L))
+        assertEquals(all, missing(at + 8_000_000_000L))
+    }
+
+    @Test fun adjacentPolledFieldsKeepOwnAgesAcrossClockCorrection() {
+        val at = SystemClock.elapsedRealtimeNanos()
+        val base = VehicleState(isConnected = true)
+        val tags = listOf("chargeAirTempC", "afrActual", "oilLifePct", "pcm03EfRaw", "batteryVoltage")
+        val car = ObdMerge.merge(base, base.copy(batteryVoltage = 12.0,
+            controlReceipts = base.controlReceipts.copy(obdElapsedNanos = at)).markFresh(*tags.toTypedArray(), now = h.now))
+        ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(62))
+        h.now += 59_000L
+        assertEquals(TempAvail.STALE, com.openrs.dash.ui.chargeTargetAvail(car, h.now))
+        assertEquals(List(tags.size) { 62_000L }, tags.map { car.fieldAgeMs(it, h.now) })
+        val old = ObdMerge.merge(base, base.copy(batteryVoltage = 12.0).markFresh("batteryVoltage", now = h.now - 59_000L))
+        assertEquals(TempAvail.AVAILABLE, com.openrs.dash.ui.chargeTargetAvail(old, h.now))
+    }
+
+    @Test fun polledThermalReceiptsExpireIndependentlyThroughSleepAndRollback() {
+        val tags = listOf("rduTempC", "awdClutchTempL", "awdClutchTempR", "transOilTempC")
+        val car = warmCar()
+        val at = SystemClock.elapsedRealtimeNanos()
+        val polled = ObdMerge.merge(car, car.copy(rduTempC = 60.0, awdClutchTempL = 60.0, awdClutchTempR = 60.0,
+            transOilTempC = 60.0, controlReceipts = car.controlReceipts.copy(obdElapsedNanos = at))
+            .markFresh(*tags.toTypedArray(), now = h.now))
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(90))
+        h.now += 1000
+        assertEquals(List(4) { TempAvail.AVAILABLE }, tags.map { polled.tempAvail(60.0, it, h.now) })
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+        val refreshed = ObdMerge.merge(polled, polled.copy(controlReceipts = polled.controlReceipts.copy(
+            obdElapsedNanos = SystemClock.elapsedRealtimeNanos())).markFresh("rduTempC", now = h.now))
+        assertEquals(listOf(TempAvail.AVAILABLE) + List(3) { TempAvail.STALE },
+            tags.map { refreshed.tempAvail(60.0, it, h.now) })
+    }
+
+    @Test fun pendingHighOilIsImmediatelyHotEvenWhenAcceptedBaselineExpired() {
+        val car = warmCar()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+        h.now += 1000
+        val hot = CanDecoder.stampFresh(CanDecoder.ID_ENGINE_TEMPS, car, car.copy(oilTempC = 170.0),
+            h.now, System.nanoTime(), SystemClock.elapsedRealtimeNanos())
+        assertEquals(ThermalState.OVERHEATING,
+            ThermalReadinessEngine().evaluate(hot, street, h.now, SystemClock.elapsedRealtime()).state)
+        assertEquals(-99.0, hot.forRecording(h.now).oilTempC, 0.0)
+    }
+
+    @Test fun olderAcceptedReceiptsRemainEffectiveAndWallOnlyReportsStillWork() {
+        val car = warmCar()
+        val older = car.copy(controlReceipts = car.controlReceipts.copy(
+            boostElapsedNanos = null, intakeElapsedNanos = null, ambientElapsedNanos = null))
+        val wallOnly = older.copy(controlReceipts = older.controlReceipts.copy(
+            oilHistory = null, coolantHistory = null, ambientHistory = null))
+        ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(61))
+        h.now += 1000
+        fun sample(state: VehicleState) = state.forRecording(h.now).run {
+            listOf(oilTempC, coolantTempC, ambientTempC)
+        }
+        assertEquals(List(3) { -99.0 }, sample(older))
+        assertEquals(listOf(95.0, 90.0, 20.0), sample(wallOnly))
+        assertEquals(List(3) { -99.0 }, sample(wallOnly.copy(isConnected = false)))
     }
 }

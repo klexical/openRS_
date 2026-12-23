@@ -238,4 +238,28 @@ class DtcScanPathTest {
         assertEquals(ModuleScanStatus.OK, result.moduleStatuses["BCM"])
         assertEquals(listOf("P0123"), result.codes.map { it.code })
     }
+
+    @Test fun snapshotListCannotConsumeThePrimaryFaultSlot() = runTest {
+        val (r, progress) = scan(listOf(spec("PCM")), mapOf(0x7E0 to listOf(
+            Reply("t7E8806590301231C0100"), Reply("t7E88075902FF01231C09", 5L))))
+        assertEquals(ModuleScanStatus.OK, r.moduleStatuses["PCM"])
+        assertEquals(ModuleScanStatus.OK, progress["PCM"])
+        assertEquals(listOf("P0123" to 0x1C), r.codes.map { it.code to it.failureType })
+    }
+
+    @Test fun snapshotRecordCannotHideTheNextPrimaryFault() = runTest {
+        val (r, _) = scan(listOf(spec("PCM")), mapOf(0x7E0 to listOf(
+            Reply("t7E88100B590401231C09"), Reply("t7E88210101F405850000", 5L),
+            Reply("t7E88075902FF01231C09", 5L))))
+        assertEquals(listOf("P0123"), r.codes.map { it.code })
+    }
+
+    @Test fun staleSnapshotCannotOverrideARejectionOrPending() = runTest {
+        val (r, _) = scan(listOf(spec("PCM"), spec("BCM")), mapOf(
+            0x7E0 to listOf(Reply(sf(0x7E8, 0x59, 3)), Reply(sf(0x7E8, 0x7F, 0x19, 0x12), 5L)),
+            0x726 to listOf(Reply(sf(0x72E, 0x7F, 0x19, 0x78)), Reply(sf(0x72E, 0x59, 4), 5L))))
+        assertEquals(ModuleScanStatus.REJECTED, r.moduleStatuses["PCM"])
+        assertEquals(ModuleScanStatus.PENDING, r.moduleStatuses["BCM"])
+        assertTrue(r.codes.isEmpty())
+    }
 }

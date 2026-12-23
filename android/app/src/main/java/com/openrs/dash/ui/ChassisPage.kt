@@ -39,7 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
@@ -108,8 +108,8 @@ import kotlin.math.roundToInt
     // Cards, wheel tints, lead lines, the panel edge and the chips all read these; the 1 s clock ages a held reading
     // (and lets a reading go stale) without waiting for another frame.
     val nowMs = wallClockMs()
-    fun view(position: String, psi: Double, tag: String) = tyreView(
-        position, psi, vs.fieldLastUpdateMs[tag], vs.isConnected, lowThreshold, warnThreshold, highThreshold, nowMs)
+    fun view(position: String, psi: Double, tag: String) =
+        vs.tyreView(position, psi, tag, lowThreshold, warnThreshold, highThreshold, nowMs)
     val tyreFL = view("Front Left", vs.tirePressLF, "tirePressLF")
     val tyreFR = view("Front Right", vs.tirePressRF, "tirePressRF")
     val tyreRL = view("Rear Left", vs.tirePressLR, "tirePressLR")
@@ -270,7 +270,7 @@ import kotlin.math.roundToInt
         SplitRow(
             // This is the low-pressure alert (UserPrefs.tireLowPsi), not a recommended pressure.
             start = { InstrumentMeta("LOW ALERT < ${p.tyreReading(lowThreshold)} ${p.tireLabel}") },
-            end = { InstrumentMeta(tpmsFooterText(vs.tpmsLastUpdate, nowMs)) },
+            end = { InstrumentMeta(tpmsFooterText(vs.tpmsLastUpdate, nowMs, vs.fieldAgeMs("tpmsLastUpdate", nowMs))) },
         )
 
         // ── Wheel Rotation Counts (CAN 0x1E0) ──
@@ -295,10 +295,10 @@ import kotlin.math.roundToInt
 }
 
 /** Time of the most recent pressure reply from the BCM, not the sensor's radio transmission (#232). */
-internal fun tpmsFooterText(lastUpdateMs: Long, nowMs: Long): String {
+internal fun tpmsFooterText(lastUpdateMs: Long, nowMs: Long, ageMs: Long? = null): String {
     if (lastUpdateMs <= 0L) return "TPMS awaiting data"
-    if (lastUpdateMs > nowMs) return "TPMS age unknown"
-    val ago = (nowMs - lastUpdateMs) / 1000
+    if (lastUpdateMs > nowMs || (ageMs != null && ageMs < 0)) return "TPMS age unknown"
+    val ago = (ageMs ?: (nowMs - lastUpdateMs)) / 1000
     return when {
         ago < 5    -> "TPMS just now"
         ago < 60   -> "TPMS ${ago}s ago"
@@ -692,23 +692,46 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
     }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// G-FORCE SECTION (unchanged)
-// ═══════════════════════════════════════════════════════════════════════════
+/** Sample at most once per 100 ms of vector receipts. Other traffic cannot extend a trace. */
+internal class GForceTrail {
+    private val history = RingBuffer<Pair<Float, Float>?>(120)
+    private var observed: com.openrs.dash.data.GVector? = null
+    private var plottedAt: Long? = null
+    private var segment = Any()
+
+    /** The trail and both animation targets break at the same boundary, before throttling. */
+    fun observe(vector: com.openrs.dash.data.GVector?): Any {
+        val previous = observed
+        observed = vector
+        if (previous != null && (vector == null || !vector.follows(previous))) {
+            history.push(null)
+            plottedAt = null
+            segment = Any()
+        }
+        val last = plottedAt
+        if (vector != null && (last == null || vector.sampleMs - last >= 100L)) {
+            history.push(vector.lateral.toFloat() to vector.longitudinal.toFloat())
+            plottedAt = vector.sampleMs
+        }
+        return segment
+    }
+
+    fun points() = history.toList()
+}
+
 @Composable fun GForceSection(held: VehicleState, onReset: () -> Unit) {
     val vs = held.liveOrRest()   // held last-frame G / yaw / steer must not read as live
     val live = vs.isConnected
     val reach = vs.session.gReach
-    val animLatG by animateFloatAsState(vs.lateralG.toFloat(), spring(stiffness = Spring.StiffnessHigh), label = "latG")
-    val animLonG by animateFloatAsState(vs.longitudinalG.toFloat(), spring(stiffness = Spring.StiffnessHigh), label = "lonG")
-
-    // G-force trail (sampled at ~10 Hz)
-    val gTrail = remember(telemetrySessionKey()) { RingBuffer<Pair<Float, Float>>(120) }   // demo start/reset/exit drops simulated trail
-    val lastTrailTime = remember { mutableLongStateOf(0L) }
-    val now = vs.lastUpdate
-    if (now - lastTrailTime.longValue >= 100L) {
-        lastTrailTime.longValue = now
-        gTrail.push(vs.lateralG.toFloat() to vs.longitudinalG.toFloat())
+    val vector = if (live) vs.controlReceipts.gVector else null
+    val trail = remember(telemetrySessionKey(), live, vs.controlReceipts.peaksResetNanos) { GForceTrail() }
+    val segment = trail.observe(vector)
+    val dot = key(segment) {
+        vector?.let {
+            val lat by animateFloatAsState(it.lateral.toFloat(), spring(stiffness = Spring.StiffnessHigh), label = "latG")
+            val lon by animateFloatAsState(it.longitudinal.toFloat(), spring(stiffness = Spring.StiffnessHigh), label = "lonG")
+            lat to lon
+        }
     }
     // Live or review: changes only on a tap of the chart, never by itself (a view that flips at every stop is not
     // predictable on a mount)
@@ -731,9 +754,8 @@ private fun AwdMetrics(held: VehicleState, p: UserPrefs) {
                 ) { review = !review },
             ) {
                 GForcePlot(
-                    lateralG = animLatG,
-                    longitudinalG = animLonG,
-                    trail = gTrail.toList(),
+                    dot = dot,
+                    trail = trail.points(),
                     reach = reach,
                     review = review && live,
                     modifier = Modifier.fillMaxSize(),
@@ -805,7 +827,7 @@ internal fun gForceCorners(vs: VehicleState, review: Boolean): List<GForceCorner
     return listOf(
         corner("LAT G", g(vs.lateralG), g(vs.session.peakLateralG)),
         corner("LON G", g(vs.longitudinalG), g(vs.session.peakLongitudinalG)),
-        corner("COMBINED", g(vs.combinedG), g(reach.peakCombined.toDouble())),
+        corner("COMBINED", vs.combinedG?.let(::g) ?: "— —", g(reach.peakCombined.toDouble())),
         corner("YAW °/s", "%.1f".format(abs(vs.yawRate)), "%.1f".format(reach.peakYaw)),
     )
 }
@@ -853,8 +875,8 @@ internal fun awdDetailRows(vs: VehicleState, p: UserPrefs, live: Boolean, nowMs:
     val frDisp = p.speedDelta(avgR - avgF).value
     fun dyn(v: String) = if (live) v else "—"   // per-frame dynamics: no rest values offline
     fun req(value: Double, tag: String): String {
-        val at = vs.fieldLastUpdateMs[tag] ?: return "—"
-        return if (live && nowMs - at in 0L..AWD_POLL_STALE_MS) p.torqueValue(value) else "—"
+        val age = vs.fieldAgeMs(tag, nowMs) ?: return "—"
+        return if (live && age in 0L..AWD_POLL_STALE_MS) p.torqueValue(value) else "—"
     }
     val reqReported = vs.fieldLastUpdateMs.containsKey("awdReqTorqueL") || vs.fieldLastUpdateMs.containsKey("awdReqTorqueR")
     val rows = buildList {

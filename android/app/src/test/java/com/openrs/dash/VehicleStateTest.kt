@@ -44,7 +44,11 @@ class VehicleStateTest {
     @Test
     fun `combined G calculation`() {
         val state = VehicleState(lateralG = 0.6, longitudinalG = 0.8)
-        assertEquals(1.0, state.combinedG, 0.01)
+        assertNull(state.combinedG)
+        assertEquals(1.0, checkNotNull(state.withPeaksUpdated().combinedG), 0.01)
+        val first = state.withPeaksUpdated(0x180, 10L, 10L)
+        assertNull(first.withPeaksUpdated(0x160, 11L, 2_000_000_011L).combinedG)
+        assertEquals(1.0, checkNotNull(first.withPeaksUpdated(0x160, 11L, 2_000_000_010L).combinedG), 0.01)
     }
 
     @Test

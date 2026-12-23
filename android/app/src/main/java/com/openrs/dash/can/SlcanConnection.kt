@@ -9,6 +9,7 @@ import com.openrs.dash.data.DtcReply
 import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.diagnostics.DiagnosticLogger
+import com.openrs.dash.diagnostics.FreezeFrameParser
 import com.openrs.dash.diagnostics.LogText
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -97,6 +98,7 @@ class SlcanConnection(
      */
     fun abort() {
         aborted = true                  // the read this close ends is a stop, not a drop: no LINK_END (#374)
+        lifetime?.end()
         try { attemptTransport?.close() } catch (_: Exception) { }
     }
 
@@ -117,14 +119,18 @@ class SlcanConnection(
     // A reconnect keeps this SlcanConnection, but must earn its own permission to send controls.
     @Volatile internal var frameAttempt = 0
         private set
+    @Volatile private var lifetime: TransportAttempt? = null
     @Volatile private var verifiedTransport: SlcanTransport? = null
     internal val commandTransport: SlcanTransport?
-        get() = verifiedTransport?.takeIf { !aborted && it === _transport }
+        get() = verifiedTransport?.takeIf { !aborted && it === _transport && lifetime?.ended != true }
 
     // ── Firmware command response channel (AT+FRS over BLE/TCP/WS) ────────────
     // Lines starting with "+FRS:" are routed here instead of to the SLCAN parser.
     // BleFirmwareApi reads from this channel with a timeout.
-    internal data class FirmwareReply(val text: String, val receivedNanos: Long, val transport: SlcanTransport, val attempt: Int)
+    internal data class FirmwareReply(
+        val text: String, val receivedNanos: Long, val transport: SlcanTransport, val attempt: Int,
+        val elapsedNanos: Long,
+    )
     internal val commandResponseChannel = Channel<FirmwareReply>(16)
 
     // ── DTC scan infrastructure ───────────────────────────────────────────────
@@ -409,7 +415,7 @@ class SlcanConnection(
     fun connectHybrid(
         onObdUpdate: (VehicleState) -> Unit,
         getCurrentState: () -> VehicleState,
-        onHandshake: () -> Unit = {},
+        onHandshake: (TransportAttempt) -> Unit = {},
     ): Flow<ReceivedFrame> = channelFlow<ReceivedFrame> {
 
         var failedAttempts = 0
@@ -431,6 +437,8 @@ class SlcanConnection(
                 // and crash the app at every launch.
                 UnbuiltTransport(LogText.sanitizeReason(e))
             }
+            val physical = transport.lifetime ?: TransportAttempt()
+            lifetime = physical
             attemptTransport = transport
             // The export's MTU context is this attempt's from here on; the previous attempt's is gone (#253). Its delivery
             // counts add to the session's (#421)
@@ -499,10 +507,11 @@ class SlcanConnection(
                 }
                 addDebugLine("SLCAN handshake OK")
 
+                if (physical.ended || aborted) throw java.io.IOException("Connection ended during handshake")
                 frameAttempt++
                 // The phase and frame collectors run independently. Retire old readings before
                 // either sees this attempt, including its already received handshake frame.
-                onHandshake()
+                onHandshake(physical)
                 _state.value = AdapterState.Connected
                 _transport = transport
                 captureToken = capture.linkUp()                        // every connection starts with request capture off (#209)
@@ -877,7 +886,7 @@ class SlcanConnection(
                         val raw = first ?: try { transport.readReceivedLine() } catch (e: Exception) {
                             android.util.Log.d("SLCAN", "readLine failed", e); readFailure = e; null
                         }
-                        if (raw == null) { readEnded = true; break }
+                        if (raw == null) { physical.end(); readEnded = true; break }
                         // When this line was read, on the session clock: the frame's time in the raw log (#767). What
                         // follows (the buffer to the collector, the readings' update) makes "now" at the log call later
                         val receivedMs = raw.wallMs
@@ -892,7 +901,8 @@ class SlcanConnection(
                         // Route firmware command responses to dedicated channel
                         if (line.startsWith("+FRS:")) {
                             // Nobody waiting and full: the newest is dropped; a command drains stale replies before it writes
-                            if (commandResponseChannel.trySend(FirmwareReply(line, raw.nanos, transport, frameAttempt)).isFailure) DiagnosticLogger.countCommandReplyDropped()
+                            val reply = FirmwareReply(line, raw.nanos, transport, frameAttempt, raw.elapsedNanos)
+                            if (commandResponseChannel.trySend(reply).isFailure) DiagnosticLogger.countCommandReplyDropped()
                             continue
                         }
 
@@ -943,6 +953,10 @@ class SlcanConnection(
                             if (ledger != null && moduleReply(ledger, frame.first, frame.second, atRelMs, raw.nanos)) continue
                         }
 
+                        if (frame.first in SCAN_ONLY_IDS) {
+                            DiagnosticLogger.logObdFrame(frame.first, frame.second, atRelMs)
+                            continue
+                        }
                         if (frame.first in ObdConstants.OBD_RESPONSE_IDS) {
                             DiagnosticLogger.logObdFrame(frame.first, frame.second, atRelMs)
                             // Inventory (#253): a positive answer (single or first frame) to a poll — the prober's own answers aren't counted
@@ -1117,6 +1131,7 @@ class SlcanConnection(
                 _state.value = AdapterState.Error(why)
                 addDebugLine("Error: $why")
             } finally {
+                physical.end()
                 verifiedTransport = null
                 _transport = null
                 _probe?.reply?.completeExceptionally(WriteFailure.uncertain("Adapter disconnected during probe"))
@@ -1225,7 +1240,8 @@ class SlcanConnection(
 
                 // Phase 2: burst-send all DTC scan requests (parallel approach)
                 val buffers = mutableMapOf<Int, IsoTpBuffer>()
-                val fcSent = mutableSetOf<Int>()
+                val flowFor = mutableMapOf<Int, Byte>()
+                val unmatched = mutableMapOf<String, ByteArray>()
                 val moduleByResp = modules.associateBy { it.responseId }
 
                 // Mark all as querying
@@ -1247,23 +1263,31 @@ class SlcanConnection(
                     val buf = buffers[frame.id] ?: return
                     val (payload, isFF, isSF) = buf.feed(frame.data)
 
-                    // Send flow control if we got a First Frame
-                    if (isFF && frame.id !in fcSent) {
+                    // A delayed snapshot may start a transfer before the primary reply.
+                    // A different subfunction needs its own flow control even if the old FF never completed.
+                    if (isFF && flowFor[frame.id] != frame.data[3]) {
                         val fcFrame = "t%03X83000000000000000\r".format(mod.requestId)
                         // Marked sent only when it was: a failed flow control means the rest never comes (#215)
-                        if (send(mod, DtcStage.FLOW_CONTROL, fcFrame)) fcSent += frame.id
+                        if (send(mod, DtcStage.FLOW_CONTROL, fcFrame)) flowFor[frame.id] = frame.data[3]
                         else if (mod.name !in results) onModuleProgress?.invoke(mod.name, ModuleScanStatus.ERROR)
                     }
 
                     // Check for completed payload
                     if (payload != null || isSF) {
                         val completedPayload = payload ?: return
+                        flowFor.remove(frame.id)
+                        if (completedPayload.firstOrNull()?.toInt() == DtcReply.SID + 0x40 &&
+                            completedPayload.getOrNull(1)?.toInt() != DtcReply.SUB_FUNCTION) {
+                            // Save only the header for a possible malformed status. This is not
+                            // the requested 19 02 reply and does not extend its receive window.
+                            unmatched[mod.name] = completedPayload.copyOf(minOf(2, completedPayload.size))
+                            return
+                        }
                         val reply = DtcReply.classify(completedPayload)
                         if (reply == DtcReply.Pending) {
                             // Real answer follows: fresh buffer, wait P2* more (never past the cap)
                             pending += mod.name
                             buffers[frame.id] = IsoTpBuffer { DiagnosticLogger.countIsoTpRefused() }
-                            fcSent -= frame.id
                             deadline = minOf(maxOf(deadline, System.currentTimeMillis() + DTC_P2_STAR_MS), scanStart + DTC_SCAN_CAP_MS)
                             return
                         }
@@ -1298,6 +1322,14 @@ class SlcanConnection(
                 }
 
                 buffers.values.forEach { it.abandon() }               // a reply still open at the deadline: counted (#253 L1)
+                // A wrong subfunction alone still reports malformed. Never replace an actual
+                // reply, a pending response, or a write failure with this fallback.
+                for ((name, header) in unmatched) {
+                    if (name !in results && name !in pending && name !in failures) {
+                        results[name] = header
+                        onModuleProgress?.invoke(name, ModuleScanStatus.MALFORMED)
+                    }
+                }
                 // Modules without a final reply: the same rule as the final result (#215) — progress, screen and export agree
                 val raw = DtcRawScan(results, pending - results.keys, failures.filterKeys { it !in results })
                 for (module in modules) {
@@ -1384,11 +1416,13 @@ class SlcanConnection(
 
     // ── Freeze frame reads ─────────────────────────────────────────────────
 
-    internal fun isCurrentAttempt(attempt: Int) = frameAttempt == attempt && _transport != null && !aborted
+    internal fun isCurrentAttempt(attempt: Int) = frameAttempt == attempt && _transport != null && !aborted && lifetime?.ended != true
 
     /** ISO 14229 reportDTCSnapshotIdentification. */
     suspend fun performFreezeFrameIdentification(module: DtcModuleSpec, attempt: Int = frameAttempt): ByteArray? =
-        snapshotRequest(module, attempt, "t%03X80219030000000000\r".format(module.requestId))
+        snapshotRequest(module, attempt, "t%03X80219030000000000\r".format(module.requestId)) {
+            FreezeFrameParser.hasHeader(it, 0x03)
+        }
 
     /** Request one snapshot of the full fault, including its failure type. Never request all records. */
     suspend fun performFreezeFrameRead(
@@ -1398,14 +1432,17 @@ class SlcanConnection(
         attempt: Int = frameAttempt
     ): ByteArray? {
         if (dtcBytes.size != 3 || recordNumber !in 0..0xFE) return null
+        val fault = dtcBytes.copyOf()
         val request = "t%03X8061904%02X%02X%02X%02X00\r".format(
-            module.requestId, dtcBytes[0].toInt() and 0xFF, dtcBytes[1].toInt() and 0xFF,
-            dtcBytes[2].toInt() and 0xFF, recordNumber
+            module.requestId, fault[0].toInt() and 0xFF, fault[1].toInt() and 0xFF,
+            fault[2].toInt() and 0xFF, recordNumber
         )
-        return snapshotRequest(module, attempt, request)
+        return snapshotRequest(module, attempt, request) { FreezeFrameParser.matchesRecord(fault, recordNumber, it) }
     }
 
-    private suspend fun snapshotRequest(module: DtcModuleSpec, attempt: Int, request: String): ByteArray? = dtcOperation {
+    private suspend fun snapshotRequest(
+        module: DtcModuleSpec, attempt: Int, request: String, matchesPositive: (ByteArray) -> Boolean,
+    ): ByteArray? = dtcOperation {
         val transport = _transport ?: return null
         fun current() = _transport === transport && isCurrentAttempt(attempt)
         if (!current()) return null
@@ -1440,7 +1477,14 @@ class SlcanConnection(
                     if (frame.id != module.responseId || frame.attempt != attempt || frame.receivedNanos - started <= 0) continue
                     val (reply, first, _) = buffer.feed(frame.data)
                     if (first && !send("t%03X83000000000000000\r".format(module.requestId), false)) return null
-                    if (reply != null) return reply
+                    if (reply == null) continue
+                    // Negative 7F 19 replies do not echo a subfunction. Pending retains
+                    // its bounded P2* wait. A different positive never restarts the timeout.
+                    if (matchesPositive(reply)) return reply
+                    when (DtcReply.classify(reply)) {
+                        is DtcReply.Negative, DtcReply.Pending -> return reply
+                        else -> continue
+                    }
                 }
                 return null
             }
@@ -1458,6 +1502,11 @@ class SlcanConnection(
     }
 
     private companion object {
+        // A timed-out snapshot can keep arriving after the DTC channel closes. Its privacy
+        // mask must advance on the same reader as the next scan, never in the CAN collector.
+        val SCAN_ONLY_IDS = com.openrs.dash.diagnostics.DtcScanner.MODULES.map { it.responseId }.toSet() -
+            ObdConstants.OBD_RESPONSE_IDS
+
         // #220: accept legacy version replies and the target/release/stamp from firmware/patches/fw_version.py.
         // A bare prefix or arbitrary adapter text must never open the command gate.
         val FIRMWARE_VERSION = Regex("""(?:(?:USB|PRO) )?v?\d+\.\d+(?:\.\d+)?(?:-rc\.\d+)?(?:\+\d{1,5}\.g[0-9a-f]{7,10}(?:\.dirty)?)?""")

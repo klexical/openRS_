@@ -297,4 +297,38 @@ class TripReadoutFitTest {
         val out = SCALES.flatMap { fs -> (1..4).flatMap { gridProblems(fs, it) } }
         assertEquals(emptyList<String>(), out)
     }
+
+    @Test fun liveTripShowsExpiredTemperaturesAfterClockCorrection() {
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val receipt = android.os.SystemClock.elapsedRealtimeNanos()
+        // Compose advances uptime on each frame. Advance both shadow clocks together
+        // so the 61 s elapsed gap survives rendering, then give the wall stamps age 1 s.
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+        // Four expired broadcast temperatures and a still-current 90 s RDU poll.
+        val held = vs.copy(controlReceipts = vs.controlReceipts.copy(
+            boostElapsedNanos = receipt, intakeElapsedNanos = receipt,
+            ambientElapsedNanos = receipt, eventElapsedNanos = mapOf("rduTempC" to receipt)))
+            .markFresh("oilTempC", "ptuTempC", "coolantTempC", "ambientTempC", "rduTempC",
+                now = System.currentTimeMillis() - 1000)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent {
+                MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Surf, primary = Accent)) {
+                    TripPage(DriveState(), held, UserPrefs(), settled = false)
+                }
+            }
+            idle(60)
+            val root = composeRoot(controller.get().window.decorView)!!.semanticsOwner.unmergedRootSemanticsNode
+            val texts = nodes(root).filter { it.layoutInfo.isPlaced }.mapNotNull { textOf(it) }
+            val elapsedMs = (android.os.SystemClock.elapsedRealtimeNanos() - receipt) / 1_000_000
+            val wallMs = System.currentTimeMillis() - held.fieldLastUpdateMs.getValue("oilTempC")
+            check(elapsedMs in 61_000L..90_000L && wallMs in 0L..60_000L) { "elapsed=$elapsedMs wall=$wallMs" }
+            assertEquals(texts.toString(), 4, texts.count { it == "STALE" })
+        } finally {
+            drain()
+            controller.pause().stop().destroy()
+            drain()
+        }
+    }
 }

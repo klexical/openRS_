@@ -33,6 +33,7 @@ object KnockCapture {
         lng: Double?,
         elapsedNow: Long? = null,
         motion: PointGap.Motion = PointGap.motion(vs, now, elapsedNow),
+        fixTime: Long = now,
     ): List<KnockEventEntity> {
         var out: MutableList<KnockEventEntity>? = null
         val boost = BoostSession.read(vs, now, elapsedNow)   // #207: the reading and its source, or none
@@ -44,7 +45,7 @@ object KnockCapture {
             val list = out ?: ArrayList<KnockEventEntity>(4).also { out = it }
             list += KnockEventEntity(
                 driveId     = driveId,
-                timestamp   = now,
+                timestamp   = fixTime,
                 krDeg       = kr,
                 rpm         = motion.rpm?.toInt() ?: -1,
                 boostPsi    = boost.psi ?: 0.0,
