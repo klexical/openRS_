@@ -11,6 +11,7 @@ import { importBatchZip, importZip } from './import'
 import { boostSweep } from './boostControl'
 import { KNOWN_EXPORT_SCHEMA_VERSION, exportSchemaNote } from './exportSchema'
 import { useStore } from '../store'
+import { ComparePanel } from '../components/panels/ComparePanel'
 import { OverviewView } from '../components/drive/OverviewView'
 import type { Session } from '../types/session'
 import { storeWithSessions } from '../test/storeState'
@@ -253,6 +254,52 @@ describe('current export', () => {
     await restoreBackup(backup.blob)
     const restored = (await loadDrive(csv.id))!
     expect(exportSchemaNote(restored.meta.exportSchemaVersion, restored.meta, !!restored.trip?.profile) === null).toBe(verified)
+  })
+
+  it.each([
+    { csvVersion: 5, profileVersion: 6, historical: false },
+    { csvVersion: 5, profileVersion: 6, historical: true },
+    { csvVersion: 6, profileVersion: 5, historical: false },
+    { csvVersion: 6, profileVersion: null, historical: true },
+  ])('keeps differing original and profile schema versions through fill, backup and duplicate (%j)', async versions => {
+    globalThis.indexedDB = new IDBFactory()
+    const files = dirFiles(LEGACY_DRIVE)
+    const profileFile = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const csvFiles = { ...files }; delete csvFiles[profileFile]
+    const csv = await importZip(await file(withManifestVersion(csvFiles, String(versions.csvVersion))))
+    if (versions.historical) {
+      delete csv.meta.schema4ProfileParsed
+      // Do not carry an obsolete profile source forward when no profile was present.
+      Object.assign(csv.meta, { profileExportSchemaVersion: 99 })
+    }
+    const profileFiles = versions.profileVersion === null ? files : withManifestVersion(files, String(versions.profileVersion))
+    const full = await importZip(await file(profileFiles))
+    await storeImported([csv])
+    expect((await storeImported([full])).alreadyImported[0].filled).toContain('profile')
+    const check = async () => {
+      const loaded = (await loadDrive(csv.id))!
+      expect(loaded.meta.exportSchemaVersion).toBe(versions.csvVersion)
+      expect(loaded.meta.profileExportSchemaVersion).toBe(versions.profileVersion)
+      expect(loaded.meta.schema4ProfileParsed).toBe(true)
+      const note = exportSchemaNote(loaded.meta.exportSchemaVersion, loaded.meta, !!loaded.trip?.profile)
+      if (versions.csvVersion === 6) expect(note).toContain('Export schema 6 is newer')
+      else expect(note).toContain('Profile export schema 6 is newer')
+      expect(note).not.toContain('99')
+      expect(note).not.toContain('earlier Sapphire')
+      return loaded
+    }
+    await check()
+    const backup = await makeBackup()
+    closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await restoreBackup(backup.blob)).toMatchObject({ added: 1 })
+    const restored = await check()
+    expect((await storeImported([full])).alreadyImported[0].filled).toEqual([])
+    await check()
+    const comparison = structuredClone(full); comparison.id = 'other'; comparison.name = 'Other drive'
+    useStore.setState(storeWithSessions([restored, comparison], null, [restored.id, comparison.id]))
+    const { container } = render(<ComparePanel />)
+    expect(container.textContent).toContain(versions.csvVersion === 6 ? 'Export schema 6 is newer' : 'Profile export schema 6 is newer')
   })
 
   it('a historical drive re-exported by schema 4 keeps its distance basis', async () => {

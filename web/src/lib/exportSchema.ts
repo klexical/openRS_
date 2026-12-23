@@ -23,18 +23,35 @@ export function parseExportSchemaVersion(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 1 ? raw : undefined
 }
 
-/** Compatibility note for a newer export or a prior parser with unverified schema 4/5 profile readings. */
-export function historicalProfileUnverified(meta: { exportSchemaVersion?: number; schema4ProfileParsed?: true } | undefined, hasProfile = false): boolean {
-  return (hasProfile || meta?.exportSchemaVersion === 4 || meta?.exportSchemaVersion === 5) && meta?.schema4ProfileParsed !== true
+type SchemaProvenance = {
+  exportSchemaVersion?: number
+  profileExportSchemaVersion?: number | null
+  schema4ProfileParsed?: true
 }
 
-export function exportSchemaNote(version: number | undefined, provenance?: { schema4ProfileParsed?: true }, hasProfile = false): string | null {
+/** A later imported profile can carry a distinct schema from the first recording ZIP. */
+function profileVersion(meta: SchemaProvenance | undefined): number | null | undefined {
+  return meta?.profileExportSchemaVersion !== undefined ? meta.profileExportSchemaVersion : meta?.exportSchemaVersion
+}
+
+/** Whether historical profile readings have no confirmed parser provenance. */
+export function historicalProfileUnverified(meta: SchemaProvenance | undefined, hasProfile = false): boolean {
+  const version = profileVersion(meta)
+  return (hasProfile || version === 4 || version === 5) && meta?.schema4ProfileParsed !== true
+}
+
+export function exportSchemaNote(version: number | undefined, provenance?: SchemaProvenance, hasProfile = false): string | null {
   const notes: string[] = []
   if (version !== undefined && version > KNOWN_EXPORT_SCHEMA_VERSION) {
     notes.push(`Export schema ${version} is newer than this Sapphire knows (${KNOWN_EXPORT_SCHEMA_VERSION}): some values may be missing or misread`)
   }
+  const profile = provenance?.profileExportSchemaVersion
+  if (profile != null && profile !== version && profile > KNOWN_EXPORT_SCHEMA_VERSION) {
+    notes.push(`Profile export schema ${profile} is newer than this Sapphire knows (${KNOWN_EXPORT_SCHEMA_VERSION}): some profile values may be missing or misread`)
+  }
   if ((provenance || hasProfile) && historicalProfileUnverified({ ...provenance, exportSchemaVersion: version }, hasProfile)) {
-    const context = version === 4 || version === 5 ? `Export schema ${version}` : 'This stored profile'
+    const sourceVersion = profileVersion({ ...provenance, exportSchemaVersion: version })
+    const context = sourceVersion === 4 || sourceVersion === 5 ? `Export schema ${sourceVersion}` : 'This stored profile'
     notes.push(`${context} may have been imported by an earlier Sapphire: bookmark speed/RPM and fuel economy may be misread. A duplicate import does not replace stored data. If you choose to import afresh, first retain the original ZIP and record any edited name, tags and note; restoring a backup skips the matching fresh drive and does not recover these edits automatically.`)
   }
   return notes.length ? notes.join('. ') : null

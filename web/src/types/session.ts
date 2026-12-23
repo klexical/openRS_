@@ -48,6 +48,9 @@ export interface SessionMeta {
   exportedAt?: number
   /** Export contract version (lib/exportSchema.ts); absent = none stated (rc.7 and earlier). */
   exportSchemaVersion?: number
+  /** The later ZIP which supplied this profile, when its schema differs from the original ZIP.
+   * Null means the later ZIP did not state a schema; absent means no distinct profile source was recorded. */
+  profileExportSchemaVersion?: number | null
   /** Profile parser provenance. True when parsed with schema 4/5 rules, even for a legacy export; absent on older imports/backups. */
   schema4ProfileParsed?: true
 }

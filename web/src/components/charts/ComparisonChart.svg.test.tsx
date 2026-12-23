@@ -1,3 +1,6 @@
+import 'fake-indexeddb/auto'
+import { IDBFactory } from 'fake-indexeddb'
+import { openDB } from 'idb'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { cloneElement, type ReactElement } from 'react'
@@ -22,7 +25,7 @@ const { TimeSeriesChart } = await import('./TimeSeriesChart')
 
 const { TripPanel } = await import('../panels/TripPanel')
 const { useStore } = await import('../../store')
-const { setRange } = await import('../../lib/selection')
+const { setRange, commitRangeToAddress } = await import('../../lib/selection')
 const { storeWithSessions } = await import('../../test/storeState')
 const { importZip } = await import('../../lib/import')
 
@@ -153,6 +156,118 @@ describe('isolated temperature readings', () => {
       act(() => setRange(null))
       await waitFor(() => expect(soak().querySelectorAll('circle.isolated-temperature')).toHaveLength(2))
     } finally { setRange(null) }
+  })
+
+  it.each([{ whole: false, end: 52 }, { whole: false, end: 53 }, { whole: true, end: 109 }])(
+    'real Thermal Soak traveller cannot cut a timestamp group (%j)', async ({ whole, end }) => {
+      const zip = new JSZip()
+      zip.file('drive_synthetic.csv', ['# openrs_csv_v2',
+        'timestamp_ms,lat,lng,speed_kph,rpm,coolant_c,oil_c,tire_temp_lr_c',
+        ...Array.from({ length: 110 }, (_, i) => {
+          const elapsed = whole && i === 1 ? 0 : !whole && i === 51 ? 50 : i
+          const temperature = i === (whole ? 0 : 50) ? 0 : -99
+          return `${1000 + elapsed * 1000},10,20,30,1200,${temperature},90,${temperature}`
+        }),
+      ].join('\n'))
+      const s = await importZip(new File([await zip.generateAsync({ type: 'blob' })], 'synthetic.zip'))
+      const original = whole ? null : { from: 50_000, to: end * 1000 }
+      useStore.setState(storeWithSessions([s], s.id))
+      setRange(original)
+      const originalHash = `#/drive/${s.id}/charts${whole ? '' : `?range=50000-${end * 1000}`}`
+      window.history.replaceState(null, '', `/${originalHash}`)
+      try {
+        const { getByText } = render(<TripPanel />)
+        const chart = (name: RegExp) => getByText(name).parentElement!.nextElementSibling!
+        const soak = () => chart(/Thermal Soak/)
+        const counts = () => [/^Temperatures /, /^Tire Temperature /, /Thermal Soak/].map(name =>
+          chart(name).querySelectorAll('circle.isolated-temperature').length)
+        await waitFor(() => expect(counts()).toEqual([1, 1, 1]))
+        const left = soak().querySelector('.recharts-brush [role="slider"]')!
+        fireEvent.focus(left)
+        fireEvent.keyDown(left, { key: 'ArrowRight' })
+        fireEvent.keyUp(left, { key: 'ArrowRight' })
+        await waitFor(() => {
+          const range = useStore.getState().selection.range
+          if (whole || end === 53) {
+            // Moving to the next distinct time is fine, but every view and the saved address must reflect it.
+            expect(range).toEqual({ from: whole ? 2000 : 52000, to: end * 1000 })
+            expect(window.location.hash).toContain(`range=${range!.from}-${range!.to}`)
+            expect(counts()).toEqual([0, 0, 0])
+          } else {
+            expect(range).toEqual(original)
+            expect(window.location.hash).toBe(originalHash)
+            expect(counts()).toEqual([1, 1, 1])
+          }
+        })
+        const source = soak().querySelector('.recharts-wrapper')!
+        fireEvent.keyDown(source, { key: 'ArrowRight' })
+        await waitFor(() => {
+          const tooltip = soak().querySelector('.recharts-tooltip-wrapper')?.textContent
+          expect(tooltip).toContain('Oil')
+          if (whole || end === 53) expect(tooltip).not.toContain('Coolant')
+          else expect(tooltip).toMatch(/Coolant.*0°C.*missing/)
+        })
+        act(() => { setRange(null); commitRangeToAddress() })
+        await waitFor(() => expect(counts()).toEqual([1, 1, 1]))
+        expect(window.location.hash).toBe(`#/drive/${s.id}/charts`)
+        act(() => { setRange(original); commitRangeToAddress() })
+        await waitFor(() => expect(counts()).toEqual([1, 1, 1]))
+        expect(window.location.hash).toBe(originalHash)
+      } finally { setRange(null); window.history.replaceState(null, '', '/') }
+    }, 20_000) // Real multi-chart rendering and keyboard updates under parallel CI load.
+
+  it('restored v1 time-zero history keeps recorded sample order in actual More charts', async () => {
+    const zip = new JSZip()
+    zip.file('drive_synthetic.csv', ['# openrs_csv_v2',
+      'timestamp_ms,lat,lng,speed_kph,rpm,coolant_c,oil_c,throttle_pct',
+      ...[80, -99, 0, -99, 80].map((v, i) => `${1000 + i * 1000},10,20,30,1200,${v},90,${i === 2 ? 45 : 10}`),
+    ].join('\n'))
+    const original = await importZip(new File([await zip.generateAsync({ type: 'blob' })], 'synthetic.zip'))
+    original.id = 'historical-zero'
+    original.trip!.points = original.trip!.points.map(p => ({ ...p, ts: 0 }))
+    const storage = await import('../../lib/storage')
+    const backup = await import('../../lib/backup')
+    storage.closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    const db = await openDB('sapphire', 1, { upgrade(d) { d.createObjectStore('sessions', { keyPath: 'id' }) } })
+    await db.put('sessions', original); db.close()
+    const saved = await backup.makeBackup()
+    storage.closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await backup.restoreBackup(saved.blob)).toMatchObject({ added: 1 })
+    const restored = (await storage.loadDrive(original.id))!
+    expect(restored.trip?.points.map(p => p.ts)).toEqual([0, 0, 0, 0, 0])
+    useStore.setState(storeWithSessions([restored], restored.id))
+    setRange(null)
+    const { getByText } = render(<TripPanel />)
+    const soak = getByText(/Thermal Soak/).parentElement!.nextElementSibling!
+    expect(soak.textContent).toContain('Sample order (elapsed time unavailable)')
+    await waitFor(() => expect(soak.querySelectorAll('.isolated-temperature')).toHaveLength(3))
+    const xs = Array.from(soak.querySelectorAll('.isolated-temperature'), dot => dot.getAttribute('cx'))
+    expect(new Set(xs).size).toBe(3)
+    expect(soak.querySelector('.recharts-brush')).toBeNull()
+    storage.closeStorage()
+  })
+
+  it('early stored zero-time histories display sample order, preserving the zero and gaps and syncing cursor', async () => {
+    const points = [80, -99, 0, -99, 80].map(coolantC => ({ ts: 0, coolantC, oilTempC: 90, ptuTempC: -99, rduTempC: -99 })) as TripPoint[]
+    const data = [80, null, 0, null, 80].map(coolantC => ({ ts: 0, coolantC }))
+    const { getByTestId, getAllByText } = render(<>
+      <div data-testid="historical-soak"><TempStackChart points={points} syncId="historical" /></div>
+      <div data-testid="historical-temp"><TimeSeriesChart data={data} series={[{ key: 'coolantC', label: 'Coolant', color: '#111' }]} syncId="historical" /></div>
+    </>)
+    expect(getAllByText(/sample order.*time unavailable/i)).toHaveLength(2)
+    const soak = getByTestId('historical-soak'), other = getByTestId('historical-temp')
+    await waitFor(() => expect(soak.querySelectorAll('circle.isolated-temperature')).toHaveLength(3))
+    const dots = Array.from(soak.querySelectorAll('circle.isolated-temperature'))
+    expect(new Set(dots.map(d => d.getAttribute('cx'))).size).toBe(3)
+    const source = other.querySelector('.recharts-wrapper')!
+    fireEvent.keyDown(source, { key: 'ArrowRight' })
+    await waitFor(() => expect(soak.querySelector('.recharts-tooltip-wrapper')?.textContent).toContain('Sample 1'))
+    fireEvent.keyDown(source, { key: 'ArrowRight' })
+    await waitFor(() => expect(soak.querySelector('.recharts-tooltip-wrapper')?.textContent).toContain('Sample 2'))
+    fireEvent.keyDown(source, { key: 'ArrowRight' })
+    await waitFor(() => expect(soak.querySelector('.recharts-tooltip-wrapper')?.textContent).toMatch(/Sample 3.*Coolant.*0°C/))
   })
 
   it('uses the same elapsed coordinate for ordinary and thermal series on a shared cursor axis', async () => {

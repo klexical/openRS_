@@ -1,15 +1,17 @@
+import { readingAxis, sampleLabel } from './readingAxis'
+import { ReadingRangeBrush } from './ReadingRangeBrush'
 import { readingTooltip, repeatedReadingRows } from './readingTooltip'
 import { isolatedTemperatureDot } from './isolatedTemperatureDot'
 import { useMemo } from 'react'
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip,
-  CartesianGrid, Legend, Brush,
+  CartesianGrid, Legend,
 } from 'recharts'
 import { colors, chartColors } from '../../styles/tokens'
 import type { TripPoint } from '../../types/session'
 import { useUnitFormatters } from '../../lib/format'
 import { unitChartRows } from '../../lib/units'
-import { indexWindow, rangeOfIndices, type TimeRange } from '../../lib/selection'
+import type { TimeRange } from '../../lib/selection'
 import { tempStackData } from '../../lib/readings'
 
 interface Props {
@@ -30,17 +32,16 @@ const series = [
 
 export function TempStackChart({ points, syncId, range = null, onRange, onRangeDone }: Props) {
   const { unitSystem, tempUnit, tirePressUnit } = useUnitFormatters()
-  // Every synchronized brush indexes the original rows. Use the same controlled brush on long drives;
-  // short drives have no brush and every chart consistently filters by elapsed time.
   const rows = useMemo(() => unitChartRows(tempStackData(points), unitSystem, tirePressUnit), [points, unitSystem, tirePressUnit])
+  const axis = useMemo(() => readingAxis(rows, 'ts'), [rows])
   const xs = useMemo(() => rows.map(r => Number(r.ts)), [rows])
-  const brushed = rows.length > 100 && (syncId !== undefined || onRange !== undefined)
-  const brushWindow = brushed ? indexWindow(xs, range) : null
-  const selected = useMemo(() => range ? rows.filter(r => r.ts! >= range.from && r.ts! <= range.to) : rows, [range, rows])
-  const data = brushed ? rows : selected
-  const repeated = useMemo(() => repeatedReadingRows(data, 'ts'), [data])
+  const selectedRange = axis.sampleOrder ? null : range
+  const brushed = !axis.sampleOrder && rows.length > 100 && (syncId !== undefined || onRange !== undefined)
+  const data = useMemo(() => selectedRange ? axis.rows.filter((_, i) => xs[i] >= selectedRange.from && xs[i] <= selectedRange.to) : axis.rows,
+    [axis, selectedRange, xs])
+  const repeated = useMemo(() => repeatedReadingRows(data, axis.xKey), [data, axis.xKey])
 
-  if (selected.length === 0) {
+  if (data.length === 0) {
     return (
       <div className="flex items-center justify-center h-[200px] text-dim text-sm font-mono">
         No temperature data in this range
@@ -55,19 +56,20 @@ export function TempStackChart({ points, syncId, range = null, onRange, onRangeD
     return `${m}:${s.toString().padStart(2, '0')}`
   }
 
+  const timeFormatter = axis.sampleOrder ? sampleLabel : fmtTime
   return (
-    <div className="rounded-lg border border-brd bg-surf2 p-3" onKeyUp={brushed ? (e) => {
-      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (e.target as Element).closest?.('.recharts-brush')) onRangeDone?.()
-    } : undefined}>
-      <ResponsiveContainer width="100%" height={240 + (brushed ? 30 : 0)}>
-        <AreaChart data={data} syncId={syncId} syncMethod="value" margin={{ top: 5, right: 10, left: 0, bottom: brushed ? 0 : 5 }}>
+    <div className="rounded-lg border border-brd bg-surf2 p-3">
+      {axis.sampleOrder && <p className="text-xs font-mono text-dim">Sample order (elapsed time unavailable)</p>}
+      <ResponsiveContainer width="100%" height={240}>
+        <AreaChart data={data} syncId={syncId} syncMethod="value" margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={colors.brd} />
           <XAxis
-            dataKey="ts"
+            dataKey={axis.xKey}
             type="number"
+            allowDecimals={!axis.sampleOrder}
             domain={['dataMin', 'dataMax']}
             tick={{ fill: colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
-            tickFormatter={fmtTime}
+            tickFormatter={timeFormatter}
             minTickGap={32}
             stroke={colors.brd}
           />
@@ -88,8 +90,8 @@ export function TempStackChart({ points, syncId, range = null, onRange, onRangeD
               fontFamily: 'JetBrains Mono, monospace',
               color: colors.frost,
             }}
-            labelFormatter={(label) => fmtTime(Number(label))}
-            formatter={(value) => [`${Math.round(Number(value))}${tempUnit}`]}
+            labelFormatter={(label) => timeFormatter(Number(label))}
+            formatter={(value) => `${Math.round(Number(value))}${tempUnit}`}
           />
           <Legend
             verticalAlign="top"
@@ -111,13 +113,10 @@ export function TempStackChart({ points, syncId, range = null, onRange, onRangeD
               isAnimationActive={false}
             />
           ))}
-          {brushed && <Brush dataKey="ts" height={20} stroke={colors.accent} fill={colors.surf}
-            tickFormatter={fmtTime} travellerWidth={8}
-            startIndex={brushWindow?.startIndex} endIndex={brushWindow?.endIndex}
-            onChange={w => { if (w.startIndex != null && w.endIndex != null) onRange?.(rangeOfIndices(xs, w.startIndex, w.endIndex)) }}
-            onDragEnd={() => onRangeDone?.()} />}
         </AreaChart>
       </ResponsiveContainer>
+      {brushed && <ReadingRangeBrush times={xs} range={selectedRange} onRange={onRange} onRangeDone={onRangeDone}
+        formatter={fmtTime} />}
     </div>
   )
 }

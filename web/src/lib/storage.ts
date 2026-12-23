@@ -541,6 +541,12 @@ async function fillIn(tx: IDBPTransaction<unknown, string[], 'readwrite'>, id: s
   if (filled.includes('profile')) {
     // A profile and its derived economy/bookmark readings have the incoming parser's provenance, not the first ZIP's.
     session.meta = { ...stored.meta }
+    // Keep the original CSV export version intact. A differing profile source has its own version;
+    // even an unstated later schema (null) must not be mistaken for the original one.
+    const profileVersion = incoming.meta?.profileExportSchemaVersion !== undefined
+      ? incoming.meta.profileExportSchemaVersion : incoming.meta?.exportSchemaVersion ?? null
+    if (profileVersion === (stored.meta?.exportSchemaVersion ?? null)) delete session.meta.profileExportSchemaVersion
+    else session.meta.profileExportSchemaVersion = profileVersion
     if (incoming.meta?.schema4ProfileParsed === true) session.meta.schema4ProfileParsed = true
     else delete session.meta.schema4ProfileParsed
   }

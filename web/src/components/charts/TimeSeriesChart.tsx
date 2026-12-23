@@ -1,13 +1,15 @@
+import { readingAxis, sampleLabel } from './readingAxis'
+import { ReadingRangeBrush } from './ReadingRangeBrush'
 import { readingTooltip, repeatedReadingRows } from './readingTooltip'
 import { isolatedTemperatureDot } from './isolatedTemperatureDot'
 import { useState, useCallback, useMemo } from 'react'
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid,
-  Brush, ReferenceLine, Legend,
+  ReferenceLine, Legend,
 } from 'recharts'
 import { colors } from '../../styles/tokens'
 import type { PeakEvent } from '../../types/session'
-import { indexWindow, rangeOfIndices, type TimeRange } from '../../lib/selection'
+import type { TimeRange } from '../../lib/selection'
 
 const temperatureKeys = new Set(['coolantC', 'oilTempC', 'ptuTempC', 'rduTempC'])
 const tyreKeys = new Set([
@@ -38,7 +40,7 @@ interface TimeSeriesChartProps {
   peakLabel?: (peak: PeakEvent) => string
   /**
    * The page's one time range (#416 ticket 2), in [xKey]'s units; null = the whole drive. A chart with a brush shows it as
-   * the brush's window; one without shows only its rows.
+   * the brush's window; every reading plot uses all rows within the inclusive elapsed range.
    */
   range?: TimeRange | null
   /**
@@ -78,15 +80,16 @@ export function TimeSeriesChart({
     })
   }, [])
 
-  // the rows' times, and the brush's window over them; without a brush, only the rows inside the range are drawn
-  const xs = useMemo(() => data.map((r) => Number(r[xKey])), [data, xKey])
-  const brushed = onRange !== undefined && data.length > 100
-  const brushWindow = brushed ? indexWindow(xs, range) : null
-  const rows = useMemo(() => (brushed || !range ? data : data.filter((_, i) => xs[i] >= range.from && xs[i] <= range.to)),
-    [brushed, range, data, xs])
-  const repeated = useMemo(() => repeatedReadingRows(rows, xKey), [rows, xKey])
+  const axis = useMemo(() => readingAxis(data, xKey), [data, xKey])
+  const xs = useMemo(() => data.map(r => Number(r[xKey])), [data, xKey])
+  const selectedRange = axis.sampleOrder ? null : range
+  const rows = useMemo(() => selectedRange ? axis.rows.filter((_, i) => xs[i] >= selectedRange.from && xs[i] <= selectedRange.to) : axis.rows,
+    [axis, selectedRange, xs])
+  const repeated = useMemo(() => repeatedReadingRows(rows, axis.xKey), [rows, axis.xKey])
+  const timeFormatter = axis.sampleOrder ? sampleLabel : xFormatter
+  const brushed = !axis.sampleOrder && onRange !== undefined && data.length > 100
 
-  if (data.length === 0 || (range && !xs.some(x => x >= range.from && x <= range.to))) {
+  if (rows.length === 0) {
     return (
       <div className="flex items-center justify-center h-[200px] text-dim text-sm font-mono">
         {range ? 'No data in this range' : 'No data'}
@@ -97,32 +100,28 @@ export function TimeSeriesChart({
   // Filter peaks to only those relevant to this chart
   const relevantPeaks = peakEvents?.filter((p) => !peakFilter || p.type === peakFilter) ?? []
 
-  const showBrush = brushed
   const showLegend = series.length > 1
   const tyreChart = series.some((s) => tyreKeys.has(s.key))
 
   return (
-    // a brush handle moved by its arrow keys reports each step through onChange, but never a drag's end: the key's
-    // release settles it, as the end of a drag does, so the address is written then (#416 ticket 2)
-    <div className="rounded-lg border border-brd bg-surf2 p-3"
-      onKeyUp={showBrush ? (e) => {
-        if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && (e.target as Element).closest?.('.recharts-brush')) onRangeDone?.()
-      } : undefined}>
-      <ResponsiveContainer width="100%" height={height + (showBrush ? 30 : 0)}>
+    <div className="rounded-lg border border-brd bg-surf2 p-3">
+      {axis.sampleOrder && <p className="text-xs font-mono text-dim">Sample order (elapsed time unavailable)</p>}
+      <ResponsiveContainer width="100%" height={height}>
         <LineChart
           data={rows}
           syncId={syncId}
           syncMethod="value"
-          margin={{ top: 5, right: tyreChart ? 24 : 10, left: 0, bottom: showBrush ? 0 : 5 }}
+          margin={{ top: 5, right: tyreChart ? 24 : 10, left: 0, bottom: 5 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={colors.brd} />
           <XAxis
-            dataKey={xKey}
+            dataKey={axis.xKey}
             type="number"
+            allowDecimals={!axis.sampleOrder}
             domain={['dataMin', 'dataMax']}
             minTickGap={tyreChart ? 18 : undefined}
             tick={{ fill: tyreChart ? colors.mid : colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
-            tickFormatter={xFormatter}
+            tickFormatter={timeFormatter}
             stroke={colors.brd}
           />
           <YAxis
@@ -143,7 +142,7 @@ export function TimeSeriesChart({
               color: colors.frost,
             }}
             formatter={valueFormatter ? (v) => valueFormatter(Number(v)) : undefined}
-            labelFormatter={xFormatter ? (label) => xFormatter(Number(label)) : undefined}
+            labelFormatter={timeFormatter ? (label) => timeFormatter(Number(label)) : undefined}
           />
 
           {/* Peak event reference lines */}
@@ -199,22 +198,10 @@ export function TimeSeriesChart({
             />
           )}
 
-          {showBrush && (
-            <Brush
-              dataKey={xKey}
-              height={20}
-              stroke={colors.accent}
-              fill={colors.surf}
-              tickFormatter={xFormatter}
-              travellerWidth={8}
-              startIndex={brushWindow?.startIndex}
-              endIndex={brushWindow?.endIndex}
-              onChange={(w) => { if (w.startIndex != null && w.endIndex != null) onRange?.(rangeOfIndices(xs, w.startIndex, w.endIndex)) }}
-              onDragEnd={() => onRangeDone?.()}
-            />
-          )}
         </LineChart>
       </ResponsiveContainer>
+      {brushed && <ReadingRangeBrush times={xs} range={selectedRange} onRange={onRange} onRangeDone={onRangeDone}
+        formatter={xFormatter} right={tyreChart ? 24 : 10} />}
     </div>
   )
 }
