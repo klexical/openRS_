@@ -5,12 +5,13 @@ import type {
   DriveProfile, Bookmark, ThermalProgression, ModeTimelineEntry, NrcSuppression,
   FreezeFrameEntry,
 } from '../types/session'
-import { parseBoostSource, type BoostSource } from './boost'
+import { measuredBaro, parseBoostSource, type BoostSource } from './boost'
 import { parseExportSchemaVersion } from './exportSchema'
 import { haversine, recordedDistanceKm } from './distance'
 import { parseDidInventory } from './didInventory'
 import { parseThermalRecord } from './thermalRecord'
-import { fuelReading } from './readings'
+import { dutyReading, fuelReading, pctReading, tempReading } from './readings'
+import { pointProgression, readOilPtuMapping } from './oilPtuMapping'
 
 /** Thrown when an imported ZIP cannot be parsed — named with its file by the import action (lib/importFiles.ts). */
 export class ImportError extends Error {
@@ -214,7 +215,7 @@ function findProfileFor(zip: JSZip, manifest: ExportManifest | null, csvFile: st
 /**
  * The drive's own knock table (#416 ticket 8): `drive_knock_<ts>.csv` beside `drive_<ts>.csv`, or
  * `drive_<id>_<ts>_knock.csv` beside `drive_<id>_<ts>.csv` in a batch export, by that exact name only. The app writes it
- * only when it caught an event; the session knock log (`drive_knock_session_*`) covers the connection, not the drive, and
+ * only for research samples (#824); the session knock log (`drive_knock_session_*`) covers the connection, not the drive, and
  * is never taken. No table: [TripData.knockEvents] stays absent (not read), never an empty list.
  */
 async function mergeKnockTable(zip: JSZip, csvFile: string, trip: TripData): Promise<void> {
@@ -315,12 +316,23 @@ async function parseTripDataFromCsv(zip: JSZip, csvFile: string): Promise<TripDa
   // Keep each line's physical number (1-based, in the file as exported) for row errors — trim() drops leading blank
   // lines, so count them back in
   const leadingLines = csv.slice(0, csv.length - csv.trimStart().length).split('\n').length - 1
-  const lines = csv.trim().split('\n')
+  const rows = csv.trim().split('\n')
     .map((text, i) => ({ text: text.replace(/\r$/, ''), lineNo: leadingLines + i + 1 }))
-    .filter((l) => !l.text.startsWith('#') && l.text.trim() !== '')
+  const lines = rows.filter((l) => !l.text.startsWith('#') && l.text.trim() !== '')
+  let mapping: TripSummary['oilPtuMapping']
+  for (const { text } of rows) {
+    if (!text.trim()) continue
+    if (!text.startsWith('#')) break
+    if (!/^#\s+openrs_csv_v2\b/.test(text)) continue
+    for (const token of text.split(/\s+/)) {
+      if (token.startsWith('oil_ptu_mapping=')) mapping = readOilPtuMapping(mapping, token.slice('oil_ptu_mapping='.length))
+    }
+  }
   if (lines.length < 2) return null
 
   const headers = lines[0].text.split(',').map((h) => h.trim())
+  // Object.fromEntries would keep only the last declaration under a duplicate header.
+  if (headers.filter((h) => h === 'oilPtuMapping').length > 1) mapping = 'unverified'
 
   // Validate headers — surface a clear error instead of silently producing
   // structurally-valid TripPoints filled with default values.
@@ -371,11 +383,25 @@ async function parseTripDataFromCsv(zip: JSZip, csvFile: string): Promise<TripDa
         throw new ImportError(`CSV ${csvFile} row ${lineNo}: ${key} "${shown}" is not a finite number.`)
       }
     }
+    // A Sapphire CSV keeps the header first and carries the drive label on each row.
+    if ('oilPtuMapping' in row) mapping = readOilPtuMapping(mapping, row.oilPtuMapping)
     points.push(parseTripRow(row))
   }
 
   const summary = computeSummary(points)
+  if (mapping) summary.oilPtuMapping = mapping
   return { points, summary }
+}
+
+// Blank, malformed and missing temperatures keep the existing no-reading marker. A real zero is a reading.
+function temperature(value: unknown): number {
+  const n = typeof value === 'string' ? decimalCell(value) : value
+  return typeof n === 'number' ? tempReading(n) ?? -99 : -99
+}
+
+// Require a complete decimal cell. parseFloat would turn "97junk" into a reading.
+function decimalCell(raw: string): number {
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) ? Number(raw) : NaN
 }
 
 /**
@@ -387,7 +413,7 @@ async function parseTripDataFromCsv(zip: JSZip, csvFile: string): Promise<TripDa
 function parseBoost(row: Record<string, string>): { boostPsi: number | null; boostSource: BoostSource | null } {
   const rawSource = (row['boost_source'] ?? row['boostSource'] ?? '').trim()
   const rawPsi = (row['boost_psi'] ?? row['boostPsi'] ?? '').trim()
-  const psi = rawPsi === '' ? NaN : parseFloat(rawPsi)
+  const psi = decimalCell(rawPsi)
   if (rawSource === 'NONE' || !Number.isFinite(psi)) return { boostPsi: null, boostSource: null }
   return { boostPsi: psi, boostSource: parseBoostSource(rawSource) }
 }
@@ -416,6 +442,10 @@ function carValue(row: Record<string, string>, keys: string[], absent: number): 
   return Number.isFinite(v) ? v : null
 }
 
+function tyrePressure(cell: string | undefined): number {
+  return pctReading(decimalCell(cell ?? '')) ?? -1
+}
+
 function parseTripRow(row: Record<string, string>): TripPoint {
   return {
     ts: parseFloat(row['timestamp_ms'] || row['timestamp'] || row['ts'] || '0'),
@@ -424,10 +454,10 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     rpm: carValue(row, ['rpm'], 0),
     ...parseBoost(row),
     speedKph: parseSpeed(row),
-    coolantC: parseFloat(row['coolantC'] || row['coolant_c'] || '-99'),
-    oilTempC: parseFloat(row['oilTempC'] || row['oil_c'] || row['oil_temp_c'] || '-99'),
-    rduTempC: parseFloat(row['rduTempC'] || row['rdu_c'] || row['rdu_temp_c'] || '-99'),
-    ptuTempC: parseFloat(row['ptuTempC'] || row['ptu_c'] || row['ptu_temp_c'] || '-99'),
+    coolantC: temperature(row['coolantC'] ?? row['coolant_c']),
+    oilTempC: temperature(row['oilTempC'] ?? row['oil_c'] ?? row['oil_temp_c']),
+    rduTempC: temperature(row['rduTempC'] ?? row['rdu_c'] ?? row['rdu_temp_c']),
+    ptuTempC: temperature(row['ptuTempC'] ?? row['ptu_c'] ?? row['ptu_temp_c']),
     ambientC: parseFloat(row['ambientC'] || row['ambient_c'] || '-99'),
     latG: carValue(row, ['latG', 'lateral_g', 'lat_g'], 0),
     longG: carValue(row, ['longG', 'longitudinal_g', 'long_g'], 0),
@@ -441,14 +471,14 @@ function parseTripRow(row: Record<string, string>): TripPoint {
     awdTorqueR: parseFloat(row['awdTorqueR'] || row['awd_torque_r'] || '0'),
     gear: row['gear'] || '',
     throttlePct: parseFloat(row['throttlePct'] || row['throttle_pct'] || '-1'),
-    tirePressLF: parseFloat(row['tirePressLF'] || row['tire_press_lf_psi'] || '-1'),
-    tirePressRF: parseFloat(row['tirePressRF'] || row['tire_press_rf_psi'] || '-1'),
-    tirePressLR: parseFloat(row['tirePressLR'] || row['tire_press_lr_psi'] || '-1'),
-    tirePressRR: parseFloat(row['tirePressRR'] || row['tire_press_rr_psi'] || '-1'),
-    tireTempLF: parseFloat(row['tireTempLF'] || row['tire_temp_lf_c'] || '-99'),
-    tireTempRF: parseFloat(row['tireTempRF'] || row['tire_temp_rf_c'] || '-99'),
-    tireTempLR: parseFloat(row['tireTempLR'] || row['tire_temp_lr_c'] || '-99'),
-    tireTempRR: parseFloat(row['tireTempRR'] || row['tire_temp_rr_c'] || '-99'),
+    tirePressLF: tyrePressure(row['tirePressLF'] ?? row['tire_press_lf_psi']),
+    tirePressRF: tyrePressure(row['tirePressRF'] ?? row['tire_press_rf_psi']),
+    tirePressLR: tyrePressure(row['tirePressLR'] ?? row['tire_press_lr_psi']),
+    tirePressRR: tyrePressure(row['tirePressRR'] ?? row['tire_press_rr_psi']),
+    tireTempLF: temperature(row['tireTempLF'] ?? row['tire_temp_lf_c']),
+    tireTempRF: temperature(row['tireTempRF'] ?? row['tire_temp_rf_c']),
+    tireTempLR: temperature(row['tireTempLR'] ?? row['tire_temp_lr_c']),
+    tireTempRR: temperature(row['tireTempRR'] ?? row['tire_temp_rr_c']),
     brakePressure: carValue(row, ['brakePressure', 'brake_pressure'], 0),
     steeringAngle: carValue(row, ['steeringAngle', 'steering_angle'], 0),
     raceReady: (row['raceReady'] || row['race_ready'] || 'false') === 'true',             // T1A
@@ -468,10 +498,10 @@ function parseBoostControl(row: Record<string, string>): Pick<TripPoint, 'tipAct
   const read = (key: string, valid: (v: number) => boolean): number | null | undefined => {
     if (!(key in row)) return undefined
     const raw = (row[key] ?? '').trim()
-    const v = raw === '' ? NaN : parseFloat(raw)
+    const v = decimalCell(raw)
     return Number.isFinite(v) && valid(v) ? v : null
   }
-  const tip = read('tip_actual_kpa', (v) => v > 0), target = read('boost_target_kpa', (v) => v > 0), wgdc = read('wgdc_pct', (v) => v >= 0)
+  const tip = read('tip_actual_kpa', (v) => v > 0), target = read('boost_target_kpa', (v) => v > 0), wgdc = read('wgdc_pct', (v) => dutyReading(v) != null)
   if (tip !== undefined) out.tipActualKpa = tip
   if (target !== undefined) out.boostTargetKpa = target
   if (wgdc !== undefined) out.wgdcPct = wgdc
@@ -481,8 +511,7 @@ function parseBoostControl(row: Record<string, string>): Pick<TripPoint, 'tipAct
 /** baro_kpa, absolute kPa: an empty cell or no such column is no reading (null), never 0 (#416 ticket 6). */
 function parseBaro(row: Record<string, string>): number | null {
   const raw = (row['baro_kpa'] ?? row['baroKpa'] ?? '').trim()
-  const v = raw === '' ? NaN : parseFloat(raw)
-  return Number.isFinite(v) ? v : null
+  return measuredBaro(decimalCell(raw))
 }
 
 // ── Profile JSON parsing (T1D) ──
@@ -494,17 +523,22 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
   try {
     const raw = await file.async('string')
     const data = JSON.parse(raw)
+    // A malformed optional section (such as peaks) cannot erase a conflicting declaration.
+    const s = trip.summary
+    const mapping = readOilPtuMapping(s.oilPtuMapping,
+      (data.drive as Record<string, unknown> | undefined)?.oilPtuMapping,
+      (data.thermalRecord as Record<string, unknown> | undefined)?.oilPtuMapping)
+    if (mapping) s.oilPtuMapping = mapping
     const profile = parseProfile(data)
     trip.profile = profile
 
     // Promote profile data to TripData for ergonomic access
-    if (profile.thermalProgression) trip.thermalProgression = profile.thermalProgression
+    if (profile.thermalProgression) trip.thermalProgression = pointProgression(profile.thermalProgression, mapping)
     if (profile.bookmarks?.length) trip.bookmarks = profile.bookmarks
     if (profile.modeTimeline?.length) trip.canonicalModeTimeline = profile.modeTimeline
 
     // Override CSV-computed summary with canonical profile values
     const d = profile.drive
-    const s = trip.summary
     if (d.peakRpm > 0) s.peakRpm = d.peakRpm
     // #207: a drive recorded under a boost rule states its peak and source (none = no reading); an older profile's
     // positive peak is kept as recorded with no source
@@ -518,7 +552,7 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
     }
     if (d.peakLateralG > 0) s.peakLatG = d.peakLateralG
     if (d.maxSpeedKph > 0) s.peakSpeedKph = d.maxSpeedKph
-    if (d.peakOilTempC > -90) s.peakOilTempC = d.peakOilTempC
+    if (mapping !== 'unverified' && d.peakOilTempC > -90) s.peakOilTempC = d.peakOilTempC
     if (d.peakCoolantTempC > -90) s.peakCoolantC = d.peakCoolantTempC
     // #443: a drive JSON that states its fuel used as a number is the app's figure; 0 is no figure (the level fell by
     // fewer than four gauge steps, #336), so the CSV's level difference and an economy from it are dropped
@@ -535,6 +569,15 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
       s.distanceKm = recorded
       s.distanceSource = 'recorded'
       s.avgFuelEconomy = computeAvgFuelEconomy(s.fuelUsedL, recorded)
+    }
+
+    // Schema 4 records economy over the continuous fuel span. Its distance may be shorter
+    // than the GPS track. No average is available if that span was too short.
+    // A new export can contain an older drive. Only the recorded span identifies the basis.
+    const span = (data.drive as Record<string, unknown> | undefined)?.fuelSpanKm
+    if (typeof span === 'number' && Number.isFinite(span) && span >= 0 && typeof statedFuel === 'number') {
+      const avg = d.avgFuelL100km
+      s.avgFuelEconomy = s.fuelUsedL > 0 && avg != null && Number.isFinite(avg) && avg > 0 ? avg : 0
     }
 
     // Override peak events with profile peaks (GPS-tagged, canonical)
@@ -590,8 +633,8 @@ function parseProfile(data: Record<string, unknown>): DriveProfile {
     peakBoostSource: parseBoostSource(d.peakBoostSource),
     boostPolicy: typeof d.boostPolicy === 'string' ? d.boostPolicy : undefined,
     peakLateralG: Number(d.peakLateralG || 0),
-    peakOilTempC: Number(d.peakOilTempC ?? -99),
-    peakCoolantTempC: Number(d.peakCoolantTempC ?? -99),
+    peakOilTempC: temperature(d.peakOilTempC),
+    peakCoolantTempC: temperature(d.peakCoolantTempC),
     fuelUsedL: Number(d.fuelUsedL || 0),
     tags: String(d.tags || ''),
     avgFuelL100km: d.avgFuelL100km != null ? Number(d.avgFuelL100km) : undefined,
@@ -611,7 +654,7 @@ function parseProfile(data: Record<string, unknown>): DriveProfile {
   const thermalRaw = (data.thermalProgression || {}) as Record<string, unknown>
   const parseCurve = (c: unknown) => {
     const obj = (c || {}) as Record<string, unknown>
-    return { startC: Number(obj.startC ?? -99), peakC: Number(obj.peakC ?? -99), endC: Number(obj.endC ?? -99) }
+    return { startC: temperature(obj.startC), peakC: temperature(obj.peakC), endC: temperature(obj.endC) }
   }
   const thermalProgression: ThermalProgression = {
     oil: parseCurve(thermalRaw.oil),
@@ -627,14 +670,16 @@ function parseProfile(data: Record<string, unknown>): DriveProfile {
     endMs: Number(e.endMs || 0),
   }))
 
+  const reading = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
   const bookmarksRaw = Array.isArray(data.bookmarks) ? data.bookmarks : []
   const bookmarks: Bookmark[] = bookmarksRaw.map((b: Record<string, unknown>) => ({
     timestamp: Number(b.timestamp || 0),
     lat: Number(b.lat || 0),
     lng: Number(b.lng || 0),
     label: String(b.label || ''),
-    speedKph: Number(b.speedKph || 0),
-    rpm: Number(b.rpm || 0),
+    speedKph: reading(b.speedKph),
+    rpm: reading(b.rpm),
     // older exports only; current ones omit it (no source) — absent stays absent, never 0
     ...(b.boostPsi != null && Number.isFinite(Number(b.boostPsi)) ? { boostPsi: Number(b.boostPsi) } : {}),
     // observer notes (additive): absent in older exports; 0 is a real time (a note at the drive's start)
@@ -824,17 +869,31 @@ async function parseDtcJsonData(zip: JSZip, manifest: ExportManifest | null): Pr
         description: String(c.description || ''),
         severity: c.severity ? String(c.severity) : undefined,
       }
-      // Parse freeze frame if present
+      if (/^[PCBU][0-3][0-9A-F]{3}$/.test(entry.code) && typeof c.failureType === 'string' && /^[0-9A-F]{2}$/.test(c.failureType)
+        && c.fullCode === `${entry.code}-${c.failureType}`) {
+        entry.fullCode = c.fullCode
+      }
+      // A damaged snapshot must never take the fault list down with it. Keep historical
+      // entries for research, but their field widths, labels and units are unverified.
       const ff = c.freezeFrame as Record<string, unknown> | undefined
-      if (ff && ff.entries) {
-        const entries = Array.isArray(ff.entries) ? ff.entries : []
+      if (ff && Array.isArray(ff.entries) && typeof ff.recordNumber === 'number'
+        && Number.isInteger(ff.recordNumber) && ff.recordNumber >= 0 && ff.recordNumber < 255) {
+        const entries = ff.entries.filter((e) => e && typeof e === 'object')
+        const field = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value) : ''
         entry.freezeFrame = {
-          recordNumber: Number(ff.recordNumber || 0),
+          recordNumber: ff.recordNumber,
           entries: entries.map((e: Record<string, unknown>): FreezeFrameEntry => ({
-            did: String(e.did || ''),
-            label: String(e.label || ''),
-            value: String(e.value || ''),
+            did: field(e.did),
+            label: field(e.label),
+            value: field(e.value),
           })),
+        }
+        const { identifierCount, dataLength } = ff
+        if (entry.fullCode && ff.entries.length === 0 && typeof identifierCount === 'number' && Number.isInteger(identifierCount)
+          && identifierCount >= 1 && identifierCount <= 255 && typeof dataLength === 'number'
+          && Number.isInteger(dataLength) && dataLength >= 3 * identifierCount && dataLength <= 4095 - 8) {
+          entry.freezeFrame.identifierCount = identifierCount
+          entry.freezeFrame.dataLength = dataLength
         }
       }
       return entry

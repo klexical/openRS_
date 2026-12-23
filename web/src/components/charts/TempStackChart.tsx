@@ -1,3 +1,4 @@
+import { isolatedTemperatureDot } from './isolatedTemperatureDot'
 import { useMemo } from 'react'
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip,
@@ -5,6 +6,8 @@ import {
 } from 'recharts'
 import { colors, chartColors } from '../../styles/tokens'
 import type { TripPoint } from '../../types/session'
+import { useUnitFormatters } from '../../lib/format'
+import { unitChartRows } from '../../lib/units'
 import { tempStackData } from '../../lib/readings'
 
 interface Props {
@@ -20,8 +23,10 @@ const series = [
 ] as const
 
 export function TempStackChart({ points, syncId }: Props) {
-  // Missing readings are null: Recharts (3.8) breaks a stacked layer at a null instead of dropping it to 0
-  const data = useMemo(() => tempStackData(points), [points])
+  const { unitSystem, tempUnit, tirePressUnit } = useUnitFormatters()
+  // Each temperature has its own baseline. Stacking would add unrelated sensor readings.
+  const data = useMemo(() => unitChartRows(tempStackData(points), unitSystem, tirePressUnit),
+    [points, unitSystem, tirePressUnit])
 
   if (data.length === 0) {
     return (
@@ -32,8 +37,9 @@ export function TempStackChart({ points, syncId }: Props) {
   }
 
   const fmtTime = (sec: number) => {
-    const m = Math.floor(sec / 60)
-    const s = Math.round(sec % 60)
+    const total = Math.round(sec)
+    const m = Math.floor(total / 60)
+    const s = total % 60
     return `${m}:${s.toString().padStart(2, '0')}`
   }
 
@@ -46,6 +52,7 @@ export function TempStackChart({ points, syncId }: Props) {
             dataKey="ts"
             tick={{ fill: colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
             tickFormatter={fmtTime}
+            minTickGap={32}
             stroke={colors.brd}
           />
           <YAxis
@@ -64,7 +71,7 @@ export function TempStackChart({ points, syncId }: Props) {
               color: colors.frost,
             }}
             labelFormatter={(label) => fmtTime(Number(label))}
-            formatter={(value) => [`${Math.round(Number(value))}°C`]}
+            formatter={(value) => [`${Math.round(Number(value))}${tempUnit}`]}
           />
           <Legend
             verticalAlign="top"
@@ -82,8 +89,8 @@ export function TempStackChart({ points, syncId }: Props) {
               fill={s.color}
               fillOpacity={0.15}
               strokeWidth={1.5}
+              dot={isolatedTemperatureDot}
               isAnimationActive={false}
-              stackId="temps"
             />
           ))}
         </AreaChart>

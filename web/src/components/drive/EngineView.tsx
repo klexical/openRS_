@@ -1,10 +1,12 @@
+import { measuredBaro } from '../../lib/boost'
 // Engine, a drive's view of boost control (#416 ticket 7; spec #389 stories 17 and 18): TIP actual against the PCM's
 // boost target and the wastegate duty, with the measurement named beside them, and the boost sweep as a table per gear.
 // Charts and table follow the page's one range (lib/selection.ts); a card whose field the import lacks stays and says why.
 import { useMemo } from 'react'
 import { useCurrentDrive } from '../../store'
 import { driveSpanMs, pointsInRange, useDriveRange } from '../../lib/selection'
-import { boostSweep, ENGINE_WORDS, engineCharts, engineFields, LOADED_TARGET_KPA_MIN, WGDC_RAN_OUT_PCT, type GearSweep } from '../../lib/boostControl'
+import { boostSweep, ENGINE_WORDS, engineCharts, engineFields, LOADED_TARGET_KPA_MIN, type GearSweep } from '../../lib/boostControl'
+import { HIGH_DUTY_PCT, showDuty } from '../../lib/readings'
 import { clock } from '../../lib/chartSpec'
 import { useUnitFormatters } from '../../lib/format'
 import { DriveChart } from '../chart/DriveChart'
@@ -27,22 +29,26 @@ export function EngineView() {
     return <p className="a-notice">This import has no drive recording, so there is no boost to show. Its session log is under Diagnostics.</p>
   }
   const pressureMissing = fields.tipActualKpa === 'absent' && fields.boostTargetKpa === 'absent'
-  const baroEverywhere = points.every((p) => p.baroKpa != null)
+  const hasPressure = fields.tipActualKpa === 'read' || fields.boostTargetKpa === 'read'
+  const baroEverywhere = points.every((p) =>
+    (p.tipActualKpa == null && p.boostTargetKpa == null) || measuredBaro(p.baroKpa) != null)
   const where = range ? `${clock(range.from)} – ${clock(range.to)}` : 'whole drive'
   const shortfall = (psi: number) => {
     const text = fmt.boost(Math.abs(psi))
     if (text === fmt.boost(0)) return 'On target'
     return `${text} ${psi > 0 ? 'short' : 'over'}`
   }
-  const wastegateText = (r: GearSweep) => r.wastegateRanOut === null ? 'No reading'
-    : r.wastegateRanOut ? `Ran out (${Math.round(r.maxWgdcPct!)} %)` : `Did not run out (most ${Math.round(r.maxWgdcPct!)} %)`
+  const wastegateText = ({ maxWgdcPct, highDuty }: GearSweep) => {
+    if (maxWgdcPct == null) return 'No reading'
+    return showDuty(maxWgdcPct) + (highDuty ? ' % · high' : ' %')
+  }
 
   return (
     <div className="a-engine">
       <DriveTop trip={session.trip!} />
       <section aria-labelledby="en-control">
         <h2 id="en-control" className="a-h2">Boost control</h2>
-        {!pressureMissing && <p className="a-baro">{ENGINE_WORDS.measurement} {baroEverywhere ? ENGINE_WORDS.baroMeasured : ENGINE_WORDS.baroPartly}</p>}
+        {hasPressure && <p className="a-baro">{ENGINE_WORDS.measurement} {baroEverywhere ? ENGINE_WORDS.baroMeasured : ENGINE_WORDS.baroPartly}</p>}
         <div className="a-charts">
           <DriveChart spec={pressure} spanMs={spanMs} none={pressureMissing ? ENGINE_WORDS.noPressure : undefined} />
           <DriveChart spec={wastegate} spanMs={spanMs} none={fields.wgdcPct === 'absent' ? ENGINE_WORDS.noWastegate : undefined} />
@@ -55,8 +61,8 @@ export function EngineView() {
             <div className="a-sweep-wrap">
             <table className="a-sweep">
               <caption>Boost sweep by gear, {where}</caption>
-              <thead><tr><th scope="col">Gear</th><th scope="col">Peak boost</th><th scope="col">Average against target</th>
-                <th scope="col">Wastegate ({WGDC_RAN_OUT_PCT} % or more is out)</th><th scope="col">Samples</th></tr></thead>
+              <thead><tr><th scope="col">Gear</th><th scope="col">Peak TIP</th><th scope="col">Average against target</th>
+                <th scope="col">Peak commanded duty (high at {HIGH_DUTY_PCT} %)</th><th scope="col">Samples</th></tr></thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.gear}>
@@ -70,7 +76,7 @@ export function EngineView() {
               </tbody>
             </table>
             </div>
-            <p className="a-baro">A sample counts when the target is at least {LOADED_TARGET_KPA_MIN} kPa absolute and TIP was read at the same moment, as the app counts it.</p>
+            <p className="a-baro">A sample counts when the target is at least {LOADED_TARGET_KPA_MIN} kPa absolute and TIP was read in the same recorded point, as the app counts it.</p>
           </>
         )}
       </section>

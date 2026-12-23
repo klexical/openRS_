@@ -134,7 +134,7 @@ export function GpsMap({ points, peakEvents, bookmarks, height = '55vh', range =
   }, [points])
   const segments = segmentsByMode[colorMode]
   const fmt = useUnitFormatters()
-  const legend = useMemo(() => colorLegend(colorMode, fmt.boostUnit), [colorMode, fmt.boostUnit])
+  const legend = useMemo(() => colorLegend(colorMode, fmt.boostUnit, fmt.unitSystem), [colorMode, fmt.boostUnit, fmt.unitSystem])
   // #207: the BOOST colour mode colours one measurement — named in the legend (TIP / BOOST 0x0F8 / source not recorded)
   const boostSourceName = useMemo(() => sourceName(primaryBoostSource(points)), [points])
 
@@ -243,7 +243,7 @@ export function GpsMap({ points, peakEvents, bookmarks, height = '55vh', range =
               <Popup>
                 <div style={{ fontFamily: 'JetBrains Mono', fontSize: 11 }}>
                   <div style={{ fontWeight: 700, marginBottom: 2 }}>{noteHeading({ text: bm.label })}</div>
-                  <div>{fmt.speed(bm.speedKph)} · {bm.rpm} RPM{bm.boostPsi != null ? ` · ${fmt.boost(bm.boostPsi)}` : ''}</div>
+                  <div>{bm.speedKph == null ? '—' : fmt.speed(bm.speedKph)} · {bm.rpm ?? '—'} RPM{bm.boostPsi != null ? ` · ${fmt.boost(bm.boostPsi)}` : ''}</div>
                 </div>
               </Popup>
             </CircleMarker>

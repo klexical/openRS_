@@ -1,3 +1,4 @@
+import { toDriveRecord } from './storage'
 import { describe, it, expect } from 'vitest'
 import JSZip from 'jszip'
 import { importZip, importLoadedZip } from './import'
@@ -19,7 +20,14 @@ async function zipOf(files: Record<string, string>): Promise<File> {
 }
 
 describe('#416 ticket 8: the drive\'s knock table', () => {
-  it('each row is a knock event of the drive; an empty boost or position is no reading', async () => {
+  it.each([1, 2, 3, 4, 0])('keeps legacy cylinder %i as research only', async (cylinder) => {
+    const table = 'timestamp_ms,kr_deg,cylinder\n1000500,2,' + cylinder
+    const s = await importZip(await zipOf({ 'drive_20991122_134311.csv': DRIVE, 'drive_knock_20991122_134311.csv': table }))
+    expect(s.trip!.knockEvents?.[0]).toMatchObject({ krDeg: 2, cylinder })
+    expect(toDriveRecord(s)).toMatchObject({ hasWarnings: false, warnings: { knockEvents: 'not-checked' } })
+  })
+
+  it('each row stays with its drive; an empty boost or position is no reading', async () => {
     const s = await importZip(await zipOf({ 'drive_20991122_134311.csv': DRIVE, 'drive_knock_20991122_134311.csv': KNOCK }))
     expect(s.trip!.knockEvents).toEqual([
       { ts: 1000500, krDeg: 1.5, rpm: 4050, boostPsi: 12.1, iatC: 31, throttlePct: 96, gear: 3, lat: 50.0001, lng: 19.0001, cylinder: 1, boostSource: 'TIP_033E' },
@@ -45,6 +53,7 @@ describe('#416 ticket 8: the drive\'s knock table', () => {
     zip.file('drive_8_20991123_100000.csv', DRIVE.replace(/1000/g, '2000'))
     const [a, b] = await importLoadedZip(await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' })), 'batch.zip')
     expect(a.trip!.knockEvents).toHaveLength(2)
+    expect(toDriveRecord(a).hasWarnings).toBe(false)
     expect('knockEvents' in b.trip!).toBe(false)
   })
 })

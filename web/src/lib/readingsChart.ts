@@ -6,10 +6,10 @@
 import type { TripPoint, TripData } from '../types/session'
 import type { TimeRange } from './selection'
 import { convertBoost, convertSpeed, convertTemp, speedUnit, tempUnit, type BoostUnit, type UnitSystem } from './units'
-import { BOOST_SERIES, boostKeyOf } from './boost'
+import { BOOST_SERIES, boostKeyOf, measuredBaro } from './boost'
 import { POLLED_SPAN_MS } from './boostControl'
 import { clock } from './chartSpec'
-import { fuelReading, numReading, pctReading, tempReading } from './readings'
+import { dutyReading, fuelReading, numReading, pctReading, showDuty, tempReading } from './readings'
 import type { ThermalSensor } from './thermalRecord'
 
 /** What a reading measures: readings of one kind share an axis. */
@@ -54,8 +54,8 @@ export const READINGS: ReadingDef[] = [
     key: b.key, label: b.label, group: 'Engine', kind: 'boost', color: ['#FF4D00', '#FFCC00', '#E040FB', '#FFCC00'][i],
     read: (p) => (p.boostPsi != null && boostKeyOf(p.boostSource) === b.key ? numReading(p.boostPsi) : null),
   })),
-  { key: 'wgdc', label: 'Wastegate duty', group: 'Engine', kind: 'pct', read: (p) => numReading(p.wgdcPct ?? null), spanGapsMs: POLLED_SPAN_MS, color: '#00E5FF' },
-  { key: 'baro', label: 'Baro', group: 'Engine', kind: 'kpa', read: (p) => numReading(p.baroKpa ?? null), color: '#00E5FF' },
+  { key: 'wgdc', label: 'Wastegate duty', group: 'Engine', kind: 'pct', read: (p) => dutyReading(p.wgdcPct), spanGapsMs: POLLED_SPAN_MS, color: '#00E5FF' },
+  { key: 'baro', label: 'Baro', group: 'Engine', kind: 'kpa', read: (p) => numReading(measuredBaro(p.baroKpa)), color: '#00E5FF' },
   { key: 'awdL', label: 'AWD torque left', group: 'AWD', kind: 'nm', read: (p) => numReading(p.awdTorqueL), zeroIsAbsent: true, color: '#0091EA' },
   { key: 'awdR', label: 'AWD torque right', group: 'AWD', kind: 'nm', read: (p) => numReading(p.awdTorqueR), zeroIsAbsent: true, color: '#FF4D00' },
   { key: 'tyreLF', label: 'Tyre temp LF', group: 'Tyres', kind: 'temp', read: temp((p) => p.tireTempLF), color: '#0091EA' },
@@ -130,8 +130,8 @@ export function toDisplay(kind: ReadingKind, v: number, u: ReadingUnits): number
 }
 
 /** A value as the readout and the table write it: its kind's decimals, no unit; "—" for no reading. */
-export function showValue(kind: ReadingKind, v: number | null, u: ReadingUnits): string {
-  return v === null ? '—' : v.toFixed(kindDecimals(kind, u))
+export function showValue(r: ReadingDef, v: number | null, u: ReadingUnits): string {
+  return v === null ? '—' : r.key === 'wgdc' ? showDuty(v) : v.toFixed(kindDecimals(r.kind, u))
 }
 
 /** [r]'s values in display units, one per point; null = no reading (a gap). */
@@ -150,11 +150,15 @@ export interface LimitLine {
   kind: 'warn' | 'crit' | 'fixed'
 }
 
+function incompatibleLimits(sensor: ThermalSensor, trip: TripData) {
+  return (sensor === 'oil' || sensor === 'ptu') && trip.summary?.oilPtuMapping === 'unverified'
+}
+
 /** The drive's saved limits for [r], in display units, each over the stretch of the drive its profile was in effect. */
 export function limitLines(r: ReadingDef, trip: TripData, spanMs: number, u: ReadingUnits): LimitLine[] {
   const rec = trip.profile?.thermalRecord
   const sensor = r.thermal
-  if (!sensor || !rec) return []
+  if (!sensor || !rec || incompatibleLimits(sensor, trip)) return []
   if (rec.basis === 'profile') {
     const t0 = trip.points[0]?.ts ?? 0
     const start = trip.profile?.drive.startTime || t0
@@ -181,6 +185,7 @@ export function limitLines(r: ReadingDef, trip: TripData, spanMs: number, u: Rea
 /** The caption's sentence about the dashed lines, for the picked-out reading; '' when it has no saved limits to speak of. */
 export function limitsCaption(r: ReadingDef | null, trip: TripData): string {
   if (!r?.thermal) return ''
+  if (incompatibleLimits(r.thermal, trip)) return 'Oil and PTU labels are unverified. Profile limits are hidden for this reading.'
   const rec = trip.profile?.thermalRecord
   if (rec?.basis === 'profile') {
     const names = [...new Set(rec.segments.filter((s) => s.limits[r.thermal!]).map((s) => s.profile.charAt(0).toUpperCase() + s.profile.slice(1)))]
@@ -246,7 +251,7 @@ export function readingsSummary(
     const s = rangeStats(values[i], xs, range)
     const unit = kindUnit(r.kind, u)
     const name = unit ? `${r.label} (${unit})` : r.label
-    return s.lowest === null ? `${name} no reading` : `${name} lowest ${showValue(r.kind, s.lowest, u)}, highest ${showValue(r.kind, s.highest, u)}`
+    return s.lowest === null ? `${name} no reading` : `${name} lowest ${showValue(r, s.lowest, u)}, highest ${showValue(r, s.highest, u)}`
   })
   const inside = events.filter((e) => !range || (e.atMs >= range.from && e.atMs <= range.to))
   const eventText = inside.length ? ` Events: ${inside.map((e) => `${e.label} at ${clock(e.atMs)}`).join('; ')}.` : ''

@@ -1,3 +1,4 @@
+import { isolatedTemperatureDot } from './isolatedTemperatureDot'
 import { useState, useCallback, useMemo } from 'react'
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid,
@@ -6,6 +7,12 @@ import {
 import { colors } from '../../styles/tokens'
 import type { PeakEvent } from '../../types/session'
 import { indexWindow, rangeOfIndices, type TimeRange } from '../../lib/selection'
+
+const temperatureKeys = new Set(['coolantC', 'oilTempC', 'ptuTempC', 'rduTempC'])
+const tyreKeys = new Set([
+  'tireTempLF', 'tireTempRF', 'tireTempLR', 'tireTempRR',
+  'tirePressLF', 'tirePressRF', 'tirePressLR', 'tirePressRR',
+])
 
 interface Series {
   key: string
@@ -21,6 +28,7 @@ interface TimeSeriesChartProps {
   xKey?: string
   xFormatter?: (value: number) => string
   yFormatter?: (value: number) => string
+  valueFormatter?: (value: number) => string
   syncId?: string
   peakEvents?: PeakEvent[]
   /** Map peak event type → data key to show reference line only on relevant chart */
@@ -48,6 +56,7 @@ export function TimeSeriesChart({
   xKey = 'ts',
   xFormatter,
   yFormatter,
+  valueFormatter,
   syncId,
   peakEvents,
   peakFilter,
@@ -88,6 +97,7 @@ export function TimeSeriesChart({
 
   const showBrush = brushed
   const showLegend = series.length > 1
+  const tyreChart = series.some((s) => tyreKeys.has(s.key))
 
   return (
     // a brush handle moved by its arrow keys reports each step through onChange, but never a drag's end: the key's
@@ -100,17 +110,18 @@ export function TimeSeriesChart({
         <LineChart
           data={rows}
           syncId={syncId}
-          margin={{ top: 5, right: 10, left: 0, bottom: showBrush ? 0 : 5 }}
+          margin={{ top: 5, right: tyreChart ? 24 : 10, left: 0, bottom: showBrush ? 0 : 5 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={colors.brd} />
           <XAxis
             dataKey={xKey}
-            tick={{ fill: colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
+            minTickGap={tyreChart ? 18 : undefined}
+            tick={{ fill: tyreChart ? colors.mid : colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
             tickFormatter={xFormatter}
             stroke={colors.brd}
           />
           <YAxis
-            tick={{ fill: colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
+            tick={{ fill: tyreChart ? colors.mid : colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
             tickFormatter={yFormatter}
             stroke={colors.brd}
             width={45}
@@ -124,6 +135,7 @@ export function TimeSeriesChart({
               fontFamily: 'JetBrains Mono, monospace',
               color: colors.frost,
             }}
+            formatter={valueFormatter ? (v) => valueFormatter(Number(v)) : undefined}
             labelFormatter={xFormatter ? (label) => xFormatter(Number(label)) : undefined}
           />
 
@@ -153,7 +165,7 @@ export function TimeSeriesChart({
               name={s.label}
               stroke={s.color}
               strokeWidth={1.5}
-              dot={false}
+              dot={temperatureKeys.has(s.key) || tyreKeys.has(s.key) ? isolatedTemperatureDot : false}
               isAnimationActive={false}
               hide={hidden.has(s.key)}
             />

@@ -184,7 +184,7 @@ export function DrivesPage() {
               <input type="search" value={search} placeholder="Search name, tag or date" onChange={(e) => setSearch(e.target.value)} />
             </label>
             <div className="a-filters" role="group" aria-label="Quick filters">
-              {/* until knock events and critical temperatures are checked too, the filter names the two causes it covers */}
+              {/* Only validated warning sources belong in the filter. */}
               <button type="button" className="a-btn a-chip" aria-pressed={warnings} onClick={() => setFilters({ warnings: !warnings })}>{WARNINGS_FILTER_LABEL}</button>
               <button type="button" className="a-btn a-chip" aria-pressed={laps} onClick={() => setFilters({ laps: !laps })}>With laps</button>
             </div>

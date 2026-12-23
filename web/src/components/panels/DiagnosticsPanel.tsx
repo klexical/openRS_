@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { Fragment, useState, useMemo } from 'react'
 import { useCurrentDrive } from '../../store'
 import { EmptyState } from '../ui/EmptyState'
 import { SectionLabel } from '../ui/SectionLabel'
@@ -381,14 +381,13 @@ function DtcTable({ entries }: { entries: DtcEntry[] }) {
             </thead>
             <tbody>
               {sorted.map((dtc, i) => (
-                <>
+                <Fragment key={i}>
                   <tr
-                    key={i}
                     className={`border-t border-brd transition-colors ${dtc.freezeFrame ? 'cursor-pointer hover:bg-surf3/50' : ''}`}
                     onClick={() => dtc.freezeFrame && setExpandedIdx(expandedIdx === i ? null : i)}
                   >
                     <td className="px-3 py-1.5" style={ID_CELL}>{dtc.module}</td>
-                    <td className="px-3 py-1.5 text-frost font-semibold">{dtc.code}</td>
+                    <td className="px-3 py-1.5 text-frost font-semibold">{dtc.fullCode ?? dtc.code}</td>
                     <td className="px-3 py-1.5">
                       <span
                         className="inline-block px-1.5 py-0.5 rounded text-[10px] uppercase font-semibold"
@@ -417,22 +416,26 @@ function DtcTable({ entries }: { entries: DtcEntry[] }) {
                     <tr key={`ff-${i}`}>
                       <td colSpan={6} className="p-0">
                         <div className="bg-surf3 px-6 py-3 border-t border-brd">
-                          <div className="text-[10px] font-mono uppercase tracking-wider text-dim mb-2">
-                            Freeze Frame — Record #{dtc.freezeFrame.recordNumber}
-                          </div>
-                          <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                            {dtc.freezeFrame.entries.map((entry, j) => (
-                              <div key={j} className="px-2 py-1 rounded bg-surf2 border border-brd">
-                                <div className="text-[9px] text-dim uppercase">{entry.did} — {entry.label}</div>
-                                <div className="text-xs text-frost font-semibold">{entry.value}</div>
+                          {dtc.fullCode && dtc.freezeFrame.entries.length === 0 &&
+                            dtc.freezeFrame.identifierCount !== undefined && dtc.freezeFrame.dataLength !== undefined ? (
+                            <>
+                              <div className="text-xs text-frost">
+                                Freeze Frame — Record #{dtc.freezeFrame.recordNumber} · {dtc.freezeFrame.identifierCount} {dtc.freezeFrame.identifierCount === 1 ? 'DID' : 'DIDs'} · {dtc.freezeFrame.dataLength} bytes
                               </div>
-                            ))}
-                          </div>
+                              <div className="text-xs text-mid">
+                                Readings unavailable. The data format for this module is unverified.
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-xs text-mid">
+                              Freeze frame retained. The fault association, record number and readings are unverified.
+                            </div>
+                          )}
                         </div>
                       </td>
                     </tr>
                   )}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>

@@ -5,16 +5,11 @@ import { openDB } from 'idb'
 import { waitFor } from '@testing-library/react'
 import { useStore } from '../store'
 import { loadList } from './driveLibrary'
-import { closeStorage, fillWarnings, listDrives, storeImported, toDriveRecord, WARNINGS_VERSION } from './storage'
+import { closeStorage, fillWarnings, listDrives, loadDrive, renameDrive, storeImported, toDriveRecord, WARNINGS_VERSION } from './storage'
 import type { KnockEvent, Session } from '../types/session'
 import type { ThermalRecord } from './thermalRecord'
 
-// #416 ticket 8: knock events and critical temperatures join fault codes and recording gaps as causes of "with warnings".
-// Knock (owner, 2026-11-29): found when the drive's own knock table has a row, else not checked, never none, because the
-// app's knock reading is not yet confirmed on a car (#337). Critical temperatures: from the drive's thermal record, the
-// app's own judgement against the limits saved with the drive. Stored drives are filled in by a background pass.
-// At the storage module's public functions over an in-memory IndexedDB. Invented data only (2096).
-
+// #824: keep legacy ignition samples, including withdrawn cylinder 4, without treating them as confirmed knock.
 const T0 = 4_000_000_000_000
 const knock = (krDeg: number): KnockEvent => ({ ts: T0 + 500, krDeg, rpm: 4000, boostPsi: 12, iatC: 30, throttlePct: 95, gear: 3,
   lat: null, lng: null, cylinder: 1, boostSource: 'TIP_033E' })
@@ -40,11 +35,36 @@ function drive(id: string, trip: { knockEvents?: KnockEvent[]; thermalRecord?: T
 beforeEach(() => { (globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory() })
 afterEach(() => closeStorage())
 
-describe('#416 ticket 8: knock events as a cause', () => {
-  it('a row in the drive\'s knock table is found, and raises the marker', () => {
-    const d = toDriveRecord(drive('k', { knockEvents: [knock(1.5)] }))
-    expect([d.warnings.knockEvents, d.hasWarnings]).toEqual(['found', true])
+describe('#824: ignition research', () => {
+  it.each([false, true])('keeps positive rows unverified with savedDrive=%s', (savedDrive) => {
+    const d = toDriveRecord({ ...drive('k', { knockEvents: [knock(1.5)] }), savedDrive })
+    expect([d.warnings.knockEvents, d.hasWarnings]).toEqual(['not-checked', false])
   })
+  it('does not interpret a pre-versioned research row as a warning during backfill', async () => {
+    await storeImported([drive('old', { knockEvents: [knock(2)] })])
+    closeStorage()
+    const db = await openDB('sapphire')
+    const rec = await db.get('drives', 'old')
+    delete rec.warningsVersion
+    await db.put('drives', rec)
+    db.close()
+    expect(await fillWarnings('old')).toMatchObject({ hasWarnings: false, warnings: { knockEvents: 'not-checked' } })
+  })
+  it.each([false, true])('keeps stored rows when adding a profile with a filtered table=%s', async (filtered) => {
+    const rows = [knock(1), { ...knock(2), cylinder: 4 }]
+    await storeImported([drive('original', { knockEvents: rows })])
+    const incoming = drive('again', {
+      thermalRecord: profileRecord({ oil: peak('CRIT') }),
+      ...(filtered ? { knockEvents: [knock(1)] } : {}),
+    })
+    const result = await storeImported([incoming])
+    expect(result.alreadyImported[0].filled).toContain('profile')
+    expect((await loadDrive('original'))?.trip?.knockEvents).toEqual(rows)
+    expect((await listDrives())[0]).toMatchObject({
+      hasWarnings: true, warnings: { criticalTemperatures: 'found', knockEvents: 'not-checked' },
+    })
+  })
+
   it('no knock table: not checked, never none', () => {
     expect(toDriveRecord(drive('n')).warnings.knockEvents).toBe('not-checked')
   })
@@ -92,19 +112,35 @@ describe('#416 ticket 8: drives stored before are filled in by a background pass
     expect((await listDrives()).find((d) => d.id === 'old')!.hasWarnings).toBe(true)
   })
 
-  it('at start, the list loads at once and the pass then fills each drive in, mirrored into the list', async () => {
+  it('hides legacy knock warnings before the background pass and preserves the original rows', async () => {
+    const events = [{ ...knock(2), cylinder: 4 }, knock(1)]
+    await storeImported([drive('old', { knockEvents: events })])
+    closeStorage()
+    const db = await openDB('sapphire')
+    const rec = await db.get('drives', 'old')
+    await db.put('drives', { ...rec, warningsVersion: 2, hasWarnings: true, warnings: { ...rec.warnings, knockEvents: 'found' } })
+    db.close()
+    expect((await listDrives())[0].hasWarnings).toBe(false)
+    expect((await renameDrive('old', 'Mine'))?.hasWarnings).toBe(false)
+    useStore.setState({ drives: [], drivesLoaded: false })
+    await loadList()
+    expect(useStore.getState().drivesLoaded).toBe(true)
+    await waitFor(() => expect(useStore.getState().drives[0].warningsVersion).toBe(WARNINGS_VERSION))
+    expect(useStore.getState().drives[0].warnings.knockEvents).toBe('not-checked')
+    expect((await loadDrive('old'))?.trip?.knockEvents).toEqual(events)
+    expect((await listDrives())[0]).toMatchObject({ name: 'Mine', hasWarnings: false, warningsVersion: WARNINGS_VERSION })
+  })
+
+  it.each(['criticalTemperatures', 'recordingGaps', 'faultCodes'])('keeps a concurrent %s warning', async (cause) => {
     await storeImported([drive('old', { knockEvents: [knock(2)] })])
     closeStorage()
     const db = await openDB('sapphire')
     const rec = await db.get('drives', 'old')
-    delete rec.warningsVersion
-    await db.put('drives', { ...rec, hasWarnings: false, warnings: { ...rec.warnings, knockEvents: 'not-checked' } })
+    await db.put('drives', { ...rec, warningsVersion: 2, hasWarnings: true,
+      warnings: { ...rec.warnings, knockEvents: 'found', [cause]: 'found' } })
     db.close()
-
-    useStore.setState({ drives: [], drivesLoaded: false })
-    await loadList()
-    expect(useStore.getState().drivesLoaded).toBe(true)
-    await waitFor(() => expect(useStore.getState().drives.find((d) => d.id === 'old')?.hasWarnings).toBe(true))
-    expect(useStore.getState().drives[0].warnings.knockEvents).toBe('found')
+    const expected = { hasWarnings: true, warnings: { knockEvents: 'not-checked', [cause]: 'found' } }
+    expect((await listDrives())[0]).toMatchObject(expected)
+    expect(await fillWarnings('old')).toMatchObject(expected)
   })
 })

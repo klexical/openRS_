@@ -32,6 +32,39 @@ describe('ComparisonChart missing readings', () => {
     expect(s0).toContain(0)                       // the genuine 0 °C reading is kept
   })
 
+  it('converts overlay values to the selected unit without filling gaps', () => {
+    render(<ComparisonChart sessions={[a, b]} dataKey="coolantC" label="Coolant (°F)" unitSystem="imperial" />)
+    expect(seen.data[0]).toMatchObject({ s0: null, s1: 68 })
+    expect(seen.data[199]).toMatchObject({ s0: 176, s1: 194 })
+    expect(seen.data.map((p) => p.s0)).toContain(32)
+  })
+
+  it('keeps a one-point gap even between the centers of two overlay bins', () => {
+    const points = Array.from({ length: 401 }, (_, i) => pt(i * 1000, i === 37 ? -99 : 90, 10))
+    render(<ComparisonChart sessions={[session('long', points)]} dataKey="coolantC" label="Coolant" />)
+    expect(seen.data.filter((p) => p.s0 === null)).toHaveLength(1)
+    expect(seen.data[0].s0).toBe(90)
+    expect(seen.data[199].s0).toBe(90)
+  })
+
+  it('keeps valid runs and zeros when every interval also holds a gap, independently by session', () => {
+    const samples = Array.from({ length: 1991 }, (_, i) => pt(i * 1000, i % 10 === 1 ? -99 : i === 0 ? 0 : 90, 10))
+    render(<ComparisonChart sessions={[session('long', samples), b]} dataKey="coolantC" label="Coolant" />)
+    expect(seen.data[0]).toMatchObject({ t: 0, s0: 0, s1: 20 })
+    expect(seen.data.filter((r) => r.s0 == null)).toHaveLength(199)
+    expect(seen.data.filter((r) => r.s0 === 90).length).toBeGreaterThanOrEqual(199)
+    expect(seen.data.some((r, i) => r.s0 === 90 && seen.data[i + 1]?.s0 === 90)).toBe(true)
+    expect(seen.data.every((r) => r.s1 != null)).toBe(true)
+    expect(seen.data.find((r) => r.s0 == null)?.t).toBeCloseTo(100 / 1990, 6)
+  })
+
+  it('retains a missing reading between two valid ones at the same timestamp', () => {
+    const points = [pt(0, 90, 0), pt(1000, 90, 0), pt(1000, -99, 0), pt(1000, 90, 0), pt(2000, 90, 0)]
+    render(<ComparisonChart sessions={[session('repeat', points), b]} dataKey="coolantC" label="Coolant" />)
+    expect(seen.data.filter((r) => r.t === 50).map((r) => r.s0)).toEqual([90, null, 90])
+    expect(seen.data.every((r) => r.s1 != null)).toBe(true)
+  })
+
   it('missing throttle is null; 0 % stays 0', () => {
     render(<ComparisonChart sessions={[a, b]} dataKey="throttlePct" label="Throttle" />)
     const s0 = seen.data.map((r) => r.s0)

@@ -128,3 +128,11 @@ describe('#416 ticket 7: the summary reads a long spanned run once', () => {
     expect(drawnReadings(s, xs)).toEqual([null, 10, 10, 40, null, null, 60, null])
   })
 })
+
+it('reports the actual side of the high command threshold in the Engine chart summary', () => {
+  const spec: ChartSpec = {
+    id: 'wastegate', title: 'Wastegate duty', unit: '%', xs: [0, 1], decimals: 0,
+    series: [{ key: 'wgdc', label: 'Wastegate duty', role: 'wgdc', values: [94.9981689453125, 95.001220703125] }],
+  }
+  expect(chartSummary(spec, null)).toContain('lowest <95, highest 95')
+})

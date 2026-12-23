@@ -1,0 +1,1 @@
+- **Android export schema 4** — Bookmarks show a dash for missing speed or RPM and keep measured zeros. ([#722](https://github.com/klexical/openRS_/issues/722))

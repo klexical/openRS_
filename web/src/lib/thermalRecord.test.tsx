@@ -77,6 +77,23 @@ describe('#315 parse: the block as the export holds it, nothing invented', () =>
     expect(parseThermalRecord(raw)).toEqual({ basis: 'none', reason: 'unreadable' })
   })
 
+  it('rejects missing markers in peaks, flags, drive ends and limits and keeps real zero and subzero readings', () => {
+    const record = parseThermalRecord({
+      basis: 'profile',
+      segments: [{ profile: 'street', startOffsetMs: 0, peaksC: { oil: -99, ptu: -8, coolant: 0 },
+        limits: { oil: { warnC: -99, critC: 130, flagThresholdC: 123.5 } } }],
+      sensors: { oil: { peakC: -99, peakLevel: 'CRIT' }, coolant: { peakC: 0, flagged: true,
+        flag: { readingC: -99, flagThresholdC: 115 } } },
+    })
+    expect(record.basis).toBe('profile')
+    if (record.basis !== 'profile') return
+    expect(record.segments[0].peaksC).toEqual({ ptu: -8, coolant: 0 })
+    expect(record.segments[0].limits).toEqual({})
+    expect(record.sensors.oil).toBeUndefined()
+    expect(record.sensors.coolant).toMatchObject({ peakC: 0, flag: null })
+    expect(parseThermalRecord({ basis: 'legacy', sensors: { oil: { driveEndC: -99 } } })).toEqual({ basis: 'none', reason: 'unreadable' })
+  })
+
   it('a value that is not a finite number is left out, never read as 0', () => {
     const r = parseThermalRecord({
       basis: 'profile', flagged: true,

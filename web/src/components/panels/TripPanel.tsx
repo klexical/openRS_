@@ -1,3 +1,4 @@
+import { OilPtuNote } from '../ui/OilPtuNote'
 import { useMemo } from 'react'
 import { useCurrentDrive } from '../../store'
 import { TRIP_WHOLE_DRIVE_ONLY } from '../../lib/rangeSummary'
@@ -15,7 +16,7 @@ import { ThermalRecordCard } from '../ui/ThermalRecordCard'
 import { useUnitFormatters } from '../../lib/format'
 import { latestTpms, tripChartData as tripChartData } from '../../lib/readings'
 import { primaryBoostSource, pressureSeries, sourceName } from '../../lib/boost'
-import { convertBoost, tirePressDecimals, unitChartRows } from '../../lib/units'
+import { convertBoost, tirePressValue, unitChartRows } from '../../lib/units'
 import { fmtDuration } from '../../lib/format'
 import { colors, chartColors } from '../../styles/tokens'
 
@@ -73,15 +74,17 @@ export function TripPanel() {
   const thermalRecord = trip.profile?.thermalRecord
 
   const fmtTime = (sec: number) => {
-    const m = Math.floor(sec / 60)
-    const s = Math.round(sec % 60)
+    // Round the elapsed time once so the last half-second carries into the next minute.
+    const total = Math.round(sec)
+    const m = Math.floor(total / 60)
+    const s = total % 60
     return `${m}:${s.toString().padStart(2, '0')}`
   }
 
   // Check data availability
   const hasThrottle = points.some((p) => p.throttlePct >= 0)
-  const hasTpmsPress = points.some((p) => p.tirePressLF >= 0 || p.tirePressRF >= 0)
-  const hasTpmsTemp = points.some((p) => p.tireTempLF > -90 || p.tireTempRF > -90)
+  const hasTpmsPress = tpmsData && [tpmsData.pressLF, tpmsData.pressRF, tpmsData.pressLR, tpmsData.pressRR].some((v) => v >= 0)
+  const hasTpmsTemp = tpmsData && [tpmsData.tempLF, tpmsData.tempRF, tpmsData.tempLR, tpmsData.tempRR].some((v) => v > -90)
   const hasBrake = points.some((p) => (p.brakePressure ?? 0) > 0)
   const hasSteering = points.some((p) => p.steeringAngle != null && p.steeringAngle !== 0)
   const hasLongG = points.some((p) => p.longG != null && p.longG !== 0)
@@ -104,6 +107,7 @@ export function TripPanel() {
         <p className="text-xs font-mono text-mid">{MORE_CHARTS_NOTE}</p>
       </div>
 
+      <OilPtuNote trip={trip} />
       <SectionLabel>Drive Modes</SectionLabel>
       <ModeTimeline points={points} canonicalTimeline={trip.canonicalModeTimeline} />
 
@@ -121,6 +125,11 @@ export function TripPanel() {
       {!range && thermalRecord && (
         <>
           <SectionLabel>Thermal Record</SectionLabel>
+          {trip.summary.oilPtuMapping === 'unverified' && thermalRecord.basis !== 'none' && (
+            <p className="text-xs font-mono text-mid">
+              This record uses the saved profile’s labels. Its oil and PTU limits and peaks cannot be matched to the recorded points.
+            </p>
+          )}
           <ThermalRecordCard record={thermalRecord} progression={trip.thermalProgression} />
         </>
       )}
@@ -238,7 +247,7 @@ export function TripPanel() {
       {!range && tpmsData && (
         <>
           <SectionLabel>TPMS</SectionLabel>
-          <TpmsSummaryCard data={tpmsData} />
+          <TpmsSummaryCard data={tpmsData} unitSystem={fmt.unitSystem} tirePressUnit={fmt.tirePressUnit} />
         </>
       )}
 
@@ -254,7 +263,8 @@ export function TripPanel() {
               { key: 'tirePressRR', label: 'RR', color: chartColors[3] },
             ]}
             xFormatter={fmtTime}
-            yFormatter={(v) => v.toFixed(tirePressDecimals(fmt.tirePressUnit))}
+            yFormatter={(v) => tirePressValue(v, fmt.tirePressUnit)}
+            valueFormatter={(v) => `${tirePressValue(v, fmt.tirePressUnit)} ${fmt.tirePressUnit}`}
             height={200}
             syncId={syncId}
             {...rangeProps}
@@ -275,6 +285,7 @@ export function TripPanel() {
             ]}
             xFormatter={fmtTime}
             yFormatter={(v) => `${v}°`}
+            valueFormatter={(v) => `${Math.round(v)}${fmt.tempUnit}`}
             height={200}
             syncId={syncId}
             {...rangeProps}
@@ -299,7 +310,7 @@ export function TripPanel() {
       <SectionLabel>G-Force vs Speed</SectionLabel>
       <GForceScatter points={points} />
 
-      <SectionLabel>Thermal Soak</SectionLabel>
+      <SectionLabel>Thermal Soak ({fmt.tempUnit})</SectionLabel>
       <TempStackChart points={points} syncId={syncId} />
 
       <SectionLabel>RPM Distribution</SectionLabel>
@@ -342,8 +353,8 @@ export function TripPanel() {
                     <tr key={i} className="border-t border-brd hover:bg-surf3/50">
                       <td className="px-3 py-1.5 text-dim">{bm.relMs != null ? fmtDuration(bm.relMs) : '—'}</td>
                       <td className="px-3 py-1.5" style={{ color: '#E040FB' }}>{bm.label || `#${i + 1} (no text)`}</td>
-                      <td className="px-3 py-1.5 text-frost">{fmt.speed(bm.speedKph)}</td>
-                      <td className="px-3 py-1.5 text-frost">{bm.rpm}</td>
+                      <td className="px-3 py-1.5 text-frost">{bm.speedKph == null ? '—' : fmt.speed(bm.speedKph)}</td>
+                      <td className="px-3 py-1.5 text-frost">{bm.rpm ?? '—'}</td>
                       <td className="px-3 py-1.5 text-frost">{bm.boostPsi != null ? fmt.boost(bm.boostPsi) : '—'}</td>
                     </tr>
                   ))}

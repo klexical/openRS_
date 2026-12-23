@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import JSZip from 'jszip'
 import { importZip } from './import'
+import { sessionCsv } from './export'
 import { tempReading, pctReading, numReading, tripChartData, tempStackData, latestTpms } from './readings'
 import { TpmsSummaryCard } from '../components/ui/TpmsSummaryCard'
 import type { TripPoint } from '../types/session'
@@ -72,6 +74,36 @@ describe('chart readings: missing → gap (null), genuine zero → 0', () => {
 })
 
 describe('TPMS summary', () => {
+  it('skips non-finite and missing cells without losing a genuine zero or a previous reading', () => {
+    expect(latestTpms([pt({ tirePressLF: Infinity, tireTempRR: Infinity })])).toBeNull()
+    expect(latestTpms([pt({ tirePressLR: 0, tireTempRF: 0, tireTempRR: -15 }),
+      pt({ tirePressLR: Infinity, tireTempRF: Infinity, tireTempRR: null as unknown as number })]))
+      .toMatchObject({ pressLR: 0, tempRF: 0, tempRR: -15 })
+  })
+
+  it('keeps exact readings and empty gaps through Android ZIP, Sapphire CSV and reimport', async () => {
+    async function read(text: string) {
+      const zip = new JSZip()
+      zip.file('drive_20990101_000000.csv', text)
+      return (await importZip(new File([await zip.generateAsync({ type: 'blob' })], 'tyres.zip'))).trip!
+    }
+    const csv = [
+      'timestamp_ms,lat,lng,rpm,speed_kph,tire_press_lf_psi,tire_press_rf_psi,tire_press_lr_psi,tire_press_rr_psi,tire_temp_lf_c,tire_temp_rf_c,tire_temp_lr_c,tire_temp_rr_c',
+      '1700000000000,,,2000,10,33.95,0,,-1,0,-12,,25',
+      '1700000001000,,,2100,11,35junk,Infinity,36.05,,25C,Infinity,-99,',
+    ].join('\n')
+    const trip = await read(csv)
+    expect(trip.points[1]).toMatchObject({ tirePressLF: -1, tirePressRF: -1, tireTempLF: -99, tireTempRF: -99 })
+    const out = sessionCsv(trip)
+    const [keys, first, second] = out.split('\n').map((line) => line.split(','))
+    const values = (row: string[]) => keys.flatMap((k, i) => k.startsWith('tire') ? [row[i]] : [])
+    expect(values(first)).toEqual(['33.95', '0', '', '', '0', '-12', '', '25'])
+    expect(values(second)).toEqual(['', '', '36.05', '', '', '', '', ''])
+    expect(latestTpms((await read(out)).points)).toEqual({
+      pressLF: 33.95, pressRF: 0, pressLR: 36.05, pressRR: -1, tempLF: 0, tempRF: -12, tempLR: -99, tempRR: 25,
+    })
+  })
+
   it('takes each corner\'s latest reading independently; never-reported corners stay missing', () => {
     const t = latestTpms([
       pt({ tirePressLF: 31, tireTempLF: 20, tirePressRR: 30 }),
@@ -84,7 +116,7 @@ describe('TPMS summary', () => {
   })
 
   it('the card shows "—" for a corner that never reported, not 0 PSI', () => {
-    const { container } = render(<TpmsSummaryCard data={latestTpms([pt({ tirePressLF: 32.4, tireTempLF: 21 })])!} />)
+    const { container } = render(<TpmsSummaryCard unitSystem="metric" tirePressUnit="PSI" data={latestTpms([pt({ tirePressLF: 32.4, tireTempLF: 21 })])!} />)
     const cells = [...container.firstElementChild!.firstElementChild!.children].map((d) => d.textContent)
     expect(cells).toEqual(['LF32.4PSI21°C', 'RF—PSI—', 'LR—PSI—', 'RR—PSI—'])
   })

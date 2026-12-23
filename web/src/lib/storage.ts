@@ -11,6 +11,7 @@
 import { openDB, type IDBPDatabase, type IDBPTransaction } from 'idb'
 import { sha256Hex } from './sha256'
 import type { DiagnosticData, DtcEntry, Session, TripData, TripSummary } from '../types/session'
+import { comparableOil, pointProgression } from './oilPtuMapping'
 import type { ThermalRecord } from './thermalRecord'
 
 /**
@@ -22,10 +23,7 @@ export type CauseState = 'found' | 'none' | 'not-checked'
 export interface WarningCauses {
   faultCodes: CauseState
   recordingGaps: CauseState
-  /**
-   * Found when the drive's own knock table has a row with retard; otherwise not checked, never none: the app writes the
-   * table only when it caught an event, and its knock reading is not yet confirmed on a car (#337; owner, 2026-11-29).
-   */
+  /** Only old stored metadata can carry 'found'. Legacy samples have no confirmed event mapping (#824). */
   knockEvents: 'found' | 'not-checked'
   /**
    * From the drive's thermal record (#416 ticket 8): a sensor's peak at its critical limit is found. "none" speaks only
@@ -35,7 +33,7 @@ export interface WarningCauses {
 }
 
 /** The rule the stored [WarningCauses] were worked out by; a record below it is filled in by [fillWarnings]. */
-export const WARNINGS_VERSION = 2
+export const WARNINGS_VERSION = 3
 
 /** The small record per drive (or drive-less session): everything but the points and the diagnostic log. */
 export type DriveRecord = Omit<Session, 'trip' | 'diagnostics'> & {
@@ -302,7 +300,7 @@ function warningCauses(s: Session, trip: TripData | null, diagnostics: Diagnosti
   // A saved drive exported with a later session: that session's scan and log say nothing about this drive
   if (s.savedDrive === true) {
     return { faultCodes: 'not-checked', recordingGaps: 'not-checked',
-      knockEvents: (trip?.knockEvents ?? []).some((e) => e.krDeg > 0) ? 'found' : 'not-checked',
+      knockEvents: 'not-checked',
       criticalTemperatures: criticalTemperatures(trip?.profile?.thermalRecord) }
   }
   const codes = diagnostics?.dtcResults ?? []
@@ -314,8 +312,7 @@ function warningCauses(s: Session, trip: TripData | null, diagnostics: Diagnosti
   const recordingGaps: CauseState = !hasSessionLog(diagnostics) ? 'not-checked'
     : diagnostics!.sessionEvents.some((e) => String(e.type).toUpperCase() === 'REC_GAP' && DISCONNECTED_GAP.test(e.message))
       ? 'found' : 'none'
-  const knockEvents = (trip?.knockEvents ?? []).some((e) => e.krDeg > 0) ? 'found' : 'not-checked'
-  return { faultCodes, recordingGaps, knockEvents, criticalTemperatures: criticalTemperatures(trip?.profile?.thermalRecord) }
+  return { faultCodes, recordingGaps, knockEvents: 'not-checked', criticalTemperatures: criticalTemperatures(trip?.profile?.thermalRecord) }
 }
 
 /**
@@ -393,10 +390,18 @@ export function toDriveRecord(session: Session): DriveRecord {
   return split(session).drive
 }
 
+// Suppress the old marker on first paint and on edits even if background migration fails.
+function withoutKnockWarning(d: DriveRecord): DriveRecord {
+  if (d.warnings?.knockEvents !== 'found') return d
+  const warnings: WarningCauses = { ...d.warnings, knockEvents: 'not-checked' }
+  return { ...d, warnings, hasWarnings: Object.values(warnings).includes('found') }
+}
+
 /** Every stored drive's small record; reads no points and no log. */
 export async function listDrives(): Promise<DriveRecord[]> {
   const db = await getDb()
-  return db.getAll(DRIVES) as Promise<DriveRecord[]>
+  const records = await db.getAll(DRIVES) as DriveRecord[]
+  return records.map(withoutKnockWarning)
 }
 
 /** One drive with its points and log, as a session; null when it is not stored. */
@@ -505,7 +510,14 @@ async function fillIn(tx: IDBPTransaction<unknown, string[], 'readwrite'>, id: s
 
   let trip = storedTrip
   if (storedTrip && incoming.trip && !storedTrip.profile && incoming.trip.profile) {
+    // The duplicate key omits temperatures. A later profile must never relabel the original points (#229).
     trip = { ...incoming.trip, points: storedTrip.points }
+    if (!comparableOil([storedTrip.summary.oilPtuMapping, incoming.trip.summary.oilPtuMapping])) {
+      trip.summary = { ...trip.summary, oilPtuMapping: 'unverified', peakOilTempC: storedTrip.summary.peakOilTempC }
+      trip.thermalProgression = pointProgression(incoming.trip.profile.thermalProgression, 'unverified')
+    }
+    // A newer export may omit the table or exclude withdrawn 03EF rows. Keep the original evidence.
+    if (storedTrip.knockEvents?.length) trip.knockEvents = storedTrip.knockEvents
     filled.push('profile')
   }
   const logFill = !hasSessionLog(storedDiag) && hasSessionLog(inDiag)
@@ -544,7 +556,7 @@ async function updateDrive(id: string, change: (d: DriveRecord) => DriveRecord):
   const tx = db.transaction(DRIVES, 'readwrite')
   const d = (await tx.store.get(id)) as DriveRecord | undefined
   if (!d) { await tx.done; return null }
-  const next = change(d)
+  const next = change(withoutKnockWarning(d))
   await tx.store.put(next)
   await tx.done
   return next
@@ -586,9 +598,15 @@ export async function fillWarnings(id: string): Promise<DriveRecord | null> {
   const drives = tx.objectStore(DRIVES)
   const stored = (await drives.get(id)) as DriveRecord | undefined
   if (!stored || (stored.warningsVersion ?? 0) >= WARNINGS_VERSION) { await tx.done; return null }
-  const trip = ((await tx.objectStore(POINTS).get(id)) as { trip: TripData | null } | undefined)?.trip ?? null
-  const diagnostics = ((await tx.objectStore(DIAGNOSTICS).get(id)) as { diagnostics: DiagnosticData | null } | undefined)?.diagnostics ?? null
-  const next = split(rebuildSession(stored, trip, diagnostics)).drive
+  let next: DriveRecord
+  if (stored.warningsVersion === 2 && stored.warnings) {
+    // v2 already classified codes, link gaps and temperatures. No need to read or rewrite raw samples.
+    next = { ...withoutKnockWarning(stored), warningsVersion: WARNINGS_VERSION }
+  } else {
+    const trip = ((await tx.objectStore(POINTS).get(id)) as { trip: TripData | null } | undefined)?.trip ?? null
+    const diagnostics = ((await tx.objectStore(DIAGNOSTICS).get(id)) as { diagnostics: DiagnosticData | null } | undefined)?.diagnostics ?? null
+    next = split(rebuildSession(stored, trip, diagnostics)).drive
+  }
   try {
     await drives.put(next)
   } catch (err) {

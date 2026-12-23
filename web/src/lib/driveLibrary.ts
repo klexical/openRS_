@@ -29,9 +29,8 @@ export async function loadList(): Promise<void> {
 }
 
 /**
- * The background pass (#416 ticket 8): each drive stored before knock events and critical temperatures were causes gets
- * them worked out from its stored points, one drive per task so the page never waits, and mirrored into the list as it
- * lands. A failure stops the pass and changes nothing more (the drive keeps "not checked"); the next start tries again.
+ * Refresh older warning records one drive per task and mirror the results into the list.
+ * On failure the next startup retries. The initial list already excludes unverified knock.
  */
 async function fillStoredWarnings(drives: DriveRecord[]): Promise<void> {
   for (const d of drives) {

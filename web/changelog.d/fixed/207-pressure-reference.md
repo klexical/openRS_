@@ -1,0 +1,1 @@
+- **Inlet pressure** — Label inlet pressure peaks as TIP, use the peak sample’s pressure reference, and ignore invalid barometer readings. ([#207](https://github.com/klexical/openRS_/issues/207))

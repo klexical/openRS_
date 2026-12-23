@@ -1,6 +1,11 @@
 import type { TripPoint, PeakEvent } from '../types/session'
 import { convertBoost, type BoostUnit } from './units'
 
+/** Same absolute kPa bounds as Android BoostRule. Check saved drives as well as new imports. */
+export function measuredBaro(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value >= 60 && value <= 115 ? value : null
+}
+
 // Boost provenance (#207), as the Android export records it. Three different measurements:
 //   MANIFOLD — manifold boost, as a boost / vacuum gauge reads it (#846, policy boost-v4-manifold): HS-CAN 0x0F8 byte 5
 //              above 0, vacuum from MAP 0xF40B − measured baro (negative values are vacuum). Shown as BOOST

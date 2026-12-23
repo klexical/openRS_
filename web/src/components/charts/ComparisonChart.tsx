@@ -1,10 +1,12 @@
+import { isolatedTemperatureDot } from './isolatedTemperatureDot'
 import { useMemo, useState, useCallback } from 'react'
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend,
 } from 'recharts'
 import { colors, chartColors } from '../../styles/tokens'
 import type { Session } from '../../types/session'
-import { normalizePoints, resampleNormalized, sessionShortName } from '../../lib/compare'
+import { convertTemp, type UnitSystem } from '../../lib/units'
+import { normalizePoints, overlayTimes, resampleNormalized, sessionShortName } from '../../lib/compare'
 
 /** Resample resolution for the overlay (0..100 % of each session). */
 const BINS = 200
@@ -17,10 +19,11 @@ interface ComparisonChartProps {
   dataKey: 'rpm' | 'boostPsi' | 'speedKph' | 'coolantC' | 'oilTempC' | 'latG' | 'longG' | 'throttlePct' | 'brakePressure' | 'steeringAngle'
   label: string
   yFormatter?: (v: number) => string
+  unitSystem?: UnitSystem
   height?: number
 }
 
-export function ComparisonChart({ sessions, dataKey, label, yFormatter, height = 200 }: ComparisonChartProps) {
+export function ComparisonChart({ sessions, dataKey, label, yFormatter, unitSystem = 'metric', height = 200 }: ComparisonChartProps) {
   const [hidden, setHidden] = useState<Set<string>>(new Set())
 
   const handleLegendClick = useCallback((key: string) => {
@@ -32,22 +35,23 @@ export function ComparisonChart({ sessions, dataKey, label, yFormatter, height =
     })
   }, [])
 
-  // Resample once per session set (main e9cd565) — switching the metric (RPM → boost → speed) then only
-  // projects the cached bins instead of re-resampling every trip.
-  const resampled = useMemo(() => sessions.map((s) => {
-    const pts = s.trip?.points
-    if (!pts || pts.length < 2) return []
-    return resampleNormalized(normalizePoints(pts), BINS)
-  }), [sessions])
+  const temperature = dataKey === 'oilTempC' || dataKey === 'coolantC' ? dataKey : undefined
+  const { times, resampled } = useMemo(() => {
+    const series = sessions.map((s) => normalizePoints(s.trip?.points ?? []))
+    const times = overlayTimes(series, BINS, temperature)
+    return { times, resampled: series.map((pts) => resampleNormalized(pts, times)) }
+  }, [sessions, temperature])
 
   // Build merged data: each row has { t, s0, s1, ... } for dataKey; a missing reading stays null → a gap
   const { chartData, seriesInfo } = useMemo(() => {
     const rows: Record<string, number | null>[] = []
-    for (let i = 0; i < BINS; i++) {
-      const row: Record<string, number | null> = { t: i / (BINS - 1) * 100 } // 0..100%
+    for (let i = 0; i < times.length; i++) {
+      const row: Record<string, number | null> = { t: times[i] * 100 } // 0..100%
       resampled.forEach((pts, si) => {
         if (pts[i]) {
-          row[`s${si}`] = pts[i][dataKey]
+          const value = pts[i][dataKey]
+          row[`s${si}`] = value != null && (dataKey === 'oilTempC' || dataKey === 'coolantC')
+            ? convertTemp(value, unitSystem) : value
         }
       })
       rows.push(row)
@@ -60,7 +64,7 @@ export function ComparisonChart({ sessions, dataKey, label, yFormatter, height =
     }))
 
     return { chartData: rows, seriesInfo: info }
-  }, [resampled, sessions, dataKey])
+  }, [times, resampled, sessions, dataKey, unitSystem])
 
   if (chartData.length === 0) return null
 
@@ -72,6 +76,8 @@ export function ComparisonChart({ sessions, dataKey, label, yFormatter, height =
           <CartesianGrid strokeDasharray="3 3" stroke={colors.brd} />
           <XAxis
             dataKey="t"
+            type="number"
+            domain={[0, 100]}
             tick={{ fill: colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
             tickFormatter={(v) => `${Math.round(v)}%`}
             stroke={colors.brd}
@@ -119,7 +125,7 @@ export function ComparisonChart({ sessions, dataKey, label, yFormatter, height =
               name={s.label}
               stroke={s.color}
               strokeWidth={1.5}
-              dot={false}
+              dot={temperature ? isolatedTemperatureDot : false}
               isAnimationActive={false}
               hide={hidden.has(s.key)}
             />

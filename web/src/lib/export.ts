@@ -1,4 +1,6 @@
-import type { Session, TripPoint } from '../types/session'
+import type { Session, TripData, TripPoint } from '../types/session'
+import { readOilPtuMapping } from './oilPtuMapping'
+import { pctReading, tempReading } from './readings'
 
 /** Trigger a browser download of a Blob. */
 function downloadBlob(blob: Blob, filename: string) {
@@ -34,17 +36,26 @@ function escapeCsv(v: unknown): string {
   return s
 }
 
-/** Export a session's trip data as CSV. */
-export function exportSessionCsv(session: Session) {
-  const points = session.trip?.points
-  if (!points || points.length === 0) return
-
-  const rows = [CSV_HEADERS.join(',')]
+export function sessionCsv({ points, summary }: TripData): string {
+  const mapping = readOilPtuMapping(summary.oilPtuMapping) ?? 'not_recorded'
+  const rows = [[...CSV_HEADERS, 'oilPtuMapping'].join(',')]
   for (const p of points) {
-    rows.push(CSV_HEADERS.map((k) => escapeCsv(p[k])).join(','))
+    const cells = CSV_HEADERS.map((k) => {
+      if (k === 'oilTempC' || k === 'coolantC' || k === 'ptuTempC' || k === 'rduTempC') return escapeCsv(tempReading(p[k]))
+      if (k === 'tirePressLF' || k === 'tirePressRF' || k === 'tirePressLR' || k === 'tirePressRR') return escapeCsv(pctReading(p[k]))
+      if (k === 'tireTempLF' || k === 'tireTempRF' || k === 'tireTempLR' || k === 'tireTempRR') return escapeCsv(tempReading(p[k]))
+      return escapeCsv(p[k])
+    })
+    rows.push([...cells, mapping].join(','))
   }
 
-  const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' })
+  return rows.join('\n')
+}
+
+/** Export a session's trip data as CSV. */
+export function exportSessionCsv(session: Session) {
+  if (!session.trip?.points.length) return
+  const blob = new Blob([sessionCsv(session.trip)], { type: 'text/csv;charset=utf-8' })
   const safeName = session.name.replace(/[^a-zA-Z0-9_-]/g, '_')
   downloadBlob(blob, `${safeName}_trip.csv`)
 }

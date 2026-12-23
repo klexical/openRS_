@@ -128,6 +128,8 @@ describe('tire pressure', () => {
 
   it('fmtTirePress formats correctly', () => {
     expect(fmtTirePress(35, 'PSI')).toBe('35.0 PSI')
+    expect(fmtTirePress(33.95, 'PSI')).toBe('33.95 PSI')
+    expect(fmtTirePress(Infinity, 'bar')).toBe('—')
   })
 })
 

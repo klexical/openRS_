@@ -92,6 +92,67 @@ describe('legacy export (no field)', () => {
 })
 
 describe('current export', () => {
+  it.each([10.4, undefined])('uses the schema 4 span average %s without dividing by the full track', async avg => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '4')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    profile.drive = { ...profile.drive, distanceKm: 100, fuelSpanKm: 10, fuelUsedL: 1.04, avgFuelL100km: avg }
+    files[name] = JSON.stringify(profile)
+    const s = await importZip(await file(files))
+    expect(s.trip?.summary.avgFuelEconomy).toBe(avg ?? 0)
+  })
+
+  it('a historical drive re-exported by schema 4 keeps its distance basis', async () => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '4')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    profile.drive = { ...profile.drive, distanceKm: 10, fuelUsedL: 1.04, avgFuelL100km: 5.2 }
+    files[name] = JSON.stringify(profile)
+    const s = await importZip(await file(files))
+    expect(s.trip?.summary.avgFuelEconomy).toBeCloseTo(10.4)
+  })
+
+  it('keeps missing and invalid bookmark readings distinct from measured zero', async () => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '4')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const bookmarks = [{ speedKph: null, rpm: null }, {}, { speedKph: -1, rpm: -1 }, { speedKph: 0, rpm: 0 }]
+    files[name] = JSON.stringify({ ...JSON.parse(files[name]), bookmarks })
+    const s = await importZip(await file(files))
+    expect(s.trip?.bookmarks?.map(b => [b.speedKph, b.rpm])).toEqual([
+      [null, null], [null, null], [null, null], [0, 0],
+    ])
+  })
+
+  it.each([
+    [2, { ignCorrCyl4: 2 }],
+    [3, { pcm03EfRaw: 0xfc00 }],
+  ] as const)('schema %i diagnostic values never create a drive knock event (#222)', async (version, state) => {
+    const files = dirFiles(CURRENT_DIAG)
+    const name = Object.keys(files).find(n => n.startsWith('diagnostic_detail_'))!
+    const detail = { ...JSON.parse(files[name]), exportSchemaVersion: version, vehicleState: state }
+    const drive = withManifestVersion(dirFiles(LEGACY_DRIVE), String(version))
+    const s = await importZip(await file({ ...drive, [name]: JSON.stringify(detail) }))
+    expect(s.meta.exportSchemaVersion).toBe(version)
+    expect(exportSchemaNote(version)).toBeNull()
+    expect(s.diagnostics).toBeTruthy()
+    expect(s.trip?.points.length).toBeGreaterThan(0)
+    expect(s.trip?.knockEvents).toBeUndefined()
+  })
+
+
+  it('accepts a schema 5 sweep with unknown duty and reads measured zero separately from missing launch RPM', async () => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '5')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    profile.boostSweep = { maxWgdcPct: null, wgdcSaturated: null, loadedSamples: 1 }
+    profile.perfRuns = [{ type: '0-60', timeMs: 4120, launchRpm: 0 }, { type: '0-60', timeMs: 4170 }]
+    files[name] = JSON.stringify(profile)
+    const session = await importZip(await file(files))
+    expect(session.meta.exportSchemaVersion).toBe(5)
+    expect(exportSchemaNote(session.meta.exportSchemaVersion)).toBeNull()
+    expect(session.trip?.perfRuns?.map(r => r.launchRpm)).toEqual([0, undefined])
+  })
+
   it('as the app writes it: recorded from the manifest, no note, diagnostics parsed', async () => {
     const files = dirFiles(CURRENT_DIAG)
     expect(JSON.parse(files['manifest.json']).exportSchemaVersion).toBe(KNOWN_EXPORT_SCHEMA_VERSION)

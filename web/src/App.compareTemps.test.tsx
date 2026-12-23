@@ -90,9 +90,22 @@ describe('#414: Compare and a drive without coolant or oil readings', () => {
     expect(document.body.textContent).not.toMatch(/-99/)
   })
 
+  it('keeps coolant but neither overlays oil nor calculates its difference for incompatible assignments', async () => {
+    const a = drive('a', 1, 90, 101)
+    const b = drive('b', 2, 92, 104)
+    b.trip!.summary.oilPtuMapping = '0f8-oil-b7-ptu-b1'
+    await comparing([a, b], ['b', 'a'])
+    expect(screen.getByText('Peak Coolant')).toBeInTheDocument()
+    expect(screen.queryByText('Peak Oil')).toBeNull()
+    expect(screen.getByText(/Oil comparison unavailable/)).toBeInTheDocument()
+    expect(screen.queryByText('Oil Temperature Overlay')).toBeNull()
+  })
+
   it('two drives with real peaks keep both figures', async () => {
+
     await comparing([drive('a', 1, 90, 101), drive('b', 2, 92, 104)], ['b', 'a'])
     expect(screen.getByText('Peak Coolant')).toBeInTheDocument()
     expect(screen.getByText('Peak Oil')).toBeInTheDocument()
+    expect(screen.getByText(/Oil and PTU mapping unavailable/)).toBeInTheDocument()
   })
 })

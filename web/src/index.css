@@ -320,6 +320,8 @@
 }
 
 /* #416 ticket 5: a drive's page, the fixed top (route map and range strip) and the charts drawn by components/chart/ */
+/* Allow the embedded plots to shrink before ResizeObserver redraws their canvases. */
+.look-a .a-top, .look-a .a-charts { grid-template-columns: minmax(0, 1fr); }
 .look-a .a-top { position: sticky; top: 0; z-index: 20; background: var(--a-bg); padding: 8px 0 6px; display: grid; gap: 6px; }
 .look-a .a-strip-plot { width: 100%; touch-action: none; border: 1px solid var(--a-brd2); border-radius: 8px; overflow: hidden; cursor: crosshair; }
 .look-a .a-strip-plot:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

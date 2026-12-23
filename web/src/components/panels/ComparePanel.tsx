@@ -6,16 +6,18 @@ import { SectionLabel } from '../ui/SectionLabel'
 import { DeltaCard } from '../ui/DeltaCard'
 import { ComparisonChart } from '../charts/ComparisonChart'
 import { GpsMap } from '../charts/GpsMap'
+import { comparableOil, oilPtuNote } from '../../lib/oilPtuMapping'
 import { compareCards, overlayBoostSource } from '../../lib/compare'
 import { boostLabel } from '../../lib/boost'
 import { estimateSuffix } from '../../lib/distance'
-import { fmtDateShort } from '../../lib/format'
+import { fmtDateShort, useUnitFormatters } from '../../lib/format'
 import { colors, chartColors } from '../../styles/tokens'
 
 const SESSION_COLORS = [chartColors[0], chartColors[1], chartColors[2], chartColors[4]]
 
 export function ComparePanel() {
   // ── Hooks (must run on every render path — keep above any early return) ──
+  const fmt = useUnitFormatters()
   const sessions = useStore((s) => s.drives)
   const compareIds = useStore((s) => s.compareSessionIds)
   const compareSessions = useCompareSessions()
@@ -30,6 +32,8 @@ export function ComparePanel() {
   // the drives that did open, in ticked order: the first of them is the base (#416 ticket 3)
   const hasEnough = compareSessions.length >= 2
   const baseSession = compareSessions[0]
+  const oilMappings = compareSessions.map((s) => s.trip?.summary.oilPtuMapping)
+  const overlayOil = comparableOil(oilMappings)
   const firstTickedFailed = compareIds.length > 0 && failedIds.includes(compareIds[0])
   // the picker's places follow the comparison: a ticked drive that did not open has none, nor one no longer stored here
   // (#416 ticket 3), so the base is the first that did
@@ -41,9 +45,9 @@ export function ComparePanel() {
     if (!hasEnough || !baseSession?.trip) return []
     return compareSessions.slice(1).map((s) => {
       if (!s.trip) return []
-      return compareCards(baseSession.trip!, s.trip)
+      return compareCards(baseSession.trip!, s.trip, fmt.unitSystem)
     })
-  }, [compareSessions, hasEnough, baseSession])
+  }, [compareSessions, hasEnough, baseSession, fmt.unitSystem])
 
   // ── Early returns (after all hooks) ──
   if (eligibleSessions.length < 2) {
@@ -132,6 +136,11 @@ export function ComparePanel() {
       {/* Comparison results */}
       {hasEnough && (
         <>
+          {!overlayOil ? (
+            <p className="text-sm font-mono text-mid">Oil comparison unavailable across different or unverified oil and PTU mappings. Only matching drives can show an oil difference.</p>
+          ) : oilPtuNote(oilMappings[0]) && (
+            <p className="text-sm font-mono text-mid">{oilPtuNote(oilMappings[0])}</p>
+          )}
           {/* KPI Deltas — show comparison against baseline */}
           {allDeltas.map((deltas, ci) => (
             <div key={ci}>
@@ -187,17 +196,21 @@ export function ComparePanel() {
           <ComparisonChart
             sessions={compareSessions}
             dataKey="coolantC"
-            label="Coolant (°C)"
+            unitSystem={fmt.unitSystem}
+            label={`Coolant (${fmt.tempUnit})`}
             yFormatter={(v) => `${v.toFixed(0)}°`}
           />
 
-          <SectionLabel>Oil Temperature Overlay</SectionLabel>
-          <ComparisonChart
-            sessions={compareSessions}
-            dataKey="oilTempC"
-            label="Oil (°C)"
-            yFormatter={(v) => `${v.toFixed(0)}°`}
-          />
+          {overlayOil && <>
+            <SectionLabel>Oil Temperature Overlay</SectionLabel>
+            <ComparisonChart
+              sessions={compareSessions}
+              dataKey="oilTempC"
+              unitSystem={fmt.unitSystem}
+              label={`Oil (${fmt.tempUnit})`}
+              yFormatter={(v) => `${v.toFixed(0)}°`}
+            />
+          </>}
 
           {/* T4C: Extended comparison charts */}
           <SectionLabel>Longitudinal G Overlay</SectionLabel>

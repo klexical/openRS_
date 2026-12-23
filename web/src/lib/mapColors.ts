@@ -1,7 +1,7 @@
 import type { TripPoint } from '../types/session'
 import { colors } from '../styles/tokens'
 import { boostFor, type BoostSource } from './boost'
-import { convertBoost, type BoostUnit } from './units'
+import { convertBoost, convertTemp, tempUnit, type BoostUnit, type UnitSystem } from './units'
 
 /**
  * Color modes for the GPS map polyline — mirrors Android DriveMap.kt ColorMode.
@@ -62,6 +62,7 @@ export function pointColor(point: TripPoint, mode: ColorMode, boostSource: Boost
       return colors.orange
 
     case 'oilTemp':
+      if (!Number.isFinite(point.oilTempC) || point.oilTempC <= -90) return colors.dim
       if (point.oilTempC < 0) return colors.cyan
       if (point.oilTempC < 90) return colors.ok
       if (point.oilTempC < 110) return colors.warn
@@ -70,7 +71,7 @@ export function pointColor(point: TripPoint, mode: ColorMode, boostSource: Boost
 }
 
 /** Legend entries for the given color mode (label + color pairs). */
-export function colorLegend(mode: ColorMode, boostUnit: BoostUnit = 'PSI'): { label: string; color: string }[] {
+export function colorLegend(mode: ColorMode, boostUnit: BoostUnit = 'PSI', unitSystem: UnitSystem = 'metric'): { label: string; color: string }[] {
   switch (mode) {
     case 'speed':
       return [
@@ -111,12 +112,16 @@ export function colorLegend(mode: ColorMode, boostUnit: BoostUnit = 'PSI'): { la
         { label: '0.6-0.9', color: colors.warn },
         { label: '0.9+', color: colors.orange },
       ]
-    case 'oilTemp':
+    case 'oilTemp': {
+      const unit = tempUnit(unitSystem)
+      const [low, warm, high] = [0, 90, 110].map((c) => convertTemp(c, unitSystem))
       return [
-        { label: '<90°', color: colors.ok },
-        { label: '90-110', color: colors.warn },
-        { label: '110+', color: colors.orange },
+        { label: `<${low}${unit}`, color: colors.cyan },
+        { label: `${low}–<${warm}${unit}`, color: colors.ok },
+        { label: `${warm}–<${high}${unit}`, color: colors.warn },
+        { label: `≥${high}${unit}`, color: colors.orange },
       ]
+    }
   }
 }
 

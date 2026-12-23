@@ -25,10 +25,18 @@ vi.mock('recharts', async (importOriginal) => {
   return {
     ...orig,
     ResponsiveContainer: ({ children }: { children: ReactNode }) => <>{children}</>,
+    AreaChart: ({ data, children }: { data: Record<string, number | null>[]; children: ReactNode }) => {
+      const areas = Children.toArray(children).filter((c) => isValidElement(c) && c.type === orig.Area) as ReactElement<{ stackId?: string }>[]
+      return <div data-testid="thermal-soak" data-stacked={areas.some((a) => !!a.props.stackId)} data-values={JSON.stringify(data)} />
+    },
     LineChart: ({ data, children }: { data: Record<string, number | null>[]; children: ReactNode }) => {
       const { lines, peaks } = walk(children, { lines: [], peaks: [] })
       const series = Object.fromEntries(lines.map((k) => [k, data.map((r) => r[k] ?? null)]))
-      return <div data-testid="line-chart" data-series={JSON.stringify(series)} data-peaks={JSON.stringify(peaks)} />
+      const axis = Children.toArray(children).find((c) => isValidElement(c) && c.type === orig.XAxis)
+      const format = isValidElement<{ tickFormatter?: (sec: number) => string }>(axis) && axis.props.tickFormatter
+      const times = format && data.map((r) => r.ts == null ? null : format(r.ts))
+      return <div data-testid="line-chart" data-series={JSON.stringify(series)} data-peaks={JSON.stringify(peaks)}
+        data-times={JSON.stringify(times)} />
     },
   }
 })
@@ -141,6 +149,50 @@ describe('#381 charts plot in the selected units', () => {
     units(IMPERIAL_BAR)
     const { container } = render(<TripPanel />)
     expect(maxAfter(container, 'Temperatures (°F)')).toBeCloseTo(212, 0)
+  })
+
+  it('Thermal Soak draws individual readings on one °F axis without adding temperatures together', () => {
+    units(IMPERIAL_BAR)
+    const { getByTestId } = render(<TripPanel />)
+    const chart = getByTestId('thermal-soak')
+    expect(chart.getAttribute('data-stacked')).toBe('false')
+    expect(JSON.parse(chart.getAttribute('data-values')!)[0]).toMatchObject({ oilTempC: 212, coolantC: 194, ptuTempC: 140 })
+  })
+
+  it('labels the last readings and converts the TPMS summary along with the charts', () => {
+    units(IMPERIAL_BAR)
+    const { container } = render(<TripPanel />)
+    expect(container.textContent).toContain('LF2.48bar86°F')
+    expect(container.textContent).toContain('Last recorded')
+    units({ unitSystem: 'metric', tirePressUnit: 'kPa' })
+    expect(container.textContent).toContain('LR248kPa30°C')
+  })
+
+  it('carries a rounded second into the next minute on both tyre charts', () => {
+    const trip = drive.trip!
+    const elapsed = [0, 59_499, 59_500, 60_001, 119_716, 120_723, 3_599_999]
+    const points = elapsed.map((ms, i) => ({ ...trip.points[i], ts: trip.points[0].ts + ms }))
+    show({ ...drive, trip: { ...trip, points } })
+    const { container } = render(<TripPanel />)
+    for (const heading of ['Tire Pressure (', 'Tire Temperature (']) {
+      expect(JSON.parse(chartAfter(container, heading).getAttribute('data-times')!))
+        .toEqual(['0:00', '0:59', '1:00', '1:00', '2:00', '2:01', '60:00'])
+    }
+  })
+
+  it('shows both charts with only rear readings, preserving gaps and a real zero', () => {
+    const trip = drive.trip!
+    const points = trip.points.slice(0, 3).map((p, i) => ({
+      ...p, tirePressLF: -1, tirePressRF: -1, tirePressLR: -1, tirePressRR: i === 1 ? 33.95 : -1,
+      tireTempLF: -99, tireTempRF: -99, tireTempLR: i === 2 ? 0 : -99, tireTempRR: -99,
+    }))
+    show({ ...drive, trip: { ...trip, points } })
+    units({ unitSystem: 'metric', tirePressUnit: 'PSI' })
+    const { container } = render(<TripPanel />)
+    expect(seriesAfter(container, 'Tire Pressure (PSI)').tirePressRR).toEqual([null, 33.95, null])
+    expect(seriesAfter(container, 'Tire Temperature (°C)').tireTempLR).toEqual([null, null, 0])
+    expect(container.textContent).toContain('RR33.95PSI—')
+    expect(container.textContent).toContain('LR—PSI0°C')
   })
 
   it('"Tire Pressure (bar)" plots bar: 36 psi → about 2.48', () => {

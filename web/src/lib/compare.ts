@@ -1,3 +1,5 @@
+import { convertTemp, tempUnit, type UnitSystem } from './units'
+import { comparableOil } from './oilPtuMapping'
 import type { Session, TripData, TripSummary, TripPoint } from '../types/session'
 import { tempReading, pctReading } from './readings'
 import { boostFor, boostLabel, primaryBoostSource, type BoostSource } from './boost'
@@ -66,8 +68,9 @@ export function computeDeltas(base: TripSummary, comp: TripSummary): KpiDelta[] 
   return kpis
     .map(({ key, label, unit, higherIsBetter, reading }) => {
       const read = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? (reading ? reading(v) : v) : null)
+      if (key === 'peakOilTempC' && !comparableOil([base.oilPtuMapping, comp.oilPtuMapping])) return null
       const card = pair(label, unit, higherIsBetter, read(base[key]), read(comp[key]))
-      return card && card.baseValue === 0 && card.compValue === 0 ? null : card
+      return card && unit !== '°C' && card.baseValue === 0 && card.compValue === 0 ? null : card
     })
     .filter((d): d is KpiDelta => d !== null)
     .concat(boostDelta(base, comp))
@@ -78,8 +81,17 @@ export function computeDeltas(base: TripSummary, comp: TripSummary): KpiDelta[] 
  * its summary's 0 is the sum of 0/0 points, so it has no distance reading here (#416). Read from
  * the points, so it holds for drives stored before as well.
  */
-export function compareCards(base: TripData, comp: TripData): KpiDelta[] {
-  return computeDeltas(withDistanceReading(base), withDistanceReading(comp))
+export function compareCards(base: TripData, comp: TripData, unitSystem: UnitSystem = 'metric'): KpiDelta[] {
+  return computeDeltas(withDistanceReading(base), withDistanceReading(comp)).map((d) => {
+    if (d.unit !== '°C') return d
+    // Neither scale has an absolute zero. Don't display a scale-dependent percentage.
+    return {
+      ...d, unit: tempUnit(unitSystem), pctChange: null,
+      baseValue: d.baseValue == null ? null : convertTemp(d.baseValue, unitSystem),
+      compValue: d.compValue == null ? null : convertTemp(d.compValue, unitSystem),
+      diff: d.diff == null || unitSystem === 'metric' ? d.diff : d.diff * 9 / 5,
+    }
+  })
 }
 function withDistanceReading(trip: TripData): TripSummary {
   return trip.points.some(hasPosition) ? trip.summary : { ...trip.summary, distanceKm: NaN }   // NaN: no reading
@@ -140,29 +152,41 @@ export function normalizePoints(points: TripPoint[]): NormalizedPoint[] {
   }))
 }
 
-/**
- * Resample normalized points to a fixed number of bins for overlay alignment.
- * Uses nearest-neighbor sampling for simplicity.
- */
-export function resampleNormalized(points: NormalizedPoint[], bins = 200): NormalizedPoint[] {
-  if (points.length === 0) return []
-  const result: NormalizedPoint[] = []
-  for (let i = 0; i < bins; i++) {
-    const targetT = i / (bins - 1)
-    let best = points[0]
-    let bestDist = Math.abs(best.t - targetT)
-    for (let j = 1; j < points.length; j++) {
-      const dist = Math.abs(points[j].t - targetT)
-      if (dist < bestDist) {
-        best = points[j]
-        bestDist = dist
-      } else {
-        break
-      }
+// Share one time axis across all drives. Retain both sides of temperature gaps shorter
+// than a grid step so neither a brief gap nor a brief valid run overwrites its neighbour.
+export function overlayTimes(series: NormalizedPoint[][], bins: number, key?: 'oilTempC' | 'coolantC'): number[] {
+  const grid = Array.from({ length: bins }, (_, i) => i / (bins - 1))
+  if (!key) return grid
+  const counts = new Map(grid.map((t) => [t, 1]))
+  for (const points of series) {
+    let count = 1
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i]
+      // Multiple samples can share a timestamp. Preserve their order, including any gap.
+      count = a.t === b.t ? count + 1 : 1
+      if (count > 1) counts.set(b.t, Math.max(count, counts.get(b.t) ?? 0))
+      if ((a[key] === null) === (b[key] === null) || b.t - a.t >= 1 / (bins - 1)) continue
+      if (!counts.has(a.t)) counts.set(a.t, 1)
+      if (!counts.has(b.t)) counts.set(b.t, 1)
     }
-    result.push({ ...best, t: targetT })
   }
-  return result
+  return [...counts].sort(([a], [b]) => a - b).flatMap(([t, n]) => Array<number>(n).fill(t))
+}
+
+/** Nearest recorded point at each increasing sample time. Walk the series once even with many gaps. */
+export function resampleNormalized(points: NormalizedPoint[], bins: number | number[] = 200): NormalizedPoint[] {
+  if (points.length === 0) return []
+  const times = typeof bins === 'number' ? overlayTimes([], bins) : bins
+  const sorted = points.some((p, i) => i > 0 && p.t < points[i - 1].t)
+    ? [...points].sort((a, b) => a.t - b.t) : points
+  let i = 0
+  return times.map((t) => {
+    while (i + 1 < sorted.length && sorted[i].t < t) i++
+    const a = sorted[i - 1], b = sorted[i]
+    const best = a && t !== b.t && Math.abs(t - a.t) <= Math.abs(b.t - t) ? a : b
+    if (b.t === t && sorted[i + 1]?.t === t) i++
+    return { ...best, t }
+  })
 }
 
 /** Get a display-friendly short name for a session. */

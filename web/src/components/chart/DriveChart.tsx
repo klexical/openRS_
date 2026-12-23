@@ -3,6 +3,7 @@
 // touching moves the cursor. Every chart carries a short text summary, and a missing value is a gap (lib/chartSpec.ts).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { chartSummary, clock, nearestIndex, readingAt, type ChartSpec } from '../../lib/chartSpec'
+import { showDuty } from '../../lib/readings'
 import { cssColor, loadEngine, ROLE_COLOR, type AlignedData, type UPlot } from './engine'
 import { spanShortGaps } from './spanShortGaps'
 import { useChartGestures } from './useChartGestures'
@@ -88,7 +89,7 @@ function Readout({ spec, cursor }: { spec: ChartSpec; cursor: number | null }) {
       <span>{clock(spec.xs[i])}</span>
       {spec.series.map((s) => {
         const v = readingAt(s, spec.xs, i)
-        return <span key={s.key}><i style={{ background: ROLE_COLOR[s.role] }} /> {s.label} {v === null ? '—' : v.toFixed(spec.decimals)}</span>
+        return <span key={s.key}><i style={{ background: ROLE_COLOR[s.role] }} /> {s.label} {v === null ? '—' : s.role === 'wgdc' ? showDuty(v) : v.toFixed(spec.decimals)}</span>
       })}
     </p>
   )

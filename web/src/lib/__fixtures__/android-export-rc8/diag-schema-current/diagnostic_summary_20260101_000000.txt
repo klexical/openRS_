@@ -1,11 +1,11 @@
 ═══════════════════════════════════════════════════════════
   openRS_ Diagnostic Report
   App       : v2.2.7-rc.8 (build 39, debug)
-  Source    : 170d9e8fb130
+  Source    : 1cc5ac39eece (uncommitted changes)
   Platform  : Android 15 (API 35)
   Generated : 20260101_000000
   Session   : 00:00:00
-  Schema    : export schema 2
+  Schema    : export schema 5
 ═══════════════════════════════════════════════════════════
 
 ─── CONNECTION ────────────────────────────────────────────

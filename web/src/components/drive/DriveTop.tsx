@@ -1,6 +1,7 @@
 // The fixed top of a drive's page (#416 ticket 5; spec #389): the route map and the strip of the whole drive, shared by
 // the views drawn on the chart engine (Overview, Engine). Both read and write the page's one range and cursor. Readings
 // (#806) keeps the strip and leaves the map out ([map] false), so its chart is on the first screen.
+import { OilPtuNote } from '../ui/OilPtuNote'
 import { useMemo } from 'react'
 import type { TripData } from '../../types/session'
 import { useStore } from '../../store'
@@ -24,6 +25,7 @@ export function DriveTop({ trip, map = true }: { trip: TripData; map?: boolean }
       {map && <GpsMap points={points} peakEvents={trip.summary.peakEvents} bookmarks={trip.bookmarks} height="clamp(140px, 26vh, 320px)"
         range={range} cursor={cursor} />}
       <RangeStrip spec={strip} spanMs={spanMs} />
+      <OilPtuNote trip={trip} />
     </div>
   )
 }

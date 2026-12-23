@@ -1,0 +1,1 @@
+- **Android export schema 3** — Sapphire accepts the new diagnostic format. The unidentified PCM 0x03EF reading stays separate from drive knock events. ([#222](https://github.com/klexical/openRS_/issues/222))
