@@ -10,7 +10,7 @@ import { BOOST_SERIES, boostKeyOf, measuredBaro } from './boost'
 import { POLLED_SPAN_MS } from './boostControl'
 import { clock } from './chartSpec'
 import { dutyReading, fuelReading, numReading, pctReading, showDuty, tempReading } from './readings'
-import type { ThermalSensor } from './thermalRecord'
+import { readThermalLimits, type ThermalSensor } from './thermalRecord'
 
 /** What a reading measures: readings of one kind share an axis. */
 export type ReadingKind = 'temp' | 'speed' | 'rpm' | 'pct' | 'boost' | 'g' | 'kpa' | 'deg' | 'brake' | 'nm'
@@ -164,7 +164,7 @@ export function limitLines(r: ReadingDef, trip: TripData, spanMs: number, u: Rea
     const start = trip.profile?.drive.startTime || t0
     const out: LimitLine[] = []
     rec.segments.forEach((s, i) => {
-      const l = s.limits[sensor]
+      const l = readThermalLimits(s.limits[sensor])
       if (!l) return
       const fromMs = Math.max(0, start + s.startOffsetMs - t0)
       const next = rec.segments[i + 1]
@@ -177,7 +177,7 @@ export function limitLines(r: ReadingDef, trip: TripData, spanMs: number, u: Rea
   }
   if (rec.basis === 'legacy') {
     const fixed = rec.sensors[sensor]?.fixedLimitC
-    return fixed == null ? [] : [{ label: `${r.label} old fixed limit`, value: toDisplay('temp', fixed, u), fromMs: 0, toMs: spanMs, kind: 'fixed' }]
+    return fixed == null || tempReading(fixed) === null ? [] : [{ label: `${r.label} old fixed limit`, value: toDisplay('temp', fixed, u), fromMs: 0, toMs: spanMs, kind: 'fixed' }]
   }
   return []
 }
@@ -188,11 +188,14 @@ export function limitsCaption(r: ReadingDef | null, trip: TripData): string {
   if (incompatibleLimits(r.thermal, trip)) return 'Oil and PTU labels are unverified. Profile limits are hidden for this reading.'
   const rec = trip.profile?.thermalRecord
   if (rec?.basis === 'profile') {
-    const names = [...new Set(rec.segments.filter((s) => s.limits[r.thermal!]).map((s) => s.profile.charAt(0).toUpperCase() + s.profile.slice(1)))]
+    const names = [...new Set(rec.segments.filter((s) => readThermalLimits(s.limits[r.thermal!])).map((s) => s.profile.charAt(0).toUpperCase() + s.profile.slice(1)))]
     if (names.length === 0) return `This drive has no saved ${r.label.toLowerCase()} limits, so none are drawn.`
     return `Dashed lines: the ${r.label.toLowerCase()} warning and critical limits saved with this drive (${names.join(', then ')} profile).`
   }
-  if (rec?.basis === 'legacy') return 'Dashed line: the old fixed limit this drive was judged against.'
+  if (rec?.basis === 'legacy') {
+    const fixed = rec.sensors[r.thermal]?.fixedLimitC
+    if (fixed != null && tempReading(fixed) !== null) return 'Dashed line: the old fixed limit this drive was judged against.'
+  }
   return 'This drive has no saved limits, so none are drawn.'
 }
 

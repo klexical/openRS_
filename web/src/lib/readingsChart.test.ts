@@ -109,6 +109,21 @@ describe('the saved limits', () => {
     expect(limitsCaption(null, t)).toBe('')
   })
 
+  it.each([METRIC, IMPERIAL])('does not draw a stored invalid threshold in %o', units => {
+    const old = trip(points, { profile: profile({ basis: 'profile', flagged: false, sensors: {}, segments: [
+      { profile: 'street', startOffsetMs: 0, peaksC: {}, limits: { oil: lim(-99, 130) } },
+      { profile: 'race', startOffsetMs: 600_000, peaksC: {}, limits: { oil: lim(100, 110) } },
+    ] }) })
+    expect(limitLines(reading('oil'), old, 1_200_000, units)).toHaveLength(2)
+    expect(limitLines(reading('oil'), old, 1_200_000, units).every(line => line.fromMs === 600_000)).toBe(true)
+    expect(limitsCaption(reading('oil'), old)).not.toContain('Street')
+    const legacy = trip(points, { profile: profile({ basis: 'legacy', flagged: false, sensors: {
+      oil: { driveEndC: 95, fixedLimitC: -99, flagThresholdC: null, flagged: false },
+    } }) })
+    expect(limitLines(reading('oil'), legacy, 1_200_000, units)).toEqual([])
+    expect(limitsCaption(reading('oil'), legacy)).toContain('none are drawn')
+  })
+
   it('a drive from before limits were saved shows its old fixed limit; a drive with no record shows none', () => {
     const legacy = trip(points, { profile: profile({ basis: 'legacy', flagged: false, sensors: { oil: { driveEndC: 95, fixedLimitC: 125, flagThresholdC: null, flagged: false } } }) })
     expect(limitLines(reading('oil'), legacy, 1_200_000, METRIC)).toEqual([{ label: 'Oil old fixed limit', value: 125, fromMs: 0, toMs: 1_200_000, kind: 'fixed' }])

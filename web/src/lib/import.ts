@@ -149,6 +149,7 @@ async function importBatchZipInner(zip: JSZip, manifest: ExportManifest | null, 
     const dtcScan = dtcTextFile(zip, manifest) !== undefined   // a text-only scan states no status
     const diagnostics = parseDiagnosticData(detail, dtcResults, notes)
     const meta = await parseMeta(zip, filename, manifest, detail)
+    if (trip?.profile) meta.schema4ProfileParsed = true
     const name = buildSessionName(meta, trip, csvFile)
 
     const tags: string[] = []
@@ -274,6 +275,7 @@ async function importSingleDrive(zip: JSZip, manifest: ExportManifest | null, fi
   const diagnostics = parseDiagnosticData(detail, dtcResults, notes)
   const dtcScanFinishedAtMs = detailScanFinishedAtMs(detail) ?? dtcJson?.finishedAtMs
   const meta = await parseMeta(zip, filename, manifest, detail)
+  if (trip?.profile) meta.schema4ProfileParsed = true
   const name = buildSessionName(meta, trip, filename)
 
   const tags: string[] = []
@@ -575,9 +577,13 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
     // than the GPS track. No average is available if that span was too short.
     // A new export can contain an older drive. Only the recorded span identifies the basis.
     const span = (data.drive as Record<string, unknown> | undefined)?.fuelSpanKm
-    if (typeof span === 'number' && Number.isFinite(span) && span >= 0 && typeof statedFuel === 'number') {
+    if (span !== undefined) {
+      // A stated span is authoritative, even when malformed. Never fall back to an unrelated full-track average.
+      const validFuel = typeof statedFuel === 'number' && Number.isFinite(statedFuel) && statedFuel > 0
+      s.fuelUsedL = validFuel ? statedFuel : 0
       const avg = d.avgFuelL100km
-      s.avgFuelEconomy = s.fuelUsedL > 0 && avg != null && Number.isFinite(avg) && avg > 0 ? avg : 0
+      s.avgFuelEconomy = validFuel && typeof span === 'number' && Number.isFinite(span) && span > 0
+        && avg != null && Number.isFinite(avg) && avg > 0 ? avg : 0
     }
 
     // Override peak events with profile peaks (GPS-tagged, canonical)

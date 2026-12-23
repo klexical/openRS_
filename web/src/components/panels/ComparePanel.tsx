@@ -7,7 +7,8 @@ import { DeltaCard } from '../ui/DeltaCard'
 import { ComparisonChart } from '../charts/ComparisonChart'
 import { GpsMap } from '../charts/GpsMap'
 import { comparableOil, oilPtuNote } from '../../lib/oilPtuMapping'
-import { compareCards, overlayBoostSource } from '../../lib/compare'
+import { compareSessionCards, overlayBoostSource } from '../../lib/compare'
+import { exportSchemaNote } from '../../lib/exportSchema'
 import { boostLabel } from '../../lib/boost'
 import { estimateSuffix } from '../../lib/distance'
 import { fmtDateShort, useUnitFormatters } from '../../lib/format'
@@ -45,7 +46,7 @@ export function ComparePanel() {
     if (!hasEnough || !baseSession?.trip) return []
     return compareSessions.slice(1).map((s) => {
       if (!s.trip) return []
-      return compareCards(baseSession.trip!, s.trip, fmt.unitSystem)
+      return compareSessionCards(baseSession, s, fmt.unitSystem)
     })
   }, [compareSessions, hasEnough, baseSession, fmt.unitSystem])
 
@@ -141,6 +142,10 @@ export function ComparePanel() {
           ) : oilPtuNote(oilMappings[0]) && (
             <p className="text-sm font-mono text-mid">{oilPtuNote(oilMappings[0])}</p>
           )}
+          {compareSessions.map(s => {
+            const note = exportSchemaNote(s.meta.exportSchemaVersion, s.meta, !!s.trip?.profile)
+            return note ? <p key={s.id} className="text-sm font-mono text-mid">{s.name}: {note}</p> : null
+          })}
           {/* KPI Deltas — show comparison against baseline */}
           {allDeltas.map((deltas, ci) => (
             <div key={ci}>

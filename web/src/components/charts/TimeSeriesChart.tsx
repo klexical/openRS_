@@ -98,6 +98,7 @@ export function TimeSeriesChart({
   const showBrush = brushed
   const showLegend = series.length > 1
   const tyreChart = series.some((s) => tyreKeys.has(s.key))
+  const sparseChart = tyreChart || series.some(s => temperatureKeys.has(s.key))
 
   return (
     // a brush handle moved by its arrow keys reports each step through onChange, but never a drag's end: the key's
@@ -115,6 +116,8 @@ export function TimeSeriesChart({
           <CartesianGrid strokeDasharray="3 3" stroke={colors.brd} />
           <XAxis
             dataKey={xKey}
+            type={sparseChart ? 'number' : 'category'}
+            domain={sparseChart ? ['dataMin', 'dataMax'] : undefined}
             minTickGap={tyreChart ? 18 : undefined}
             tick={{ fill: tyreChart ? colors.mid : colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
             tickFormatter={xFormatter}

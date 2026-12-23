@@ -1,6 +1,6 @@
 import { useUnitFormatters } from '../../lib/format'
 import {
-  SENSOR_LABEL, THERMAL_SENSORS, profileName, segmentNames, thermalRows, type ThermalLevel, type ThermalRecord, type ThermalSensor,
+  SENSOR_LABEL, THERMAL_SENSORS, profileName, segmentNames, thermalRows, thermalRecordForDisplay, type ThermalLevel, type ThermalRecord, type ThermalSensor,
 } from '../../lib/thermalRecord'
 import type { ThermalProgression } from '../../types/session'
 import { colors } from '../../styles/tokens'
@@ -27,8 +27,9 @@ const offset = (ms: number) => {
  * per-sensor peaks with start and end where the export has them, and the reading behind each TEMP flag. Temperatures
  * follow the unit setting; a reading the record does not hold is "—", never a 0.
  */
-export function ThermalRecordCard({ record, progression }: { record: ThermalRecord; progression?: ThermalProgression }) {
+export function ThermalRecordCard({ record: storedRecord, progression }: { record: ThermalRecord; progression?: ThermalProgression }) {
   const fmt = useUnitFormatters()
+  const record = thermalRecordForDisplay(storedRecord)
   const temp = (c: number | null) => (c == null ? '—' : fmt.temp(c))
   // a reading beside limits keeps the decimals that put it on the correct side of each (the app's tVs, #315)
   const vs = (c: number, limits: (number | null | undefined)[]) =>

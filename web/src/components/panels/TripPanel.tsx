@@ -71,7 +71,7 @@ export function TripPanel() {
     )
   }
 
-  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion, session.meta)
+  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion, session.meta, !!trip.profile)
   const peakEvents = trip.summary.peakEvents
   const thermalRecord = trip.profile?.thermalRecord
 
@@ -314,7 +314,7 @@ export function TripPanel() {
       <GForceScatter points={points} />
 
       <SectionLabel>Thermal Soak ({fmt.tempUnit})</SectionLabel>
-      <TempStackChart points={points} syncId={syncId} />
+      <TempStackChart points={points} syncId={syncId} range={rangeProps.range} />
 
       <SectionLabel>RPM Distribution</SectionLabel>
       <Histogram

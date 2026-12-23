@@ -8,11 +8,14 @@ import { colors, chartColors } from '../../styles/tokens'
 import type { TripPoint } from '../../types/session'
 import { useUnitFormatters } from '../../lib/format'
 import { unitChartRows } from '../../lib/units'
+import type { TimeRange } from '../../lib/selection'
 import { tempStackData } from '../../lib/readings'
 
 interface Props {
   points: TripPoint[]
   syncId?: string
+  /** Selected window in seconds from the original drive start. */
+  range?: TimeRange | null
 }
 
 const series = [
@@ -22,11 +25,13 @@ const series = [
   { key: 'ptuTempC', label: 'PTU', color: chartColors[3] },
 ] as const
 
-export function TempStackChart({ points, syncId }: Props) {
+export function TempStackChart({ points, syncId, range = null }: Props) {
   const { unitSystem, tempUnit, tirePressUnit } = useUnitFormatters()
   // Each temperature has its own baseline. Stacking would add unrelated sensor readings.
-  const data = useMemo(() => unitChartRows(tempStackData(points), unitSystem, tirePressUnit),
-    [points, unitSystem, tirePressUnit])
+  const data = useMemo(() => {
+    const rows = tempStackData(points)
+    return unitChartRows(range ? rows.filter(r => r.ts! >= range.from && r.ts! <= range.to) : rows, unitSystem, tirePressUnit)
+  }, [points, range, unitSystem, tirePressUnit])
 
   if (data.length === 0) {
     return (
@@ -50,6 +55,8 @@ export function TempStackChart({ points, syncId }: Props) {
           <CartesianGrid strokeDasharray="3 3" stroke={colors.brd} />
           <XAxis
             dataKey="ts"
+            type="number"
+            domain={['dataMin', 'dataMax']}
             tick={{ fill: colors.dim, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' }}
             tickFormatter={fmtTime}
             minTickGap={32}

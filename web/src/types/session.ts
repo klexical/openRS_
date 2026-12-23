@@ -48,7 +48,7 @@ export interface SessionMeta {
   exportedAt?: number
   /** Export contract version (lib/exportSchema.ts); absent = none stated (rc.7 and earlier). */
   exportSchemaVersion?: number
-  /** Parser provenance for schema 4/5 summaries. Absent on historical imports and backups. */
+  /** Profile parser provenance. True when parsed with schema 4/5 rules, even for a legacy export; absent on older imports/backups. */
   schema4ProfileParsed?: true
 }
 

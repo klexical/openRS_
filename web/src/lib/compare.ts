@@ -1,3 +1,4 @@
+import { historicalProfileUnverified } from './exportSchema'
 import { convertTemp, tempUnit, type UnitSystem } from './units'
 import { comparableOil } from './oilPtuMapping'
 import type { Session, TripData, TripSummary, TripPoint } from '../types/session'
@@ -92,6 +93,14 @@ export function compareCards(base: TripData, comp: TripData, unitSystem: UnitSys
       diff: d.diff == null || unitSystem === 'metric' ? d.diff : d.diff * 9 / 5,
     }
   })
+}
+/** Use parser provenance at the session boundary; never treat a stale historical average as a reading. */
+export function compareSessionCards(base: Session, comp: Session, unitSystem: UnitSystem = 'metric'): KpiDelta[] {
+  if (!base.trip || !comp.trip) return []
+  const safeTrip = (s: Session): TripData => historicalProfileUnverified(s.meta, !!s.trip?.profile)
+    ? { ...s.trip!, summary: { ...s.trip!.summary, avgFuelEconomy: NaN } }
+    : s.trip!
+  return compareCards(safeTrip(base), safeTrip(comp), unitSystem)
 }
 function withDistanceReading(trip: TripData): TripSummary {
   return trip.points.some(hasPosition) ? trip.summary : { ...trip.summary, distanceKm: NaN }   // NaN: no reading

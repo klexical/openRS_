@@ -24,27 +24,34 @@ describe('ComparisonChart missing readings', () => {
 
   it('a missing temperature is null in the overlay rows (a gap), never a fabricated 0', () => {
     render(<ComparisonChart sessions={[a, b]} dataKey="coolantC" label="Coolant" />)
-    expect(seen.data).toHaveLength(200)
     expect(seen.data[0]).toMatchObject({ s0: null, s1: 20 })
-    expect(seen.data[199]).toMatchObject({ s0: 80, s1: 90 })
+    expect(seen.data.at(-1)).toMatchObject({ s0: 80, s1: 90 })
     const s0 = seen.data.map((r) => r.s0)
     expect(s0.filter((v) => v === null).length).toBeGreaterThan(0)
+    expect(seen.data.find(r => Math.abs(r.t! - 100 / 3) < 1e-8)?.s0).toBeNull()
+    expect(seen.data.find(r => Math.abs(r.t! - 200 / 3) < 1e-8)?.s0).toBe(0)
+    expect(seen.data.filter(r => r.t! < 200 / 3 - 1e-8).every(r => r.s0 === null)).toBe(true)
     expect(s0).toContain(0)                       // the genuine 0 °C reading is kept
   })
 
   it('converts overlay values to the selected unit without filling gaps', () => {
     render(<ComparisonChart sessions={[a, b]} dataKey="coolantC" label="Coolant (°F)" unitSystem="imperial" />)
     expect(seen.data[0]).toMatchObject({ s0: null, s1: 68 })
-    expect(seen.data[199]).toMatchObject({ s0: 176, s1: 194 })
+    expect(seen.data.at(-1)).toMatchObject({ s0: 176, s1: 194 })
     expect(seen.data.map((p) => p.s0)).toContain(32)
   })
 
   it('keeps a one-point gap even between the centers of two overlay bins', () => {
     const points = Array.from({ length: 401 }, (_, i) => pt(i * 1000, i === 37 ? -99 : 90, 10))
     render(<ComparisonChart sessions={[session('long', points)]} dataKey="coolantC" label="Coolant" />)
-    expect(seen.data.filter((p) => p.s0 === null)).toHaveLength(1)
+    const gaps = seen.data.filter(p => p.s0 === null)
+    expect(gaps.some(r => Math.abs(r.t! - 3700 / 400) < 1e-8)).toBe(true)
+    expect(gaps.every(r => r.t! > 3600 / 400 && r.t! < 3800 / 400)).toBe(true)
+    expect(seen.data.filter(r => r.t! > 3600 / 400 + 1e-8 && r.t! < 3800 / 400 - 1e-8).every(r => r.s0 === null)).toBe(true)
+    expect(seen.data.find(r => Math.abs(r.t! - 3600 / 400) < 1e-8)?.s0).toBe(90)
+    expect(seen.data.find(r => Math.abs(r.t! - 3800 / 400) < 1e-8)?.s0).toBe(90)
     expect(seen.data[0].s0).toBe(90)
-    expect(seen.data[199].s0).toBe(90)
+    expect(seen.data.at(-1)?.s0).toBe(90)
   })
 
   it('keeps valid runs and zeros when every interval also holds a gap, independently by session', () => {

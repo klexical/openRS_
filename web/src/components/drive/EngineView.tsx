@@ -29,7 +29,7 @@ export function EngineView() {
   if (points.length === 0) {
     return <p className="a-notice">This import has no drive recording, so there is no boost to show. Its session log is under Diagnostics.</p>
   }
-  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion, session.meta)
+  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion, session.meta, !!session.trip?.profile)
   const pressureMissing = fields.tipActualKpa === 'absent' && fields.boostTargetKpa === 'absent'
   const hasPressure = fields.tipActualKpa === 'read' || fields.boostTargetKpa === 'read'
   const baroEverywhere = points.every((p) =>

@@ -47,6 +47,7 @@ const { useStore } = await import('../../store')
 const { useSettings } = await import('../../store/settings')
 const { TripPanel } = await import('./TripPanel')
 const { OverviewView } = await import('../drive/OverviewView')
+const { setRange } = await import('../../lib/selection')
 const { overviewCharts } = await import('../../lib/chartSpec')
 const { storeWithSessions } = await import('../../test/storeState')
 
@@ -157,6 +158,15 @@ describe('#381 charts plot in the selected units', () => {
     const chart = getByTestId('thermal-soak')
     expect(chart.getAttribute('data-stacked')).toBe('false')
     expect(JSON.parse(chart.getAttribute('data-values')!)[0]).toMatchObject({ oilTempC: 212, coolantC: 194, ptuTempC: 140 })
+  })
+
+  it('Thermal Soak follows the selected drive range without changing its elapsed-time origin', () => {
+    setRange({ from: 2000, to: 4000 })
+    try {
+      const { getByTestId } = render(<TripPanel />)
+      const rows = JSON.parse(getByTestId('thermal-soak').getAttribute('data-values')!)
+      expect(rows.map((r: { ts: number }) => r.ts)).toEqual([2, 3, 4])
+    } finally { setRange(null) }
   })
 
   it('labels the last readings and converts the TPMS summary along with the charts', () => {

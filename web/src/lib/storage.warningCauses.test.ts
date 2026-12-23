@@ -102,6 +102,24 @@ describe('#416 ticket 8: critical temperatures as a cause', () => {
     expect((await loadDrive(old.id))?.trip?.profile?.thermalRecord).toEqual(old.trip?.profile?.thermalRecord)
   })
 
+  it.each([2, 3, 4])('reclassifies an invalid NORMAL peak in version %i as not checked', async version => {
+    const old = drive('normal', { thermalRecord: profileRecord({ oil: { ...peak('NORMAL'), peakC: -99 } }) })
+    await storeImported([old])
+    closeStorage()
+    const db = await openDB('sapphire')
+    const rec = await db.get('drives', old.id)
+    await db.put('drives', { ...rec, warningsVersion: version,
+      warnings: { ...rec.warnings, criticalTemperatures: 'none' } })
+    db.close()
+    const backup = await makeBackup()
+    expect((await fillWarnings(old.id))?.warnings.criticalTemperatures).toBe('not-checked')
+    expect((await loadDrive(old.id))?.trip?.profile?.thermalRecord).toEqual(old.trip?.profile?.thermalRecord)
+    closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    await restoreBackup(backup.blob)
+    expect((await listDrives())[0].warnings.criticalTemperatures).toBe('not-checked')
+  })
+
   it('a sensor whose peak reached its critical limit is found, and raises the marker', () => {
     const d = toDriveRecord(drive('c', { thermalRecord: profileRecord({ oil: peak('CRIT'), coolant: peak('NORMAL') }) }))
     expect([d.warnings.criticalTemperatures, d.hasWarnings]).toEqual(['found', true])

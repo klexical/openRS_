@@ -75,7 +75,7 @@ describe('legacy export (no field)', () => {
     expect('exportSchemaVersion' in s.meta).toBe(false)
     expect(s.meta).toEqual({
       appVersion: 'unknown', firmwareVersion: 'unknown', sessionStart: '',
-      generatedAt: new Date(1700000000000).toISOString(), appBuild: undefined, exportedAt: 1700000000000,
+      generatedAt: new Date(1700000000000).toISOString(), appBuild: undefined, exportedAt: 1700000000000, schema4ProfileParsed: true,
     })
     expect(s.trip!.summary.peakOilTempC).toBe(131)
     expect(exportSchemaNote(s.meta.exportSchemaVersion)).toBeNull()
@@ -149,6 +149,55 @@ describe('current export', () => {
     expect(after.trip!.summary.avgFuelEconomy).toBe(1.04)
     expect(after.trip!.bookmarks?.map(b => [b.speedKph, b.rpm])).toEqual([[0, 0], [0, 0]])
     expect(exportSchemaNote(after.meta.exportSchemaVersion, after.meta)).toContain('earlier Sapphire')
+  })
+
+  it.each([
+    { fuelSpanKm: 0, fuelUsedL: 1.04 }, { fuelSpanKm: -1, fuelUsedL: 1.04 },
+    { fuelSpanKm: 10, fuelUsedL: undefined }, { fuelSpanKm: 10, fuelUsedL: '1.04' },
+    { fuelSpanKm: '10', fuelUsedL: 1.04 },
+  ])('does not promote malformed span basis %j into fuel economy', async fields => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '5')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    profile.drive = { ...profile.drive, distanceKm: 100, avgFuelL100km: 10.4, ...fields }
+    // Give the CSV a credible fuel estimate: a malformed span must not substitute a full-track average.
+    const csvName = Object.keys(files).find(n => n.endsWith('.csv'))!
+    const [comment, header, ...rows] = files[csvName].trim().split('\n')
+    const fuelIdx = header.split(',').indexOf('fuel_pct')
+    files[csvName] = [comment, header, ...rows.map((row, i) => {
+      const cells = row.split(',')
+      cells[fuelIdx] = String(80 - i * 0.1)
+      return cells.join(',')
+    })].join('\n')
+    files[name] = JSON.stringify(profile)
+    const s = await importZip(await file(files))
+    expect(s.trip!.summary.avgFuelEconomy).toBe(0)
+  })
+
+  it.each([false, true])('keeps the provenance of the profile which actually fills a CSV-only import (verified=%s)', async verified => {
+    globalThis.indexedDB = new IDBFactory()
+    const files = dirFiles(LEGACY_DRIVE)
+    const profileFile = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const csvFiles = { ...files }
+    delete csvFiles[profileFile]
+    const csv = await importZip(await file(withManifestVersion(csvFiles, verified ? '5' : '2')))
+    delete csv.meta.schema4ProfileParsed // old CSV-only record
+    const full = await importZip(await file(withManifestVersion(files, '5')))
+    // Model old parser profile by removing the current provenance marker; raw original export version stays.
+    if (!verified) delete full.meta.schema4ProfileParsed
+    await storeImported([csv])
+    const outcome = await storeImported([full])
+    expect(outcome.alreadyImported[0].filled).toContain('profile')
+    const loaded = (await loadDrive(csv.id))!
+    expect(loaded.meta.schema4ProfileParsed === true).toBe(verified)
+    const note = exportSchemaNote(loaded.meta.exportSchemaVersion, loaded.meta, !!loaded.trip?.profile)
+    expect(note === null).toBe(verified)
+    const backup = await makeBackup()
+    closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    await restoreBackup(backup.blob)
+    const restored = (await loadDrive(csv.id))!
+    expect(exportSchemaNote(restored.meta.exportSchemaVersion, restored.meta, !!restored.trip?.profile) === null).toBe(verified)
   })
 
   it('a historical drive re-exported by schema 4 keeps its distance basis', async () => {
@@ -232,7 +281,6 @@ describe('current export', () => {
     expect(withField.meta.exportSchemaVersion).toBe(KNOWN_EXPORT_SCHEMA_VERSION)
     const meta = { ...withField.meta }
     delete meta.exportSchemaVersion
-    delete meta.schema4ProfileParsed
     expect(comparable({ ...withField, meta })).toEqual(comparable(without))
   })
 

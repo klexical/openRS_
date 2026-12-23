@@ -76,7 +76,7 @@ function perSensor<T>(obj: unknown, read: (v: unknown) => T | null): Partial<Rec
   return out
 }
 
-function readLimits(v: unknown): ThermalLimits | null {
+export function readThermalLimits(v: unknown): ThermalLimits | null {
   if (!isObject(v)) return null
   const warnC = temperature(v.warnC), critC = temperature(v.critC), flagThresholdC = temperature(v.flagThresholdC)
   return warnC != null && critC != null && flagThresholdC != null ? { warnC, critC, flagThresholdC } : null
@@ -87,7 +87,7 @@ function readSegment(v: unknown): ThermalSegment | null {
   const profile = str(v.profile)
   const startOffsetMs = num(v.startOffsetMs)
   if (profile == null || startOffsetMs == null || startOffsetMs < 0) return null
-  return { profile, startOffsetMs, limits: perSensor(v.limits, readLimits), peaksC: perSensor(v.peaksC, temperature) }
+  return { profile, startOffsetMs, limits: perSensor(v.limits, readThermalLimits), peaksC: perSensor(v.peaksC, temperature) }
 }
 
 function readPeak(v: unknown): ThermalSensorPeak | null {
@@ -134,6 +134,15 @@ export function parseThermalRecord(raw: unknown): ThermalRecord {
     default:
       return UNREADABLE
   }
+}
+
+/** Revalidate previously parsed storage for display, without rewriting its original evidence.
+ * A stored profile flag is already an optional object (the raw JSON also had a flagged boolean). */
+export function thermalRecordForDisplay(record: ThermalRecord): ThermalRecord {
+  if (record.basis !== 'profile') return parseThermalRecord(record)
+  const sensors = Object.fromEntries(Object.entries(record.sensors).map(([key, sensor]) =>
+    [key, sensor ? { ...sensor, flagged: sensor.flag != null } : sensor]))
+  return parseThermalRecord({ ...record, sensors })
 }
 
 /** The app's name for a profile id; an id it does not know is shown as given. */

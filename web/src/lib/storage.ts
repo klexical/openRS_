@@ -34,7 +34,7 @@ export interface WarningCauses {
 }
 
 /** The rule the stored [WarningCauses] were worked out by; a record below it is filled in by [fillWarnings]. */
-export const WARNINGS_VERSION = 4
+export const WARNINGS_VERSION = 5
 
 /** The small record per drive (or drive-less session): everything but the points and the diagnostic log. */
 export type DriveRecord = Omit<Session, 'trip' | 'diagnostics'> & {
@@ -538,6 +538,12 @@ async function fillIn(tx: IDBPTransaction<unknown, string[], 'readwrite'>, id: s
   const base = logFrom ?? codesFrom
   const diagnostics: DiagnosticData | null = base ? { ...base, dtcResults: codesFrom?.dtcResults ?? [] } : null
   const session = rebuildSession(stored, trip, diagnostics)
+  if (filled.includes('profile')) {
+    // A profile and its derived economy/bookmark readings have the incoming parser's provenance, not the first ZIP's.
+    session.meta = { ...stored.meta }
+    if (incoming.meta.schema4ProfileParsed === true) session.meta.schema4ProfileParsed = true
+    else delete session.meta.schema4ProfileParsed
+  }
   if (scanFill) {
     const bag = session as unknown as Record<string, unknown>
     for (const k of SCAN_FIELDS) {
@@ -589,11 +595,11 @@ export async function fillBestLap(session: Session): Promise<DriveRecord | null>
 
 /** Correct only documented legacy thermal sentinel mistakes, without changing evidence or other causes. */
 export function repairStoredWarnings(stored: DriveRecord, trip: TripData | null): DriveRecord {
-  if (!stored.warnings || (stored.warningsVersion !== 2 && stored.warningsVersion !== 3)) return stored
+  if (!stored.warnings || ![2, 3, 4].includes(stored.warningsVersion ?? 0)) return stored
   const next = withoutKnockWarning(stored)
   const record = trip?.profile?.thermalRecord
   const invalidPeak = record?.basis === 'profile' && Object.values(record.sensors).some(
-    sensor => sensor && tempReading(sensor.peakC) === null && sensor.peakLevel === 'CRIT')
+    sensor => sensor && tempReading(sensor.peakC) === null)
   const warnings = invalidPeak ? { ...next.warnings, criticalTemperatures: criticalTemperatures(record) } : next.warnings
   return { ...next, warnings, hasWarnings: Object.values(warnings).includes('found'), warningsVersion: WARNINGS_VERSION }
 }
@@ -611,7 +617,7 @@ export async function fillWarnings(id: string): Promise<DriveRecord | null> {
   const stored = (await drives.get(id)) as DriveRecord | undefined
   if (!stored || (stored.warningsVersion ?? 0) >= WARNINGS_VERSION) { await tx.done; return null }
   let next: DriveRecord
-  if ((stored.warningsVersion === 2 || stored.warningsVersion === 3) && stored.warnings) {
+  if ([2, 3, 4].includes(stored.warningsVersion ?? 0) && stored.warnings) {
     const trip = ((await tx.objectStore(POINTS).get(id)) as { trip: TripData | null } | undefined)?.trip ?? null
     next = repairStoredWarnings(stored, trip)
   } else {

@@ -52,6 +52,29 @@ describe('isolated temperature readings', () => {
     expect(container.querySelectorAll('circle.isolated-temperature')).toHaveLength(0)
   })
 
+  it.each([false, true])('uses elapsed time for sparse thermal and tyre readings (duplicate timestamp=%s)', async repeat => {
+    const times = repeat ? [0, 1, 1, 100] : [0, 1, 100]
+    const points = times.map(ts => ({ ts: ts * 1000, coolantC: ts === 1 ? 0 : -99, oilTempC: -99, ptuTempC: -99, rduTempC: -99 })) as TripPoint[]
+    const tyre = times.map(ts => ({ ts, tireTempLR: ts === 1 ? 0 : null }))
+    for (const chart of [<TempStackChart points={points} />, <TimeSeriesChart data={tyre} series={[{ key: 'tireTempLR', label: 'LR', color: '#111' }]} />]) {
+      const { container, unmount } = render(chart)
+      await waitFor(() => expect(container.querySelectorAll('circle.isolated-temperature')).toHaveLength(1))
+      const marker = Number(container.querySelector('circle.isolated-temperature')?.getAttribute('cx'))
+      const grid = Array.from(container.querySelectorAll('.recharts-cartesian-grid-vertical line'), el => Number(el.getAttribute('x1')))
+      expect(grid.length).toBeGreaterThan(1)
+      const left = Math.min(...grid), right = Math.max(...grid)
+      expect((marker - left) / (right - left)).toBeCloseTo(0.01, 2)
+      unmount()
+    }
+  })
+
+  it('Thermal Soak hides an isolated reading outside the selected elapsed range', async () => {
+    const points = [0, 1, 2, 4, 100].map(ts => ({ ts: ts * 1000,
+      coolantC: ts === 1 ? 0 : -99, oilTempC: -99, ptuTempC: -99, rduTempC: -99 })) as TripPoint[]
+    const { container } = render(<TempStackChart points={points} range={{ from: 2, to: 4 }} />)
+    expect(container.querySelectorAll('circle.isolated-temperature')).toHaveLength(0)
+  })
+
   it('shows an isolated zero on Thermal Soak without marking gaps or continuous lines', async () => {
     const points = [-99, 0, -99].map((coolantC, i) => ({
       ts: i * 1000, coolantC, oilTempC: 90, ptuTempC: -99, rduTempC: -99,
