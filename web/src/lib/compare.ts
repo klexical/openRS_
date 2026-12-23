@@ -152,8 +152,8 @@ export function normalizePoints(points: TripPoint[]): NormalizedPoint[] {
   }))
 }
 
-// Share one time axis across all drives. Retain both sides of temperature gaps shorter
-// than a grid step so neither a brief gap nor a brief valid run overwrites its neighbour.
+// Share one time axis across all drives. Retain the exact coordinates on both sides of every
+// temperature gap, even when all sides fall within one grid step.
 export function overlayTimes(series: NormalizedPoint[][], bins: number, key?: 'oilTempC' | 'coolantC'): number[] {
   const grid = Array.from({ length: bins }, (_, i) => i / (bins - 1))
   if (!key) return grid
@@ -165,7 +165,7 @@ export function overlayTimes(series: NormalizedPoint[][], bins: number, key?: 'o
       // Multiple samples can share a timestamp. Preserve their order, including any gap.
       count = a.t === b.t ? count + 1 : 1
       if (count > 1) counts.set(b.t, Math.max(count, counts.get(b.t) ?? 0))
-      if ((a[key] === null) === (b[key] === null) || b.t - a.t >= 1 / (bins - 1)) continue
+      if ((a[key] === null) === (b[key] === null)) continue
       if (!counts.has(a.t)) counts.set(a.t, 1)
       if (!counts.has(b.t)) counts.set(b.t, 1)
     }
@@ -174,7 +174,7 @@ export function overlayTimes(series: NormalizedPoint[][], bins: number, key?: 'o
 }
 
 /** Nearest recorded point at each increasing sample time. Walk the series once even with many gaps. */
-export function resampleNormalized(points: NormalizedPoint[], bins: number | number[] = 200): NormalizedPoint[] {
+export function resampleNormalized(points: NormalizedPoint[], bins: number | number[] = 200, temperature?: 'oilTempC' | 'coolantC'): NormalizedPoint[] {
   if (points.length === 0) return []
   const times = typeof bins === 'number' ? overlayTimes([], bins) : bins
   const sorted = points.some((p, i) => i > 0 && p.t < points[i - 1].t)
@@ -185,6 +185,10 @@ export function resampleNormalized(points: NormalizedPoint[], bins: number | num
     const a = sorted[i - 1], b = sorted[i]
     const best = a && t !== b.t && Math.abs(t - a.t) <= Math.abs(b.t - t) ? a : b
     if (b.t === t && sorted[i + 1]?.t === t) i++
+    // Only interpolate within an uninterrupted recorded run; never extend isolated readings into gaps.
+    if (temperature && best.t !== t && (!a || t <= a.t || a[temperature] === null || b[temperature] === null || t > b.t)) {
+      return { ...best, [temperature]: null, t }
+    }
     return { ...best, t }
   })
 }

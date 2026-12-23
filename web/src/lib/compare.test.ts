@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeDeltas, normalizePoints, resampleNormalized, sessionShortName } from './compare'
+import { computeDeltas, normalizePoints, overlayTimes, resampleNormalized, sessionShortName } from './compare'
 import type { TripSummary, TripPoint, Session } from '../types/session'
 
 function makeSummary(overrides: Partial<TripSummary> = {}): TripSummary {
@@ -309,6 +309,14 @@ describe('resampleNormalized', () => {
     expect(resampled[0].rpm).toBe(1000)
     expect(resampled[1].rpm).toBe(5000)
     expect(resampled[2].rpm).toBe(3000)
+  })
+
+  it('uses the actual off-grid time for isolated temperature with nulls around it', () => {
+    const norm = normalizePoints([
+      makePoint(1000, { coolantC: -99 }), makePoint(1417, { coolantC: 0 }), makePoint(2000, { coolantC: -99 }),
+    ])
+    const resampled = resampleNormalized(norm, overlayTimes([norm], 200, 'coolantC'), 'coolantC')
+    expect(resampled.filter(p => p.coolantC !== null).map(p => [p.t, p.coolantC])).toEqual([[0.417, 0]])
   })
 
   it('a bin whose nearest point has no reading stays null (gap), next to genuine zeros', () => {

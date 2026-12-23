@@ -662,6 +662,17 @@ describe('DTC JSON parsing (T6B)', () => {
     expect(dtcs[3].freezeFrame).toBeUndefined()
   })
 
+  it('retains legacy record 255 entries without verified snapshot metadata', async () => {
+    const entries = [{ did: '0xF405', label: 'Legacy', value: 'unverified' }]
+    const session = await importZip(await buildZipFile({
+      'dtc_scan_1000000.json': JSON.stringify({ codes: [{
+        module: 'PCM', code: 'P0123', status: 'ACTIVE', fullCode: 'P0123-81', failureType: '81',
+        freezeFrame: { recordNumber: 255, entries, identifierCount: 1, dataLength: 3 },
+      }] }),
+    }))
+    expect(session.diagnostics!.dtcResults[0].freezeFrame).toEqual({ recordNumber: 255, entries })
+  })
+
   it('parses DTC codes without freeze frames', async () => {
     const dtcJson = JSON.stringify({
       version: 1, timestamp: 1713500000000, app: 'openRS_',

@@ -26,6 +26,12 @@ describe('isolated temperature readings', () => {
     id, name: id, trip: { points: times.map((ts, i) => ({ ts, coolantC: coolant[i] })) },
   }) as unknown as Session
 
+  it('marks an isolated, long-gap reading only at its actual off-grid timestamp', async () => {
+    const drive = session('a', [0, 417, 1000], [-99, 0, -99])
+    const { container } = render(<ComparisonChart sessions={[drive]} dataKey="coolantC" label="Coolant" />)
+    await waitFor(() => expect(container.querySelectorAll('circle.isolated-temperature')).toHaveLength(1))
+  })
+
   it('marks a single coordinate when the same reading repeats between gaps', async () => {
     const drive = session('a', [0, 1000, 1000, 1000, 1000, 2000], [-99, -99, 0, 0, -99, -99])
     const { container } = render(<ComparisonChart sessions={[drive]} dataKey="coolantC" label="Coolant" />)
@@ -76,9 +82,9 @@ describe('isolated temperature readings', () => {
     expect(container.querySelector('circle.isolated-temperature')?.getAttribute('fill')).toBe('#f80')
   })
 
-  it('draws each isolated zero, with no dots on the continuous series and no bridge through missing rows', async () => {
+  it.each([399, 400])('draws each isolated zero (%i samples), with no dots on the continuous series and no bridge through missing rows', async (length) => {
     const drive = (id: string, gaps: boolean) => ({
-      id, name: id, trip: { points: Array.from({ length: 399 }, (_, i) => ({
+      id, name: id, trip: { points: Array.from({ length }, (_, i) => ({
         ts: i * 1000, coolantC: gaps ? (i % 2 ? -99 : 0) : 90,
       })) },
     }) as unknown as Session

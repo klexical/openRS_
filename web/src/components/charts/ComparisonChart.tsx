@@ -39,7 +39,7 @@ export function ComparisonChart({ sessions, dataKey, label, yFormatter, unitSyst
   const { times, resampled } = useMemo(() => {
     const series = sessions.map((s) => normalizePoints(s.trip?.points ?? []))
     const times = overlayTimes(series, BINS, temperature)
-    return { times, resampled: series.map((pts) => resampleNormalized(pts, times)) }
+    return { times, resampled: series.map((pts) => resampleNormalized(pts, times, temperature)) }
   }, [sessions, temperature])
 
   // Build merged data: each row has { t, s0, s1, ... } for dataKey; a missing reading stays null → a gap

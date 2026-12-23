@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { makeBackup, restoreBackup } from './backup'
 import { openDB } from 'idb'
 import { waitFor } from '@testing-library/react'
 import { useStore } from '../store'
@@ -75,6 +76,32 @@ describe('#824: ignition research', () => {
 })
 
 describe('#416 ticket 8: critical temperatures as a cause', () => {
+  it.each([2,3])('repairs only the invalid peak warning from stored version %i, including restored backups', async version => {
+    const old = drive('old', { thermalRecord: profileRecord({ oil: { ...peak('CRIT'), peakC: -99 } }) })
+    const record = toDriveRecord(old)
+    const stale = { ...record, warningsVersion: version, hasWarnings: true,
+      warnings: { ...record.warnings, criticalTemperatures: 'found' as const, faultCodes: 'found' as const } }
+    old.diagnostics = { dtcResults: [{ module: 'PCM', code: 'P0000', status: 'ACTIVE', description: 'invented' }],
+      canInventory: [], fpsTimeline: [], sessionEvents: [], decodeTrace: [], probeResults: [] }
+    await storeImported([old])
+    closeStorage()
+    const db = await openDB('sapphire')
+    await db.put('drives', stale)
+    db.close()
+    const backup = await makeBackup()
+    await fillWarnings(old.id)
+    const stored = (await listDrives())[0]
+    expect(stored.warnings).toMatchObject({ criticalTemperatures: 'not-checked', faultCodes: 'found' })
+    expect(stored.hasWarnings).toBe(true)
+    expect((await loadDrive(old.id))?.trip?.profile?.thermalRecord).toEqual(old.trip?.profile?.thermalRecord)
+    expect(toDriveRecord(old).warnings.criticalTemperatures).toBe('not-checked')
+    closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await restoreBackup(backup.blob)).toMatchObject({ added: 1 })
+    expect((await listDrives())[0].warnings).toMatchObject({ criticalTemperatures: 'not-checked', faultCodes: 'found' })
+    expect((await loadDrive(old.id))?.trip?.profile?.thermalRecord).toEqual(old.trip?.profile?.thermalRecord)
+  })
+
   it('a sensor whose peak reached its critical limit is found, and raises the marker', () => {
     const d = toDriveRecord(drive('c', { thermalRecord: profileRecord({ oil: peak('CRIT'), coolant: peak('NORMAL') }) }))
     expect([d.warnings.criticalTemperatures, d.hasWarnings]).toEqual(['found', true])

@@ -416,7 +416,8 @@ function DtcTable({ entries }: { entries: DtcEntry[] }) {
                     <tr key={`ff-${i}`}>
                       <td colSpan={6} className="p-0">
                         <div className="bg-surf3 px-6 py-3 border-t border-brd">
-                          {dtc.fullCode && dtc.freezeFrame.entries.length === 0 &&
+                          {dtc.fullCode && Number.isInteger(dtc.freezeFrame.recordNumber) && dtc.freezeFrame.recordNumber >= 0 &&
+                            dtc.freezeFrame.recordNumber < 255 && dtc.freezeFrame.entries.length === 0 &&
                             dtc.freezeFrame.identifierCount !== undefined && dtc.freezeFrame.dataLength !== undefined ? (
                             <>
                               <div className="text-xs text-frost">

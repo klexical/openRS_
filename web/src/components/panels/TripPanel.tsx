@@ -1,3 +1,4 @@
+import { exportSchemaNote } from '../../lib/exportSchema'
 import { OilPtuNote } from '../ui/OilPtuNote'
 import { useMemo } from 'react'
 import { useCurrentDrive } from '../../store'
@@ -70,6 +71,7 @@ export function TripPanel() {
     )
   }
 
+  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion, session.meta)
   const peakEvents = trip.summary.peakEvents
   const thermalRecord = trip.profile?.thermalRecord
 
@@ -107,6 +109,7 @@ export function TripPanel() {
         <p className="text-xs font-mono text-mid">{MORE_CHARTS_NOTE}</p>
       </div>
 
+      {schemaNote && <p className="a-warn">{schemaNote}</p>}
       <OilPtuNote trip={trip} />
       <SectionLabel>Drive Modes</SectionLabel>
       <ModeTimeline points={points} canonicalTimeline={trip.canonicalModeTimeline} />

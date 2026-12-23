@@ -637,7 +637,7 @@ function parseProfile(data: Record<string, unknown>): DriveProfile {
     peakCoolantTempC: temperature(d.peakCoolantTempC),
     fuelUsedL: Number(d.fuelUsedL || 0),
     tags: String(d.tags || ''),
-    avgFuelL100km: d.avgFuelL100km != null ? Number(d.avgFuelL100km) : undefined,
+    avgFuelL100km: typeof d.avgFuelL100km === 'number' && Number.isFinite(d.avgFuelL100km) ? d.avgFuelL100km : undefined,
     avgFuelMpg: d.avgFuelMpg != null ? Number(d.avgFuelMpg) : undefined,
   }
 
@@ -877,7 +877,7 @@ async function parseDtcJsonData(zip: JSZip, manifest: ExportManifest | null): Pr
       // entries for research, but their field widths, labels and units are unverified.
       const ff = c.freezeFrame as Record<string, unknown> | undefined
       if (ff && Array.isArray(ff.entries) && typeof ff.recordNumber === 'number'
-        && Number.isInteger(ff.recordNumber) && ff.recordNumber >= 0 && ff.recordNumber < 255) {
+        && Number.isInteger(ff.recordNumber) && ff.recordNumber >= 0 && ff.recordNumber <= 255) {
         const entries = ff.entries.filter((e) => e && typeof e === 'object')
         const field = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value) : ''
         entry.freezeFrame = {
@@ -889,7 +889,7 @@ async function parseDtcJsonData(zip: JSZip, manifest: ExportManifest | null): Pr
           })),
         }
         const { identifierCount, dataLength } = ff
-        if (entry.fullCode && ff.entries.length === 0 && typeof identifierCount === 'number' && Number.isInteger(identifierCount)
+        if (ff.recordNumber < 255 && entry.fullCode && ff.entries.length === 0 && typeof identifierCount === 'number' && Number.isInteger(identifierCount)
           && identifierCount >= 1 && identifierCount <= 255 && typeof dataLength === 'number'
           && Number.isInteger(dataLength) && dataLength >= 3 * identifierCount && dataLength <= 4095 - 8) {
           entry.freezeFrame.identifierCount = identifierCount
@@ -1118,7 +1118,8 @@ async function parseMeta(zip: JSZip, filename: string, manifest: ExportManifest 
   const meta = await parseExportMeta(zip, filename, manifest)
   const exportSchemaVersion = await readExportSchemaVersion(zip, detail)
   // No key at all without a version: a legacy export's session stays as it was
-  return exportSchemaVersion === undefined ? meta : { ...meta, exportSchemaVersion }
+  return exportSchemaVersion === undefined ? meta : { ...meta, exportSchemaVersion,
+    ...(exportSchemaVersion >= 4 && exportSchemaVersion <= 5 ? { schema4ProfileParsed: true as const } : {}) }
 }
 
 async function parseExportMeta(zip: JSZip, filename: string, manifest: ExportManifest | null): Promise<SessionMeta> {

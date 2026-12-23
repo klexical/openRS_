@@ -13,6 +13,7 @@ import { sha256Hex } from './sha256'
 import type { DiagnosticData, DtcEntry, Session, TripData, TripSummary } from '../types/session'
 import { comparableOil, pointProgression } from './oilPtuMapping'
 import type { ThermalRecord } from './thermalRecord'
+import { tempReading } from './readings'
 
 /**
  * What a warning cause found for one drive. "not-checked": the import holds nothing to check it with (no fault-code scan,
@@ -33,7 +34,7 @@ export interface WarningCauses {
 }
 
 /** The rule the stored [WarningCauses] were worked out by; a record below it is filled in by [fillWarnings]. */
-export const WARNINGS_VERSION = 3
+export const WARNINGS_VERSION = 4
 
 /** The small record per drive (or drive-less session): everything but the points and the diagnostic log. */
 export type DriveRecord = Omit<Session, 'trip' | 'diagnostics'> & {
@@ -324,7 +325,7 @@ function warningCauses(s: Session, trip: TripData | null, diagnostics: Diagnosti
  */
 function criticalTemperatures(record: ThermalRecord | undefined): CauseState {
   if (!record || record.basis !== 'profile') return 'not-checked'
-  const levels = Object.values(record.sensors).map((x) => x?.peakLevel ?? null)
+  const levels = Object.values(record.sensors).filter((x) => x && tempReading(x.peakC) !== null).map(x => x?.peakLevel ?? null)
   if (levels.includes('CRIT')) return 'found'
   return levels.length > 0 && levels.every((l) => l !== null) ? 'none' : 'not-checked'
 }
@@ -586,6 +587,17 @@ export async function fillBestLap(session: Session): Promise<DriveRecord | null>
   return next
 }
 
+/** Correct only documented legacy thermal sentinel mistakes, without changing evidence or other causes. */
+export function repairStoredWarnings(stored: DriveRecord, trip: TripData | null): DriveRecord {
+  if (!stored.warnings || (stored.warningsVersion !== 2 && stored.warningsVersion !== 3)) return stored
+  const next = withoutKnockWarning(stored)
+  const record = trip?.profile?.thermalRecord
+  const invalidPeak = record?.basis === 'profile' && Object.values(record.sensors).some(
+    sensor => sensor && tempReading(sensor.peakC) === null && sensor.peakLevel === 'CRIT')
+  const warnings = invalidPeak ? { ...next.warnings, criticalTemperatures: criticalTemperatures(record) } : next.warnings
+  return { ...next, warnings, hasWarnings: Object.values(warnings).includes('found'), warningsVersion: WARNINGS_VERSION }
+}
+
 /**
  * Work out a stored drive's warning causes again by today's rule (#416 ticket 8), from its stored points and log: for a
  * drive stored before [WARNINGS_VERSION]. As [fillBestLap]: one write of the small record, rebuilt from the record itself
@@ -599,9 +611,9 @@ export async function fillWarnings(id: string): Promise<DriveRecord | null> {
   const stored = (await drives.get(id)) as DriveRecord | undefined
   if (!stored || (stored.warningsVersion ?? 0) >= WARNINGS_VERSION) { await tx.done; return null }
   let next: DriveRecord
-  if (stored.warningsVersion === 2 && stored.warnings) {
-    // v2 already classified codes, link gaps and temperatures. No need to read or rewrite raw samples.
-    next = { ...withoutKnockWarning(stored), warningsVersion: WARNINGS_VERSION }
+  if ((stored.warningsVersion === 2 || stored.warningsVersion === 3) && stored.warnings) {
+    const trip = ((await tx.objectStore(POINTS).get(id)) as { trip: TripData | null } | undefined)?.trip ?? null
+    next = repairStoredWarnings(stored, trip)
   } else {
     const trip = ((await tx.objectStore(POINTS).get(id)) as { trip: TripData | null } | undefined)?.trip ?? null
     const diagnostics = ((await tx.objectStore(DIAGNOSTICS).get(id)) as { diagnostics: DiagnosticData | null } | undefined)?.diagnostics ?? null

@@ -23,8 +23,11 @@ export function parseExportSchemaVersion(raw: unknown): number | undefined {
   return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 1 ? raw : undefined
 }
 
-/** The session's note when its export is newer than this Sapphire knows; null otherwise (legacy, current, unstated). */
-export function exportSchemaNote(version: number | undefined): string | null {
+/** Compatibility note for a newer export or a prior parser with unverified schema 4/5 profile readings. */
+export function exportSchemaNote(version: number | undefined, provenance?: { schema4ProfileParsed?: true }): string | null {
+  if (provenance && (version === 4 || version === 5) && provenance.schema4ProfileParsed !== true) {
+    return `Export schema ${version} may have been imported by an earlier Sapphire: bookmark speed/RPM and fuel economy may be misread. Keep the original ZIP for a fresh import; an ordinary duplicate import does not replace stored data.`
+  }
   return version !== undefined && version > KNOWN_EXPORT_SCHEMA_VERSION
     ? `Export schema ${version} is newer than this Sapphire knows (${KNOWN_EXPORT_SCHEMA_VERSION}): some values may be missing or misread`
     : null

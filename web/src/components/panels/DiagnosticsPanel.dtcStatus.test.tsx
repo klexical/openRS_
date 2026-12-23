@@ -64,6 +64,13 @@ describe('fault snapshots', () => {
     expect(screen.queryByText(/Record #|Fuel Pressure/)).toBeNull()
   })
 
+  it('does not present stored record 255 as verified opaque metadata', () => {
+    renderCodes([{ ...fault, fullCode: 'P0123-81', freezeFrame: { recordNumber: 255, entries: [], identifierCount: 3, dataLength: 9 } }])
+    fireEvent.click(screen.getByText('P0123-81'))
+    expect(screen.getByText(/fault association.*unverified/i)).toBeDefined()
+    expect(screen.queryByText(/Record #255|3 DIDs/)).toBeNull()
+  })
+
   it('shows a new opaque record with the full fault identity and no invented readings', () => {
     renderCodes([{ ...fault, fullCode: 'P0123-81', freezeFrame: { recordNumber: 0, entries: [], identifierCount: 3, dataLength: 9 } }])
     fireEvent.click(screen.getByText('P0123-81'))

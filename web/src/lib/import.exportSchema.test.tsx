@@ -1,9 +1,14 @@
+import 'fake-indexeddb/auto'
+import { IDBFactory } from 'fake-indexeddb'
+import { closeStorage, loadDrive, storeImported } from './storage'
+import { makeBackup, restoreBackup } from './backup'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 import JSZip from 'jszip'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { importBatchZip, importZip } from './import'
+import { boostSweep } from './boostControl'
 import { KNOWN_EXPORT_SCHEMA_VERSION, exportSchemaNote } from './exportSchema'
 import { useStore } from '../store'
 import { OverviewView } from '../components/drive/OverviewView'
@@ -62,7 +67,7 @@ function comparable(s: Session): unknown {
 const LEGACY_DRIVE = 'android-export-rc6/1-track'
 const CURRENT_DIAG = 'android-export-rc8/diag-schema-current'
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); closeStorage() })
 
 describe('legacy export (no field)', () => {
   it('rc.6 drive: nothing recorded, session as before', async () => {
@@ -100,6 +105,50 @@ describe('current export', () => {
     files[name] = JSON.stringify(profile)
     const s = await importZip(await file(files))
     expect(s.trip?.summary.avgFuelEconomy).toBe(avg ?? 0)
+  })
+
+  it.each([true, [7], '0xA', '10.4'])('rejects a malformed raw span average %j', async avg => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '4')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    profile.drive = { ...profile.drive, distanceKm: 100, fuelSpanKm: 10, fuelUsedL: 1.04, avgFuelL100km: avg }
+    files[name] = JSON.stringify(profile)
+    const s = await importZip(await file(files))
+    expect(s.trip?.summary.avgFuelEconomy).toBe(0)
+  })
+
+  it.each([4, 5])('keeps the compatibility note for schema %i records from the old parser, including restore and duplicate ZIP', async version => {
+    globalThis.indexedDB = new IDBFactory()
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), String(version))
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    profile.drive = { ...profile.drive, distanceKm: 100, fuelSpanKm: 10, fuelUsedL: 1.04, avgFuelL100km: 10.4 }
+    profile.bookmarks = [{ speedKph: null, rpm: null }, { speedKph: 0, rpm: 0 }]
+    files[name] = JSON.stringify(profile)
+    const fresh = await importZip(await file(files))
+    expect(fresh.trip!.summary.avgFuelEconomy).toBe(10.4)
+    expect(fresh.trip!.bookmarks?.map(b => [b.speedKph, b.rpm])).toEqual([[null, null], [0, 0]])
+    const old = structuredClone(fresh)
+    old.meta = { appVersion: old.meta.appVersion, firmwareVersion: old.meta.firmwareVersion,
+      sessionStart: old.meta.sessionStart, generatedAt: old.meta.generatedAt, exportSchemaVersion: version }
+    old.trip!.summary.avgFuelEconomy = 1.04
+    old.trip!.bookmarks = old.trip!.bookmarks!.map(b => ({ ...b, speedKph: 0, rpm: 0 }))
+    await storeImported([old])
+    const legacyBackup = await makeBackup()
+    closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await restoreBackup(legacyBackup.blob)).toMatchObject({ added: 1 })
+    const loaded = (await loadDrive(old.id))!
+    expect(exportSchemaNote(loaded.meta.exportSchemaVersion, loaded.meta)).toContain('earlier Sapphire')
+    useStore.setState(storeWithSessions([loaded], loaded.id))
+    expect(render(<OverviewView />).container.textContent).toContain('earlier Sapphire')
+    expect(exportSchemaNote(fresh.meta.exportSchemaVersion, fresh.meta)).toBeNull()
+    const duplicate = await storeImported([await importZip(await file(files))])
+    expect(duplicate.alreadyImported[0].filled).toEqual([])
+    const after = (await loadDrive(old.id))!
+    expect(after.trip!.summary.avgFuelEconomy).toBe(1.04)
+    expect(after.trip!.bookmarks?.map(b => [b.speedKph, b.rpm])).toEqual([[0, 0], [0, 0]])
+    expect(exportSchemaNote(after.meta.exportSchemaVersion, after.meta)).toContain('earlier Sapphire')
   })
 
   it('a historical drive re-exported by schema 4 keeps its distance basis', async () => {
@@ -145,12 +194,26 @@ describe('current export', () => {
     const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
     const profile = JSON.parse(files[name])
     profile.boostSweep = { maxWgdcPct: null, wgdcSaturated: null, loadedSamples: 1 }
+    const csvName = Object.keys(files).find(n => n.endsWith('.csv'))!
+    const [comment, header, ...rows] = files[csvName].trim().split('\n')
+    const columns = header.split(',')
+    files[csvName] = [comment, header, ...rows.map((row, i) => {
+      const cells = row.split(',')
+      for (const [column, value] of Object.entries({
+        gear: i === 0 ? '2' : '3', tip_actual_kpa: '180', boost_target_kpa: '200', wgdc_pct: i === 0 ? '' : '0',
+      })) cells[columns.indexOf(column)] = value
+      return cells.join(',')
+    })].join('\n')
     profile.perfRuns = [{ type: '0-60', timeMs: 4120, launchRpm: 0 }, { type: '0-60', timeMs: 4170 }]
     files[name] = JSON.stringify(profile)
     const session = await importZip(await file(files))
     expect(session.meta.exportSchemaVersion).toBe(5)
     expect(exportSchemaNote(session.meta.exportSchemaVersion)).toBeNull()
     expect(session.trip?.perfRuns?.map(r => r.launchRpm)).toEqual([0, undefined])
+    expect(boostSweep(session.trip!.points)).toMatchObject([
+      { gear: 2, maxWgdcPct: null, highDuty: null },
+      { gear: 3, maxWgdcPct: 0, highDuty: false },
+    ])
   })
 
   it('as the app writes it: recorded from the manifest, no note, diagnostics parsed', async () => {
@@ -169,6 +232,7 @@ describe('current export', () => {
     expect(withField.meta.exportSchemaVersion).toBe(KNOWN_EXPORT_SCHEMA_VERSION)
     const meta = { ...withField.meta }
     delete meta.exportSchemaVersion
+    delete meta.schema4ProfileParsed
     expect(comparable({ ...withField, meta })).toEqual(comparable(without))
   })
 

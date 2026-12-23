@@ -3,6 +3,7 @@ import { measuredBaro } from '../../lib/boost'
 // boost target and the wastegate duty, with the measurement named beside them, and the boost sweep as a table per gear.
 // Charts and table follow the page's one range (lib/selection.ts); a card whose field the import lacks stays and says why.
 import { useMemo } from 'react'
+import { exportSchemaNote } from '../../lib/exportSchema'
 import { useCurrentDrive } from '../../store'
 import { driveSpanMs, pointsInRange, useDriveRange } from '../../lib/selection'
 import { boostSweep, ENGINE_WORDS, engineCharts, engineFields, LOADED_TARGET_KPA_MIN, type GearSweep } from '../../lib/boostControl'
@@ -28,6 +29,7 @@ export function EngineView() {
   if (points.length === 0) {
     return <p className="a-notice">This import has no drive recording, so there is no boost to show. Its session log is under Diagnostics.</p>
   }
+  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion, session.meta)
   const pressureMissing = fields.tipActualKpa === 'absent' && fields.boostTargetKpa === 'absent'
   const hasPressure = fields.tipActualKpa === 'read' || fields.boostTargetKpa === 'read'
   const baroEverywhere = points.every((p) =>
@@ -45,6 +47,7 @@ export function EngineView() {
 
   return (
     <div className="a-engine">
+      {schemaNote && <p className="a-warn">{schemaNote}</p>}
       <DriveTop trip={session.trip!} />
       <section aria-labelledby="en-control">
         <h2 id="en-control" className="a-h2">Boost control</h2>
