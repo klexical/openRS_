@@ -11,6 +11,7 @@ function neutralThreshold(unit: string): number {
     case 'kph':     return 0.5
     case 'PSI':     return 0.1
     case '°C':      return 0.5
+    case '°F':      return 0.9
     case 'km':      return 0.05
     case 'L/100km': return 0.05
     case 'L':       return 0.05

@@ -22,7 +22,7 @@ function chart(unitSystem: 'metric' | 'imperial', data: ThermalProgression = DAT
   // y-axis tick labels are anchored "end" at the plot's left edge
   const axis = texts.filter((t) => t.getAttribute('text-anchor') === 'end').map((t) => t.textContent ?? '')
   const bold = texts.filter((t) => t.getAttribute('font-weight') === 'bold').map((t) => t.textContent ?? '')
-  const deltaEls = texts.filter((t) => /^[+-]?\d+°/.test(t.textContent ?? '') && t.getAttribute('text-anchor') === 'start')
+  const deltaEls = texts.filter((t) => /^[+-]?\d+°/.test(t.textContent ?? '') && t.parentElement?.getAttribute('text-anchor') === 'middle' && !t.hasAttribute('font-weight'))
   return { texts, width, axis, peaks: bold, deltas: deltaEls.map((t) => t.textContent ?? ''), deltaEls }
 }
 
@@ -32,6 +32,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSettings.setState({ unitSystem: 'metric' }) })
 
 describe('#498 Thermal Progression follows the units setting', () => {
+  it('keeps a real peak without drawing a missing start, an end above the peak or a made-up delta', () => {
+    const { peaks, deltas } = chart('metric', { oil: curve(-99, 90, 91), coolant: curve(0, 80, 77) })
+    expect(peaks).toEqual(['90°C', '80°C'])
+    expect(deltas).toEqual(['+80°C'])
+    expect(document.querySelectorAll('circle')).toHaveLength(4)
+  })
+
+  it('never draws a non-finite endpoint from a previously stored drive', () => {
+    const { deltas } = chart('imperial', { oil: curve(60, 90, Infinity), coolant: curve(0, NaN, 0) })
+    expect(deltas).toEqual(['+54°F'])
+    expect(document.querySelectorAll('circle')).toHaveLength(2)
+    expect(document.querySelector('svg')?.outerHTML).not.toMatch(/NaN|Infinity/)
+  })
+
   it('imperial: peaks in °F, as the Thermal Record card prints them', () => {
     const { peaks } = chart('imperial')
     expect(peaks).toEqual(['268°F', '219°F'])          // 131 °C → 267.8 °F, 104 °C → 219.2 °F
@@ -60,19 +74,44 @@ describe('#498 Thermal Progression follows the units setting', () => {
     for (const a of axis) expect(a).toMatch(/^-?\d+°C$/)
   })
 
-  it('a falling curve keeps its minus sign in either unit', () => {
+  it('an impossible start above the peak gives no delta in either unit, as in the thermal record', () => {
     const cooling: ThermalProgression = { oil: curve(90, 85, 80), coolant: curve(-99, -99, -99) }
-    expect(chart('imperial', cooling).deltas).toEqual(['-9°F'])   // Δ −5 °C → −9 °F
+    expect(chart('imperial', cooling)).toMatchObject({ peaks: ['185°F'], deltas: [] })
     cleanup()
-    expect(chart('metric', cooling).deltas).toEqual(['-5°C'])
+    expect(chart('metric', cooling)).toMatchObject({ peaks: ['85°C'], deltas: [] })
+  })
+
+  it('keeps the minus sign for real sub-zero readings in both units', () => {
+    const cold: ThermalProgression = { oil: curve(-25, -20, -22), coolant: curve(-99, -99, -99) }
+    expect(chart('imperial', cold)).toMatchObject({ peaks: ['-4°F'], deltas: ['+9°F'] })
+    cleanup()
+    expect(chart('metric', cold)).toMatchObject({ peaks: ['-20°C'], deltas: ['+5°C'] })
+  })
+
+  it.each(['metric', 'imperial'] as const)('separates equal peak and rise labels in %s', (unit) => {
+    const same = curve(90, 98, 90)
+    const { texts, deltaEls } = chart(unit, { oil: same, coolant: same, rdu: same, ptu: same })
+    const values = texts.filter((t) => t.getAttribute('font-weight') === 'bold' || deltaEls.includes(t))
+    expect(values).toHaveLength(8)
+    expect(values.every((v) => Number(v.getAttribute('font-size') ?? v.closest('g[font-size]')?.getAttribute('font-size')) >= 11)).toBe(true)
+    expect(new Set(values.map((t) => [t.getAttribute('x'), t.getAttribute('y')].join(','))).size).toBe(8)
+    expect(texts.some((t) => t.textContent === 'Rise')).toBe(true)
+  })
+
+  it('keeps distinct axis labels with all readings at zero', () => {
+    const same = curve(0, 0, 0)
+    const { axis } = chart('metric', { oil: same, coolant: same })
+    expect(new Set(axis).size).toBe(axis.length)
   })
 
   it('the widest delta label fits inside the chart, not clipped at its right edge', () => {
     const { deltaEls, width } = chart('imperial', { oil: curve(-20, 150, 140), coolant: curve(-99, -99, -99) })
     expect(deltaEls.map((t) => t.textContent)).toEqual(['+306°F'])
     for (const t of deltaEls) {
-      const right = Number(t.getAttribute('x')) + (t.textContent ?? '').length * MONO_ADVANCE * Number(t.getAttribute('font-size'))
-      expect(right).toBeLessThanOrEqual(width)
+      const half = (t.textContent ?? '').length * MONO_ADVANCE * Number(t.getAttribute('font-size')) / 2
+      const x = Number(t.getAttribute('x'))
+      expect(x - half).toBeGreaterThanOrEqual(0)
+      expect(x + half).toBeLessThanOrEqual(width)
     }
   })
 })

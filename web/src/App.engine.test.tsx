@@ -80,21 +80,22 @@ describe('#416 ticket 7: Engine', () => {
     expect(within(views).getAllByRole('button').map((b) => b.textContent)).toEqual(['Overview', 'Engine', 'Readings', 'More charts', 'Diagnostics'])
     await act(async () => { fireEvent.click(within(views).getByRole('button', { name: 'Engine' })) })
     await waitFor(() => expect(window.location.hash).toBe('#/drive/a/engine'))
-    expect(await screen.findByRole('figure', { name: 'Boost against target (PSI)' }, { timeout: 3000 })).toBeInTheDocument()
+    expect(await screen.findByRole('figure', { name: 'TIP against target (PSI)' }, { timeout: 3000 })).toBeInTheDocument()
     expect(screen.getByRole('figure', { name: 'Wastegate duty (%)' })).toBeInTheDocument()
     expect(screen.getByText(/TIP 0x033E, the pressure before the throttle, against the PCM's boost target/)).toBeInTheDocument()
     expect(screen.getByText(/gauge pressure against the measured barometric pressure/)).toBeInTheDocument()
   })
 
-  it('the boost sweep: a row per gear with peak boost, average against target and whether the wastegate ran out', async () => {
+  it('the boost sweep: a row per gear with peak boost, average against target and peak commanded duty', async () => {
     await seed([drive('a', 'Invented loop')])
     await boot('#/drive/a/engine')
     expect(await screen.findByRole('table', { name: /Boost sweep by gear, whole drive/ }, { timeout: 3000 })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: /Peak commanded duty/ })).toBeInTheDocument()
     // 3rd: samples at 0:00 and 0:03 (the others lack a target or an actual); peak 196 − 100 = 96 kPa = 13.9 psi;
     // short by (10 + 4) / 2 = 7 kPa = 1.0 psi; wastegate at most 50 %
-    expect(cells('3rd')).toEqual(['13.9 PSI', '1.0 PSI short', 'Did not run out (most 50 %)', '2'])
+    expect(cells('3rd')).toEqual(['13.9 PSI', '1.0 PSI short', '50 %', '2'])
     // 4th: 220 and 230 against 240; peak 130 kPa = 18.9 psi; short by 15 kPa = 2.2 psi; 96 % reached
-    expect(cells('4th')).toEqual(['18.9 PSI', '2.2 PSI short', 'Ran out (96 %)', '2'])
+    expect(cells('4th')).toEqual(['18.9 PSI', '2.2 PSI short', '96 % · high', '2'])
   })
 
   it('the sweep follows the range', async () => {
@@ -105,12 +106,21 @@ describe('#416 ticket 7: Engine', () => {
     expect(cells('3rd')[3]).toBe('2')
   })
 
+  it('does not claim a pressure reference when the pressure columns are empty', async () => {
+    const d = drive('a', 'Invented loop')
+    for (const p of d.trip!.points) { p.tipActualKpa = null; p.boostTargetKpa = null; p.baroKpa = null }
+    await seed([d])
+    await boot('#/drive/a/engine')
+    expect(await screen.findByText(/No sample with boost asked for/)).toBeInTheDocument()
+    expect(screen.queryByText(/measured barometric pressure/)).toBeNull()
+  })
+
   it('a field the export does not carry: its card stays in place and says why', async () => {
     const d = drive('a', 'Invented loop')
     for (const p of d.trip!.points) { delete p.tipActualKpa; delete p.boostTargetKpa; delete p.wgdcPct }   // an export without the columns
     await seed([d])
     await boot('#/drive/a/engine')
-    const pressure = await screen.findByRole('figure', { name: 'Boost against target (PSI)' }, { timeout: 3000 })
+    const pressure = await screen.findByRole('figure', { name: 'TIP against target (PSI)' }, { timeout: 3000 })
     expect(pressure.textContent).toContain('This import has no TIP actual or boost target')
     expect(screen.getByRole('figure', { name: 'Wastegate duty (%)' }).textContent).toContain('This import has no wastegate duty')
     expect(screen.getByText(/No sample with boost asked for/)).toBeInTheDocument()

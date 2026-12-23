@@ -106,6 +106,9 @@ describe('pointColor — throttle', () => {
 })
 
 describe('pointColor — oilTemp', () => {
+  it('dims absent oil separately from measured cold oil', () => {
+    expect(pointColor(pt({ oilTempC: -99 }), 'oilTemp')).toBe(colors.dim)
+  })
   it('<90°C returns ok', () => {
     expect(pointColor(pt({ oilTempC: 80 }), 'oilTemp')).toBe(colors.ok)
   })
@@ -138,8 +141,11 @@ describe('colorLegend', () => {
     expect(colorLegend('speed')).toHaveLength(4)
   })
 
-  it('oilTemp legend has 3 entries (no sub-zero band in legend)', () => {
-    expect(colorLegend('oilTemp')).toHaveLength(3)
+  it('the oil legend names the units and every band, including sub-zero oil', () => {
+    expect(colorLegend('oilTemp').map((r) => r.label)).toEqual(['<0°C', '0–<90°C', '90–<110°C', '≥110°C'])
+    const bands = colorLegend('oilTemp', 'PSI', 'imperial')
+    expect(bands.map((r) => r.label)).toEqual(['<32°F', '32–<194°F', '194–<230°F', '≥230°F'])
+    expect(bands.map((r) => r.color)).toEqual([-1, 0, 90, 110].map((oilTempC) => pointColor(pt({ oilTempC }), 'oilTemp')))
   })
 })
 

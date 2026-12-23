@@ -7,7 +7,9 @@ import {
   listDrives, loadDrive, storeImported, renameDrive, setDriveTags, deleteDrives, clearAllDrives, closeStorage,
   storageStatus, faultCodeRaisesMarker, toDriveRecord, type DriveRecord,
 } from './storage'
-import { importZip } from './import'
+import { READINGS, limitLines } from './readingsChart'
+import { importZip, importBatchZip } from './import'
+import { makeBackup, restoreBackup } from './backup'
 import type { DtcEntry, Session, SessionEvent, TripPoint } from '../types/session'
 
 // #384 ticket 01: drives stored one record each (database version 2), with a safe upgrade from version 1. Tested at the
@@ -406,6 +408,84 @@ async function driveZip(o: { compression: 'DEFLATE' | 'STORE'; reverse?: boolean
 }
 
 describe('#384 already imported', () => {
+  it.each([null, undefined, 42])('fills an accepted legacy summary-less drive (%s) without rolling back another drive in a ZIP', async summary => {
+    const legacyCsv = CSV.replace('rpm', 'rpm,oil_c,ptu_c').replaceAll(',2000\n', ',2000,0,45\n')
+    const historical = new JSZip().file('drive_20960101_000000.csv', legacyCsv)
+    const old = await importZip(new File([await historical.generateAsync({ type: 'blob' })], 'old.zip'))
+    const oldPoints = old.trip!.points
+    old.trip!.summary = summary as never
+    await storeImported([old])
+    const saved = await makeBackup()
+    closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await restoreBackup(saved.blob)).toMatchObject({ added: 1 })
+    expect((await loadDrive(old.id))!.trip!.summary).toBe(summary)
+
+    const incoming = legacyCsv.replace('openrs_csv_v2', 'openrs_csv_v2 oil_ptu_mapping=0f8-oil-b7-ptu-b1')
+      .replaceAll(',2000,0,45', ',2000,70,40')
+    const zip = new JSZip().file('drive_20960102_000000.csv', csvRows(5))
+      .file('drive_20960101_000000.csv', incoming)
+      .file('drive_profile_20960101_000000.json', profile('Street'))
+    const batch = await importBatchZip(new File([await zip.generateAsync({ type: 'blob' })], 'batch.zip'))
+    expect(batch).toHaveLength(2)
+    const result = await storeImported(batch)
+    expect(result.stored).toHaveLength(1)
+    expect(result.alreadyImported).toEqual([expect.objectContaining({ existingId: old.id, filled: ['profile'] })])
+    const restored = (await loadDrive(old.id))!.trip!
+    expect(restored.points).toEqual(oldPoints)
+    expect(restored.summary).toMatchObject({ oilPtuMapping: 'unverified', peakOilTempC: 0 })
+    expect(restored.profile!.drive.tags).toBe('Street')
+    expect(await listDrives()).toHaveLength(2)
+  })
+
+  it('keeps stored points and their peaks separate from a differently labelled profile (#229)', async () => {
+    async function example(newer: boolean) {
+      const tag = newer ? ' oil_ptu_mapping=0f8-oil-b7-ptu-b1' : ''
+      const readings = CSV.replace('openrs_csv_v2', 'openrs_csv_v2' + tag).replace('rpm', 'rpm,oil_c,ptu_c')
+        .replaceAll(',2000\n', newer ? ',2000,70,40\n' : ',2000,40,70\n')
+      const zip = new JSZip().file('drive_20960101_000000.csv', readings)
+      if (newer) {
+        const p = JSON.parse(profile('Street'))
+        const limits = { warnC: 90, critC: 100, flagThresholdC: 95 }
+        p.thermalProgression = { oil: { peakC: 70 }, ptu: { peakC: 40 }, coolant: { peakC: 94 } }
+        p.thermalRecord = { basis: 'profile', flagged: true, segments: [{ profile: 'street', startOffsetMs: 0,
+          limits: { oil: limits, ptu: limits, coolant: limits }, peaksC: { oil: 70, ptu: 40, coolant: 94 } }],
+          sensors: { oil: { peakC: 70, peakLevel: 'CRIT' }, ptu: { peakC: 40 }, coolant: { peakC: 94,
+            peakLevel: 'NORMAL', flagged: true, flag: { readingC: -99, flagThresholdC: 95 } } } }
+        zip.file('drive_profile_20960101_000000.json', JSON.stringify(p))
+      }
+      return importZip(new File([await zip.generateAsync({ type: 'blob' })], 'invented.zip'))
+    }
+    const old = await example(false)
+    const newer = await example(true)
+    expect(old.trip!.summary.peakOilTempC).toBe(40)
+    expect(newer.trip!.summary.peakOilTempC).toBe(70)
+    await storeImported([old])
+    const result = await storeImported([newer])
+    expect(result.alreadyImported[0].filled).toContain('profile')
+    const saved = (await loadDrive(old.id))!.trip!
+    expect(saved.points[0]).toMatchObject({ oilTempC: 40, ptuTempC: 70 })
+    expect(saved.summary.peakOilTempC).toBe(40)
+    expect(saved.summary.oilPtuMapping).toBe('unverified')
+    expect(saved.profile!.drive.tags).toBe('Street')
+    expect(saved.thermalProgression!.oil.peakC).toBe(-99)
+    expect(saved.thermalProgression!.ptu).toBeUndefined()
+    expect(saved.thermalProgression!.coolant.peakC).toBe(94)
+    const record = saved.profile!.thermalRecord!
+    expect(record.basis).toBe('profile')
+    if (record.basis !== 'profile') return
+    // Keep the saved profile's own labels and explicit warnings, even if a flag reading was lost.
+    expect(record.flagged).toBe(true)
+    expect(record.sensors.coolant?.flag).toBeNull()
+    expect(record.sensors.oil?.peakLevel).toBe('CRIT')
+    expect((await listDrives())[0].warnings.criticalTemperatures).toBe('found')
+    const units = { unitSystem: 'metric', boostUnit: 'PSI' } as const
+    for (const key of ['oil', 'ptu', 'coolant']) {
+      const r = READINGS.find((r) => r.key === key)!
+      expect(limitLines(r, saved, 2000, units)).toHaveLength(key === 'coolant' ? 2 : 0)
+    }
+  })
+
   it('the same drive from two ZIPs with different bytes is one drive, and says so instead of throwing', async () => {
     const a = await driveZip({ compression: 'DEFLATE', exportedAt: T0 + 60_000 })
     const b = await driveZip({ compression: 'STORE', reverse: true, exportedAt: T0 + 3_600_000 })

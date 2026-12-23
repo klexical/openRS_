@@ -1,0 +1,1 @@
+- **Fault scans** — Sapphire shows the full fault code when the export confirms it. Older freeze-frame entries are kept, with unverified readings hidden on both stored and newly imported drives. ([#215](https://github.com/klexical/openRS_/issues/215))

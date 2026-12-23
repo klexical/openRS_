@@ -1,3 +1,4 @@
+import { storedTripSummary } from './tripSummary'
 // "Readings over time" (#806): any readings a drive recorded, charted together over the drive. One reading is picked
 // out in colour; the drive's saved warning and critical limits are drawn for it, and the drive's own events are marked.
 // Everything comes from the drive's export: the per-sample columns (TripPoint), the thermal record's saved limits and
@@ -6,11 +7,11 @@
 import type { TripPoint, TripData } from '../types/session'
 import type { TimeRange } from './selection'
 import { convertBoost, convertSpeed, convertTemp, speedUnit, tempUnit, type BoostUnit, type UnitSystem } from './units'
-import { BOOST_SERIES, boostKeyOf } from './boost'
+import { BOOST_SERIES, boostKeyOf, measuredBaro } from './boost'
 import { POLLED_SPAN_MS } from './boostControl'
 import { clock } from './chartSpec'
-import { fuelReading, numReading, pctReading, tempReading } from './readings'
-import type { ThermalSensor } from './thermalRecord'
+import { dutyReading, fuelReading, numReading, pctReading, showDuty, tempReading } from './readings'
+import { readThermalLimits, type ThermalSensor } from './thermalRecord'
 
 /** What a reading measures: readings of one kind share an axis. */
 export type ReadingKind = 'temp' | 'speed' | 'rpm' | 'pct' | 'boost' | 'g' | 'kpa' | 'deg' | 'brake' | 'nm'
@@ -54,8 +55,8 @@ export const READINGS: ReadingDef[] = [
     key: b.key, label: b.label, group: 'Engine', kind: 'boost', color: ['#FF4D00', '#FFCC00', '#E040FB', '#FFCC00'][i],
     read: (p) => (p.boostPsi != null && boostKeyOf(p.boostSource) === b.key ? numReading(p.boostPsi) : null),
   })),
-  { key: 'wgdc', label: 'Wastegate duty', group: 'Engine', kind: 'pct', read: (p) => numReading(p.wgdcPct ?? null), spanGapsMs: POLLED_SPAN_MS, color: '#00E5FF' },
-  { key: 'baro', label: 'Baro', group: 'Engine', kind: 'kpa', read: (p) => numReading(p.baroKpa ?? null), color: '#00E5FF' },
+  { key: 'wgdc', label: 'Wastegate duty', group: 'Engine', kind: 'pct', read: (p) => dutyReading(p.wgdcPct), spanGapsMs: POLLED_SPAN_MS, color: '#00E5FF' },
+  { key: 'baro', label: 'Baro', group: 'Engine', kind: 'kpa', read: (p) => numReading(measuredBaro(p.baroKpa)), color: '#00E5FF' },
   { key: 'awdL', label: 'AWD torque left', group: 'AWD', kind: 'nm', read: (p) => numReading(p.awdTorqueL), zeroIsAbsent: true, color: '#0091EA' },
   { key: 'awdR', label: 'AWD torque right', group: 'AWD', kind: 'nm', read: (p) => numReading(p.awdTorqueR), zeroIsAbsent: true, color: '#FF4D00' },
   { key: 'tyreLF', label: 'Tyre temp LF', group: 'Tyres', kind: 'temp', read: temp((p) => p.tireTempLF), color: '#0091EA' },
@@ -130,8 +131,8 @@ export function toDisplay(kind: ReadingKind, v: number, u: ReadingUnits): number
 }
 
 /** A value as the readout and the table write it: its kind's decimals, no unit; "—" for no reading. */
-export function showValue(kind: ReadingKind, v: number | null, u: ReadingUnits): string {
-  return v === null ? '—' : v.toFixed(kindDecimals(kind, u))
+export function showValue(r: ReadingDef, v: number | null, u: ReadingUnits): string {
+  return v === null ? '—' : r.key === 'wgdc' ? showDuty(v) : v.toFixed(kindDecimals(r.kind, u))
 }
 
 /** [r]'s values in display units, one per point; null = no reading (a gap). */
@@ -150,17 +151,21 @@ export interface LimitLine {
   kind: 'warn' | 'crit' | 'fixed'
 }
 
+function incompatibleLimits(sensor: ThermalSensor, trip: TripData) {
+  return (sensor === 'oil' || sensor === 'ptu') && storedTripSummary(trip.summary)?.oilPtuMapping === 'unverified'
+}
+
 /** The drive's saved limits for [r], in display units, each over the stretch of the drive its profile was in effect. */
 export function limitLines(r: ReadingDef, trip: TripData, spanMs: number, u: ReadingUnits): LimitLine[] {
   const rec = trip.profile?.thermalRecord
   const sensor = r.thermal
-  if (!sensor || !rec) return []
+  if (!sensor || !rec || incompatibleLimits(sensor, trip)) return []
   if (rec.basis === 'profile') {
     const t0 = trip.points[0]?.ts ?? 0
-    const start = trip.profile?.drive.startTime || t0
+    const start = trip.profile?.drive?.startTime || t0
     const out: LimitLine[] = []
     rec.segments.forEach((s, i) => {
-      const l = s.limits[sensor]
+      const l = readThermalLimits(s.limits[sensor])
       if (!l) return
       const fromMs = Math.max(0, start + s.startOffsetMs - t0)
       const next = rec.segments[i + 1]
@@ -173,7 +178,7 @@ export function limitLines(r: ReadingDef, trip: TripData, spanMs: number, u: Rea
   }
   if (rec.basis === 'legacy') {
     const fixed = rec.sensors[sensor]?.fixedLimitC
-    return fixed == null ? [] : [{ label: `${r.label} old fixed limit`, value: toDisplay('temp', fixed, u), fromMs: 0, toMs: spanMs, kind: 'fixed' }]
+    return fixed == null || tempReading(fixed) === null ? [] : [{ label: `${r.label} old fixed limit`, value: toDisplay('temp', fixed, u), fromMs: 0, toMs: spanMs, kind: 'fixed' }]
   }
   return []
 }
@@ -181,13 +186,17 @@ export function limitLines(r: ReadingDef, trip: TripData, spanMs: number, u: Rea
 /** The caption's sentence about the dashed lines, for the picked-out reading; '' when it has no saved limits to speak of. */
 export function limitsCaption(r: ReadingDef | null, trip: TripData): string {
   if (!r?.thermal) return ''
+  if (incompatibleLimits(r.thermal, trip)) return 'Oil and PTU labels are unverified. Profile limits are hidden for this reading.'
   const rec = trip.profile?.thermalRecord
   if (rec?.basis === 'profile') {
-    const names = [...new Set(rec.segments.filter((s) => s.limits[r.thermal!]).map((s) => s.profile.charAt(0).toUpperCase() + s.profile.slice(1)))]
+    const names = [...new Set(rec.segments.filter((s) => readThermalLimits(s.limits[r.thermal!])).map((s) => s.profile.charAt(0).toUpperCase() + s.profile.slice(1)))]
     if (names.length === 0) return `This drive has no saved ${r.label.toLowerCase()} limits, so none are drawn.`
     return `Dashed lines: the ${r.label.toLowerCase()} warning and critical limits saved with this drive (${names.join(', then ')} profile).`
   }
-  if (rec?.basis === 'legacy') return 'Dashed line: the old fixed limit this drive was judged against.'
+  if (rec?.basis === 'legacy') {
+    const fixed = rec.sensors[r.thermal]?.fixedLimitC
+    if (fixed != null && tempReading(fixed) !== null) return 'Dashed line: the old fixed limit this drive was judged against.'
+  }
   return 'This drive has no saved limits, so none are drawn.'
 }
 
@@ -246,7 +255,7 @@ export function readingsSummary(
     const s = rangeStats(values[i], xs, range)
     const unit = kindUnit(r.kind, u)
     const name = unit ? `${r.label} (${unit})` : r.label
-    return s.lowest === null ? `${name} no reading` : `${name} lowest ${showValue(r.kind, s.lowest, u)}, highest ${showValue(r.kind, s.highest, u)}`
+    return s.lowest === null ? `${name} no reading` : `${name} lowest ${showValue(r, s.lowest, u)}, highest ${showValue(r, s.highest, u)}`
   })
   const inside = events.filter((e) => !range || (e.atMs >= range.from && e.atMs <= range.to))
   const eventText = inside.length ? ` Events: ${inside.map((e) => `${e.label} at ${clock(e.atMs)}`).join('; ')}.` : ''

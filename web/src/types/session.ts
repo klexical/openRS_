@@ -48,6 +48,11 @@ export interface SessionMeta {
   exportedAt?: number
   /** Export contract version (lib/exportSchema.ts); absent = none stated (rc.7 and earlier). */
   exportSchemaVersion?: number
+  /** The later ZIP which supplied this profile, when its schema differs from the original ZIP.
+   * Null means the later ZIP did not state a schema; absent means no distinct profile source was recorded. */
+  profileExportSchemaVersion?: number | null
+  /** Profile parser provenance. True when parsed with schema 4/5 rules, even for a legacy export; absent on older imports/backups. */
+  schema4ProfileParsed?: true
 }
 
 // ── Trip ──
@@ -55,7 +60,7 @@ export interface SessionMeta {
 /** One row of the app's knock table (openrs_knock_csv_v2); null = no reading in that cell. */
 export interface KnockEvent {
   ts: number
-  /** Knock retard, degrees. */
+  /** Legacy kr_deg research value. Sign, units and event identity are unverified (#824). */
   krDeg: number
   rpm: number | null
   /** Boost, gauge psi, by [boostSource]; null when the app had no reading. */
@@ -65,7 +70,7 @@ export interface KnockEvent {
   gear: number | null
   lat: number | null
   lng: number | null
-  /** 1–4; 0 = a row from before the app recorded the cylinder (cylinder 1 only). */
+  /** Legacy label only. Cylinder assignments are unverified and 4 was withdrawn (#222). */
   cylinder: number | null
   boostSource: BoostSource | null
 }
@@ -81,8 +86,7 @@ export interface TripData {
   bookmarks?: Bookmark[]
   /**
    * The drive's own knock table (#416 ticket 8), one entry per row. Absent: the import had no knock table for this drive
-   * (the app writes one only when it caught an event, and its knock reading is not yet confirmed on a car, #337), so
-   * knock was not checked; never read as "no knock".
+   * (#337). With or without rows, knock is not checked.
    */
   knockEvents?: KnockEvent[]
   /** Pre-computed mode timeline segments (from profile JSON). */
@@ -149,6 +153,8 @@ export interface TripPoint {
 }
 
 export interface TripSummary {
+  /** #229. Missing on earlier imports. Applies only to this drive, including its saved peaks. */
+  oilPtuMapping?: import('../lib/oilPtuMapping').OilPtuMapping
   distanceKm: number
   /**
    * Where distanceKm comes from (#284): 'recorded' = the app's own figure from the export's profile (nothing counted
@@ -257,8 +263,8 @@ export interface Bookmark {
   lat: number
   lng: number
   label: string
-  speedKph: number
-  rpm: number
+  speedKph: number | null
+  rpm: number | null
   /** Older exports only — current ones omit it (a bookmark stores no boost source). */
   boostPsi?: number
   /** ms since the drive's start. Absent in exports made before observer notes. */
@@ -337,12 +343,15 @@ export interface DtcEntry {
   status: string      // the app's DtcStatus: "ACTIVE" | "PENDING" | "PERMANENT" | "UNKNOWN" (JSON), or its label "Active" … (text)
   description: string
   severity?: string   // "CRITICAL" | "WARNING" | "INFO" | "UNKNOWN"
+  fullCode?: string  // Base code plus the matching failure type from DTC JSON
   freezeFrame?: FreezeFrame
 }
 
 export interface FreezeFrame {
   recordNumber: number
-  entries: FreezeFrameEntry[]
+  identifierCount?: number
+  dataLength?: number
+  entries: FreezeFrameEntry[] // Legacy research data. No verified RS field layout.
 }
 
 export interface FreezeFrameEntry {

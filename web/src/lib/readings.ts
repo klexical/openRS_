@@ -11,6 +11,18 @@ export const tempReading = (v: number): number | null => (Number.isFinite(v) && 
 /** Non-negative polled value (throttle %, tyre pressure) or null for the −1 sentinel. */
 export const pctReading = (v: number): number | null => (Number.isFinite(v) && v >= 0 ? v : null)
 
+/** PCM 0462 is a commanded percentage. Older drives can hold out-of-range replies. */
+export const dutyReading = (v: number | null | undefined): number | null =>
+  v != null && Number.isFinite(v) && v >= 0 && v <= 100 ? v : null
+
+export const HIGH_DUTY_PCT = 95
+
+/** Avoid rounding a command below the high-duty threshold up to the threshold. */
+export function showDuty(v: number): string {
+  const rounded = Math.round(v)
+  return v < HIGH_DUTY_PCT && rounded === HIGH_DUTY_PCT ? '<' + HIGH_DUTY_PCT : String(rounded)
+}
+
 /** Fuel level (%) or null. A level at or below 0 is not yet received (#523): the app holds 0.0 until 0x380 arrives,
  *  older exports wrote it, and the app reads only a level above 0 (can-decoding.md, "Fuel level 0.0 or below"). */
 export const fuelReading = (v: number): number | null => (Number.isFinite(v) && v > 0 ? v : null)
@@ -84,10 +96,10 @@ export function latestTpms(points: TripPoint[]): TpmsReadings | null {
   for (let i = points.length - 1; i >= 0 && need > 0; i--) {
     const p = points[i]
     for (const c of corners) {
-      const press = p[`tirePress${c}`]
-      const temp = p[`tireTemp${c}`]
-      if (r[`press${c}`] < 0 && press >= 0) { r[`press${c}`] = press; need-- }
-      if (r[`temp${c}`] <= -90 && temp > -90) { r[`temp${c}`] = temp; need-- }
+      const press = pctReading(p[`tirePress${c}`])
+      const temp = tempReading(p[`tireTemp${c}`])
+      if (r[`press${c}`] < 0 && press != null) { r[`press${c}`] = press; need-- }
+      if (r[`temp${c}`] <= -90 && temp != null) { r[`temp${c}`] = temp; need-- }
     }
   }
   const any = corners.some((c) => r[`press${c}`] >= 0 || r[`temp${c}`] > -90)

@@ -146,10 +146,10 @@ describe('#384 ticket 04: markers, each with a word', () => {
 })
 
 describe('#384 ticket 04: quick filters', () => {
-  it('"With warnings" names the four causes it counts (#416 ticket 8), and shows only drives with warnings', async () => {
+  it('"With warnings" names the three causes it counts (#416 ticket 8), and shows only drives with warnings', async () => {
     const { root } = await openList()
     const button = within(root).getByRole('button', { name: /With warnings/ })
-    expect(button.textContent).toBe('With warnings: fault codes, gaps, critical temperatures, knock')
+    expect(button.textContent).toBe('With warnings: fault codes, gaps, critical temperatures')
     expect(button).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(button)
     expect(button).toHaveAttribute('aria-pressed', 'true')

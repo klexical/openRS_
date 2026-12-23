@@ -1,10 +1,10 @@
 // What a drive's own page says when a warning cause could not be checked (#384 ticket 04). The words are the owner's to
-// pick (REPORT-04, owner question 2): every string shown is in this file. Since #416 ticket 8 all four causes are worked
-// out (fault codes, recording gaps, critical temperatures, knock), and the list's filter names them.
+// pick (REPORT-04, owner question 2): every string shown is in this file. Only validated causes are worked
+// out (fault codes, recording gaps, critical temperatures), and the list's filter names them.
 import type { DriveRecord } from './storage'
 
-/** The list's "With warnings" filter (#416 ticket 8): it names the four causes it counts. */
-export const WARNINGS_FILTER_LABEL = 'With warnings: fault codes, gaps, critical temperatures, knock'
+/** The list's "With warnings" filter (#416 ticket 8): it names the three causes it counts. */
+export const WARNINGS_FILTER_LABEL = 'With warnings: fault codes, gaps, critical temperatures'
 
 export const NOT_CHECKED_WORDS = {
   prefix: 'Warnings not checked: ',
@@ -41,8 +41,7 @@ export function notCheckedLine(d: Pick<DriveRecord, 'hasWarnings' | 'warnings' |
 
 /**
  * The page's line for the causes #416 ticket 8 added, when no warning was found: which of them could not be checked.
- * Knock is never "none" (owner, 2026-11-29): the app writes a knock table only when it caught an event, and its knock
- * reading is not yet confirmed on a car (#337).
+ * Knock is always unchecked. Legacy research rows cannot establish an event (#824).
  */
 export function alsoNotCheckedLine(d: Pick<DriveRecord, 'hasWarnings' | 'warnings'>): string | null {
   if (d.hasWarnings || !d.warnings) return null

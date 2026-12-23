@@ -2,6 +2,7 @@
 // (DriveExportBuilder.buildThermalRecordJson): which basis it has, the limits saved per profile segment, the per-sensor
 // peaks and the reading behind each TEMP flag. All temperatures arrive in °C; the page converts them for display.
 // A value the block does not hold, or holds as anything but a finite number, is left out: never a 0 or a made-up value.
+import { tempReading } from './readings'
 import type { ThermalCurve, ThermalProgression } from '../types/session'
 
 /** The sensors the app records, in the order it shows them; the block's keys are their names in lower case. */
@@ -60,6 +61,7 @@ const UNREADABLE: ThermalRecord = { basis: 'none', reason: 'unreadable' }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const temperature = (v: unknown): number | null => typeof v === 'number' ? tempReading(v) : null
 const str = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null)
 const level = (v: unknown): ThermalLevel | null => (v === 'NORMAL' || v === 'WARN' || v === 'CRIT' ? v : null)
 
@@ -74,9 +76,9 @@ function perSensor<T>(obj: unknown, read: (v: unknown) => T | null): Partial<Rec
   return out
 }
 
-function readLimits(v: unknown): ThermalLimits | null {
+export function readThermalLimits(v: unknown): ThermalLimits | null {
   if (!isObject(v)) return null
-  const warnC = num(v.warnC), critC = num(v.critC), flagThresholdC = num(v.flagThresholdC)
+  const warnC = temperature(v.warnC), critC = temperature(v.critC), flagThresholdC = temperature(v.flagThresholdC)
   return warnC != null && critC != null && flagThresholdC != null ? { warnC, critC, flagThresholdC } : null
 }
 
@@ -85,15 +87,15 @@ function readSegment(v: unknown): ThermalSegment | null {
   const profile = str(v.profile)
   const startOffsetMs = num(v.startOffsetMs)
   if (profile == null || startOffsetMs == null || startOffsetMs < 0) return null
-  return { profile, startOffsetMs, limits: perSensor(v.limits, readLimits), peaksC: perSensor(v.peaksC, num) }
+  return { profile, startOffsetMs, limits: perSensor(v.limits, readThermalLimits), peaksC: perSensor(v.peaksC, temperature) }
 }
 
 function readPeak(v: unknown): ThermalSensorPeak | null {
   if (!isObject(v)) return null
-  const peakC = num(v.peakC)
+  const peakC = temperature(v.peakC)
   if (peakC == null) return null
   const f = isObject(v.flag) ? v.flag : null
-  const readingC = num(f?.readingC), flagThresholdC = num(f?.flagThresholdC)
+  const readingC = temperature(f?.readingC), flagThresholdC = temperature(f?.flagThresholdC)
   return {
     peakC,
     peakProfile: str(v.peakProfile),
@@ -105,9 +107,9 @@ function readPeak(v: unknown): ThermalSensorPeak | null {
 
 function readLegacy(v: unknown): LegacySensor | null {
   if (!isObject(v)) return null
-  const driveEndC = num(v.driveEndC)
+  const driveEndC = temperature(v.driveEndC)
   if (driveEndC == null) return null
-  return { driveEndC, fixedLimitC: num(v.fixedLimitC), flagThresholdC: num(v.flagThresholdC), flagged: v.flagged === true }
+  return { driveEndC, fixedLimitC: temperature(v.fixedLimitC), flagThresholdC: temperature(v.flagThresholdC), flagged: v.flagged === true }
 }
 
 /** The export's `thermalRecord` block read as a record; missing or empty = absent, anything that does not read = unreadable. */
@@ -134,6 +136,15 @@ export function parseThermalRecord(raw: unknown): ThermalRecord {
   }
 }
 
+/** Revalidate previously parsed storage for display, without rewriting its original evidence.
+ * A stored profile flag is already an optional object (the raw JSON also had a flagged boolean). */
+export function thermalRecordForDisplay(record: ThermalRecord): ThermalRecord {
+  if (record.basis !== 'profile') return parseThermalRecord(record)
+  const sensors = Object.fromEntries(Object.entries(record.sensors).map(([key, sensor]) =>
+    [key, sensor ? { ...sensor, flagged: sensor.flag != null } : sensor]))
+  return parseThermalRecord({ ...record, sensors })
+}
+
 /** The app's name for a profile id; an id it does not know is shown as given. */
 export function profileName(id: string): string {
   return id.toUpperCase()
@@ -156,19 +167,22 @@ export interface ThermalRow {
   level: ThermalLevel | null
 }
 
+export function thermalEndpoint(v: number | undefined, peak: number): number | null {
+  return v != null && Number.isFinite(v) && v > -90 && v <= peak ? v : null
+}
+
 /**
  * One row per sensor with a recorded peak: start and end from the export's thermal progression, each unknown when it is
  * missing or above the record's peak (as the app: never adjust the peak to fit).
  */
 export function thermalRows(record: ThermalRecord, progression: ThermalProgression | undefined): ThermalRow[] {
   if (record.basis !== 'profile') return []
-  const endpoint = (v: number | undefined, peak: number) => (v != null && Number.isFinite(v) && v > -90 && v <= peak ? v : null)
   const rows: ThermalRow[] = []
   for (const sensor of THERMAL_SENSORS) {
     const p = record.sensors[sensor]
-    if (!p) continue
+    if (!p || tempReading(p.peakC) === null) continue
     const curve = progression?.[sensor] as ThermalCurve | undefined
-    rows.push({ sensor, peakC: p.peakC, level: p.peakLevel, startC: endpoint(curve?.startC, p.peakC), endC: endpoint(curve?.endC, p.peakC) })
+    rows.push({ sensor, peakC: p.peakC, level: p.peakLevel, startC: thermalEndpoint(curve?.startC, p.peakC), endC: thermalEndpoint(curve?.endC, p.peakC) })
   }
   return rows
 }

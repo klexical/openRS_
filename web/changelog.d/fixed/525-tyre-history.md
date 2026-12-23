@@ -1,0 +1,1 @@
+- **Tyre history** — Show each wheel’s last recorded readings in your selected units without assigning warning bands from unknown settings. Rear-only and isolated readings stay visible, and missing values stay blank in exported CSVs. (addresses [#525](https://github.com/klexical/openRS_/issues/525))

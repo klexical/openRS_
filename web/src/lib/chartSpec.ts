@@ -4,7 +4,7 @@
 // a sample without a reading is null (a gap), and a genuine 0 stays 0 (lib/readings.ts).
 import type { TripPoint } from '../types/session'
 import type { TimeRange } from './selection'
-import { numReading } from './readings'
+import { numReading, showDuty } from './readings'
 import { BOOST_SERIES, boostKeyOf, pressureIn } from './boost'
 import { convertSpeed, speedUnit, type BoostUnit, type UnitSystem } from './units'
 
@@ -78,16 +78,16 @@ export function chartSummary(spec: ChartSpec, range: TimeRange | null): string {
       if (v < lo) lo = v
       if (v > hi) hi = v
     })
-    return { label: s.label, lo, hi, gaps, any: lo !== Infinity }
+    return { label: s.label, role: s.role, lo, hi, gaps, any: lo !== Infinity }
   })
   if (!parts.some((p) => p.any)) return `${spec.title} (${spec.unit}), ${where}: no reading in this range.`
-  const num = (v: number) => roundTo(v, spec.decimals)
+  const num = (role: SeriesRole, v: number) => role === 'wgdc' ? showDuty(v) : roundTo(v, spec.decimals)
   const gapText = (n: number) => (n === 1 ? '1 sample with no reading' : `${n} samples with no reading`)
   if (parts.length === 1) {
     const p = parts[0]
-    return `${spec.title} (${spec.unit}), ${where}: lowest ${num(p.lo)}, highest ${num(p.hi)}.` + (p.gaps ? ` ${gapText(p.gaps)}.` : '')
+    return `${spec.title} (${spec.unit}), ${where}: lowest ${num(p.role, p.lo)}, highest ${num(p.role, p.hi)}.` + (p.gaps ? ` ${gapText(p.gaps)}.` : '')
   }
-  const each = parts.map((p) => (p.any ? `${p.label} lowest ${num(p.lo)}, highest ${num(p.hi)}` : `${p.label} no reading`)
+  const each = parts.map((p) => (p.any ? `${p.label} lowest ${num(p.role, p.lo)}, highest ${num(p.role, p.hi)}` : `${p.label} no reading`)
     + (p.any && p.gaps ? `, ${gapText(p.gaps)}` : ''))
   return `${spec.title} (${spec.unit}), ${where}: ${each.join('; ')}.`
 }

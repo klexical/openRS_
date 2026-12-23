@@ -1,0 +1,2 @@
+- **Android export schema 4** — Bookmarks show a dash for missing speed or RPM and keep measured zeros. ([#722](https://github.com/klexical/openRS_/issues/722))
+- **Previously imported drives** — Schema 4/5 drives imported by an earlier Sapphire retain a compatibility note for bookmark and fuel-economy readings, including after a backup restore. ([#722](https://github.com/klexical/openRS_/issues/722))

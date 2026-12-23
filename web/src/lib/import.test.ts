@@ -637,6 +637,42 @@ describe('DTC JSON parsing (T6B)', () => {
     expect(dtcs[0].freezeFrame!.entries[0].value).toBe('5500')
   })
 
+  it('keeps opaque snapshot metadata and rejects contradictory or malformed details without losing faults', async () => {
+    const freezeFrame = { recordNumber: 0, entries: [], identifierCount: 3, dataLength: 9 }
+    const fault = { module: 'PCM', code: 'P0123', status: 'ACTIVE', fullCode: 'P0123-81', failureType: '81', freezeFrame }
+    const session = await importZip(await buildZipFile({
+      'drive_test.csv': [CSV_HEADER, makeCsvRow(1000000)].join('\n'),
+      'dtc_scan_1000000.json': JSON.stringify({ codes: [
+        fault,
+        { ...fault, fullCode: 'P0123-82' },
+        { ...fault, freezeFrame: { ...freezeFrame, dataLength: 8 } },
+        { ...fault, fullCode: 'P0234-81', freezeFrame: { entries: [null] } },
+        { ...fault, freezeFrame: { recordNumber: 1, entries: [null, { value: { toString: null } }] } },
+      ] }),
+    }))
+    const dtcs = session.diagnostics!.dtcResults
+    expect(dtcs).toHaveLength(5)
+    expect(dtcs[4].freezeFrame?.entries[0].value).toBe('')
+    expect(dtcs[0].fullCode).toBe('P0123-81')
+    expect(dtcs[0].freezeFrame).toEqual(freezeFrame)
+    expect(dtcs[1].fullCode).toBeUndefined()
+    expect(dtcs[1].freezeFrame?.identifierCount).toBeUndefined()
+    expect(dtcs[2].freezeFrame?.identifierCount).toBeUndefined()
+    expect(dtcs[3].fullCode).toBeUndefined()
+    expect(dtcs[3].freezeFrame).toBeUndefined()
+  })
+
+  it('retains legacy record 255 entries without verified snapshot metadata', async () => {
+    const entries = [{ did: '0xF405', label: 'Legacy', value: 'unverified' }]
+    const session = await importZip(await buildZipFile({
+      'dtc_scan_1000000.json': JSON.stringify({ codes: [{
+        module: 'PCM', code: 'P0123', status: 'ACTIVE', fullCode: 'P0123-81', failureType: '81',
+        freezeFrame: { recordNumber: 255, entries, identifierCount: 1, dataLength: 3 },
+      }] }),
+    }))
+    expect(session.diagnostics!.dtcResults[0].freezeFrame).toEqual({ recordNumber: 255, entries })
+  })
+
   it('parses DTC codes without freeze frames', async () => {
     const dtcJson = JSON.stringify({
       version: 1, timestamp: 1713500000000, app: 'openRS_',

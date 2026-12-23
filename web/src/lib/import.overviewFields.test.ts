@@ -20,6 +20,14 @@ describe('#416 ticket 6: barometric pressure from the drive CSV', () => {
     expect(s.trip!.points.map((p) => p.baroKpa)).toEqual([98.4, null, 98.6])
   })
 
+  it('accepts only decimal absolute barometer readings in the Android range', async () => {
+    const rows = ['0', '59.9', '60', '96.5', '115', '115.1', '97junk', '0x61'].map((v, i) =>
+      String(1000000 + i * 1000) + ',50,19,0,800,0,CAN_0F8,' + v)
+    const csv = ['# openrs_csv_v2', HEADER, ...rows].join('\n')
+    const s = await importZip(await zipOf({ 'drive_20261029_120000.csv': csv }))
+    expect(s.trip!.points.map((p) => p.baroKpa)).toEqual([null, null, 60, 96.5, 115, null, null, null])
+  })
+
   it('an export without the column has no reading on any point (null), so the drive says it has none', async () => {
     const csv = ['timestamp_ms,lat,lng,speed_kph,rpm', '1000000,50,19,0,800', '1001000,50,19,0,800'].join('\n')
     const s = await importZip(await zipOf({ 'drive_20261029_120000.csv': csv }))

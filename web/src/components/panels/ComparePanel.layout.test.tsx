@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
-import { render, cleanup } from '@testing-library/react'
+import { render, cleanup, within } from '@testing-library/react'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -42,4 +42,40 @@ describe('Compare route maps at phone width (#344)', () => {
       expect(classes(grid)).toContain('md:grid-cols-2')
     })
   }
+})
+
+describe('historical schema 4/5 fuel economy', () => {
+  it.each([false, true])('withholds the stale fuel economy on either side (old is base=%s)', oldIsBase => {
+    const old = structuredClone(drive)
+    old.id = 'old'; old.name = 'Older import'; old.meta.exportSchemaVersion = 4; delete old.meta.schema4ProfileParsed
+    old.trip!.summary.avgFuelEconomy = 1.04
+    const fresh = structuredClone(drive)
+    fresh.id = 'fresh'; fresh.name = 'Fresh import'; fresh.meta.exportSchemaVersion = 4
+    Object.assign(fresh.meta, { schema4ProfileParsed: true })
+    fresh.trip!.summary.avgFuelEconomy = 10.4
+    const sessions = oldIsBase ? [old, fresh] : [fresh, old]
+    useStore.setState(storeWithSessions(sessions, null, sessions.map(s => s.id)))
+    const { getByText, getByRole } = render(<ComparePanel />)
+    expect(getByText(/Older import:.*earlier Sapphire/)).toBeDefined()
+    const card = within(getByRole('group', { name: 'Fuel Economy' }))
+    expect(card.getByTestId('figure').textContent).toBe(oldIsBase ? '10.4' : '—')
+    expect(card.getByTestId('base').textContent).toBe(oldIsBase ? 'base: —' : 'base: 10.4')
+    expect(card.queryByText(/%|▲|▼/)).toBeNull()
+    expect(getByRole('group', { name: 'Peak Speed' })).toBeDefined()
+  })
+})
+
+it('a historical profile without any export metadata remains comparable without trusting economy', () => {
+  const old = structuredClone(drive)
+  old.id = 'bare'; old.name = 'Restored legacy profile'
+  delete (old as Partial<Session>).meta
+  old.trip!.summary.avgFuelEconomy = 1.04
+  const fresh = structuredClone(drive)
+  fresh.id = 'fresh'; fresh.name = 'Fresh profile'; fresh.trip!.summary.avgFuelEconomy = 10.4
+  useStore.setState(storeWithSessions([old, fresh], null, [old.id, fresh.id]))
+  const { getByText, getByRole } = render(<ComparePanel />)
+  expect(getByText(/Restored legacy profile:.*earlier Sapphire/)).toBeDefined()
+  const card = within(getByRole('group', { name: 'Fuel Economy' }))
+  expect(card.getByTestId('base').textContent).toBe('base: —')
+  expect(card.getByTestId('figure').textContent).toBe('10.4')
 })

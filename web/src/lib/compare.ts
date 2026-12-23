@@ -1,3 +1,7 @@
+import { storedTripSummary } from './tripSummary'
+import { historicalProfileUnverified } from './exportSchema'
+import { convertTemp, tempUnit, type UnitSystem } from './units'
+import { comparableOil } from './oilPtuMapping'
 import type { Session, TripData, TripSummary, TripPoint } from '../types/session'
 import { tempReading, pctReading } from './readings'
 import { boostFor, boostLabel, primaryBoostSource, type BoostSource } from './boost'
@@ -47,7 +51,7 @@ export interface NormalizedPoint {
  * no figure for the other and no difference (#416 ticket 3); a card with no reading on either side, or with 0
  * on both, is left out.
  */
-export function computeDeltas(base: TripSummary, comp: TripSummary): KpiDelta[] {
+export function computeDeltas(base: Partial<TripSummary>, comp: Partial<TripSummary>): KpiDelta[] {
   const kpis: { key: keyof TripSummary; label: string; unit: string; higherIsBetter: boolean; reading?: (v: number) => number | null }[] = [
     { key: 'peakSpeedKph', label: 'Peak Speed', unit: 'kph', higherIsBetter: true },
     { key: 'avgSpeedKph', label: 'Avg Speed', unit: 'kph', higherIsBetter: true },
@@ -66,8 +70,9 @@ export function computeDeltas(base: TripSummary, comp: TripSummary): KpiDelta[] 
   return kpis
     .map(({ key, label, unit, higherIsBetter, reading }) => {
       const read = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? (reading ? reading(v) : v) : null)
+      if (key === 'peakOilTempC' && !comparableOil([base.oilPtuMapping, comp.oilPtuMapping])) return null
       const card = pair(label, unit, higherIsBetter, read(base[key]), read(comp[key]))
-      return card && card.baseValue === 0 && card.compValue === 0 ? null : card
+      return card && unit !== '°C' && card.baseValue === 0 && card.compValue === 0 ? null : card
     })
     .filter((d): d is KpiDelta => d !== null)
     .concat(boostDelta(base, comp))
@@ -78,11 +83,29 @@ export function computeDeltas(base: TripSummary, comp: TripSummary): KpiDelta[] 
  * its summary's 0 is the sum of 0/0 points, so it has no distance reading here (#416). Read from
  * the points, so it holds for drives stored before as well.
  */
-export function compareCards(base: TripData, comp: TripData): KpiDelta[] {
-  return computeDeltas(withDistanceReading(base), withDistanceReading(comp))
+export function compareCards(base: TripData, comp: TripData, unitSystem: UnitSystem = 'metric'): KpiDelta[] {
+  return computeDeltas(withDistanceReading(base), withDistanceReading(comp)).map((d) => {
+    if (d.unit !== '°C') return d
+    // Neither scale has an absolute zero. Don't display a scale-dependent percentage.
+    return {
+      ...d, unit: tempUnit(unitSystem), pctChange: null,
+      baseValue: d.baseValue == null ? null : convertTemp(d.baseValue, unitSystem),
+      compValue: d.compValue == null ? null : convertTemp(d.compValue, unitSystem),
+      diff: d.diff == null || unitSystem === 'metric' ? d.diff : d.diff * 9 / 5,
+    }
+  })
 }
-function withDistanceReading(trip: TripData): TripSummary {
-  return trip.points.some(hasPosition) ? trip.summary : { ...trip.summary, distanceKm: NaN }   // NaN: no reading
+/** Use parser provenance at the session boundary; never treat a stale historical average as a reading. */
+export function compareSessionCards(base: Session, comp: Session, unitSystem: UnitSystem = 'metric'): KpiDelta[] {
+  if (!base.trip || !comp.trip) return []
+  const safeTrip = (s: Session): TripData => historicalProfileUnverified(s.meta, !!s.trip?.profile)
+    ? { ...s.trip!, summary: { ...storedTripSummary(s.trip!.summary), avgFuelEconomy: NaN } as TripSummary }
+    : s.trip!
+  return compareCards(safeTrip(base), safeTrip(comp), unitSystem)
+}
+function withDistanceReading(trip: TripData): Partial<TripSummary> {
+  const summary = storedTripSummary(trip.summary) ?? {}
+  return trip.points.some(hasPosition) ? summary : { ...summary, distanceKm: NaN }   // NaN: no reading
 }
 
 /** A value only above 0: the import stores 0 (or nothing) for a fuel figure it could not compute. */
@@ -102,7 +125,7 @@ function pair(label: string, unit: string, higherIsBetter: boolean, baseValue: n
  * both from exports without sources); a genuine 0 peak compares. A drive with no boost reading keeps the card with no
  * figure for it, named by the other drive's measurement (#416 ticket 3).
  */
-function boostDelta(base: TripSummary, comp: TripSummary): KpiDelta[] {
+function boostDelta(base: Partial<TripSummary>, comp: Partial<TripSummary>): KpiDelta[] {
   const value = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? v : null)
   const a = value(base.peakBoostPsi), b = value(comp.peakBoostPsi)
   if (a !== null && b !== null && (base.peakBoostSource ?? null) !== (comp.peakBoostSource ?? null)) return []
@@ -140,33 +163,49 @@ export function normalizePoints(points: TripPoint[]): NormalizedPoint[] {
   }))
 }
 
-/**
- * Resample normalized points to a fixed number of bins for overlay alignment.
- * Uses nearest-neighbor sampling for simplicity.
- */
-export function resampleNormalized(points: NormalizedPoint[], bins = 200): NormalizedPoint[] {
-  if (points.length === 0) return []
-  const result: NormalizedPoint[] = []
-  for (let i = 0; i < bins; i++) {
-    const targetT = i / (bins - 1)
-    let best = points[0]
-    let bestDist = Math.abs(best.t - targetT)
-    for (let j = 1; j < points.length; j++) {
-      const dist = Math.abs(points[j].t - targetT)
-      if (dist < bestDist) {
-        best = points[j]
-        bestDist = dist
-      } else {
-        break
-      }
+// Share one time axis across all drives. Retain the exact coordinates on both sides of every
+// temperature gap, even when all sides fall within one grid step.
+export function overlayTimes(series: NormalizedPoint[][], bins: number, key?: 'oilTempC' | 'coolantC'): number[] {
+  const grid = Array.from({ length: bins }, (_, i) => i / (bins - 1))
+  if (!key) return grid
+  const counts = new Map(grid.map((t) => [t, 1]))
+  for (const points of series) {
+    let count = 1
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i]
+      // Multiple samples can share a timestamp. Preserve their order, including any gap.
+      count = a.t === b.t ? count + 1 : 1
+      if (count > 1) counts.set(b.t, Math.max(count, counts.get(b.t) ?? 0))
+      if ((a[key] === null) === (b[key] === null)) continue
+      if (!counts.has(a.t)) counts.set(a.t, 1)
+      if (!counts.has(b.t)) counts.set(b.t, 1)
     }
-    result.push({ ...best, t: targetT })
   }
-  return result
+  return [...counts].sort(([a], [b]) => a - b).flatMap(([t, n]) => Array<number>(n).fill(t))
+}
+
+/** Nearest recorded point at each increasing sample time. Walk the series once even with many gaps. */
+export function resampleNormalized(points: NormalizedPoint[], bins: number | number[] = 200, temperature?: 'oilTempC' | 'coolantC'): NormalizedPoint[] {
+  if (points.length === 0) return []
+  const times = typeof bins === 'number' ? overlayTimes([], bins) : bins
+  const sorted = points.some((p, i) => i > 0 && p.t < points[i - 1].t)
+    ? [...points].sort((a, b) => a.t - b.t) : points
+  let i = 0
+  return times.map((t) => {
+    while (i + 1 < sorted.length && sorted[i].t < t) i++
+    const a = sorted[i - 1], b = sorted[i]
+    const best = a && t !== b.t && Math.abs(t - a.t) <= Math.abs(b.t - t) ? a : b
+    if (b.t === t && sorted[i + 1]?.t === t) i++
+    // Only interpolate within an uninterrupted recorded run; never extend isolated readings into gaps.
+    if (temperature && best.t !== t && (!a || t <= a.t || a[temperature] === null || b[temperature] === null || t > b.t)) {
+      return { ...best, [temperature]: null, t }
+    }
+    return { ...best, t }
+  })
 }
 
 /** Get a display-friendly short name for a session. */
 export function sessionShortName(session: Session): string {
-  const name = session.name
+  const name = session.name || 'Unnamed drive'
   return name.length > 25 ? name.slice(0, 22) + '...' : name
 }

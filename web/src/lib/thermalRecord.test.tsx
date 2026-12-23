@@ -77,6 +77,23 @@ describe('#315 parse: the block as the export holds it, nothing invented', () =>
     expect(parseThermalRecord(raw)).toEqual({ basis: 'none', reason: 'unreadable' })
   })
 
+  it('rejects missing markers in peaks, flags, drive ends and limits and keeps real zero and subzero readings', () => {
+    const record = parseThermalRecord({
+      basis: 'profile',
+      segments: [{ profile: 'street', startOffsetMs: 0, peaksC: { oil: -99, ptu: -8, coolant: 0 },
+        limits: { oil: { warnC: -99, critC: 130, flagThresholdC: 123.5 } } }],
+      sensors: { oil: { peakC: -99, peakLevel: 'CRIT' }, coolant: { peakC: 0, flagged: true,
+        flag: { readingC: -99, flagThresholdC: 115 } } },
+    })
+    expect(record.basis).toBe('profile')
+    if (record.basis !== 'profile') return
+    expect(record.segments[0].peaksC).toEqual({ ptu: -8, coolant: 0 })
+    expect(record.segments[0].limits).toEqual({})
+    expect(record.sensors.oil).toBeUndefined()
+    expect(record.sensors.coolant).toMatchObject({ peakC: 0, flag: null })
+    expect(parseThermalRecord({ basis: 'legacy', sensors: { oil: { driveEndC: -99 } } })).toEqual({ basis: 'none', reason: 'unreadable' })
+  })
+
   it('a value that is not a finite number is left out, never read as 0', () => {
     const r = parseThermalRecord({
       basis: 'profile', flagged: true,
@@ -116,6 +133,28 @@ describe('#315 review round: rules each pinned by a test', () => {
     const seg = (profile: string, startOffsetMs: number) => ({ profile, startOffsetMs, limits: {}, peaksC: {} })
     expect(segmentNames([seg('street', 0), seg('custom', 60000), seg('custom', 120000)]))
       .toEqual(['STREET', 'CUSTOM', 'CUSTOM (edited)'])
+  })
+
+  it('stored limits and flags use the same missing-marker checks as fresh imports', () => {
+    const record: ThermalRecord = { basis: 'profile', flagged: true,
+      segments: [{ profile: 'track', startOffsetMs: 0,
+        limits: { oil: { warnC: -99, critC: 130, flagThresholdC: 123.5 } }, peaksC: { oil: -99 } }],
+      sensors: { oil: { peakC: 130, peakProfile: 'track', peakLevel: 'CRIT',
+        flag: { readingC: -99, flagThresholdC: 123.5, profile: 'track' } } } }
+    const original = structuredClone(record)
+    const { container } = render(<ThermalRecordCard record={record} />)
+    expect(container.textContent).not.toContain('-99')
+    expect(container.textContent).not.toContain('123.5')
+    expect(container.textContent).toContain('Flagged, but the reading behind the flag could not be read.')
+    expect(record).toEqual(original)
+  })
+
+  it('stored legacy invalid fixed limits are not printed as thresholds', () => {
+    const record: ThermalRecord = { basis: 'legacy', flagged: true,
+      sensors: { oil: { driveEndC: 90, fixedLimitC: -99, flagThresholdC: -99, flagged: true } } }
+    const { container } = render(<ThermalRecordCard record={record} />)
+    expect(container.textContent).not.toContain('-99')
+    expect(row('Oil')).toEqual(['Oil', '90°C', '—', '—'])
   })
 
   it('a record flagged with no readable flag entry says so, never a silent card', () => {

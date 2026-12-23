@@ -1,3 +1,4 @@
+import { storedTripSummary } from '../../lib/tripSummary'
 // Overview, the first view of a drive's page (#416 tickets 5 and 6; spec #389 stories 9–14). The route map and the
 // strip of the whole drive stay fixed at the top; below them the headline numbers and the speed, RPM and boost charts,
 // all following the one range and cursor (lib/selection.ts). Charts are described as data (lib/chartSpec.ts) and drawn
@@ -29,13 +30,13 @@ export function OverviewView() {
   const ranged = useMemo(() => summaryInRange(points, range, boostSource), [points, range, boostSource])
 
   if (state === 'being read' || state === 'read failed' || !session) return <div aria-busy="true" />
-  const schemaNote = exportSchemaNote(session.meta.exportSchemaVersion)
+  const schemaNote = exportSchemaNote(session.meta?.exportSchemaVersion, session.trip ? session.meta : undefined, !!session.trip?.profile)
   // the import's identity: the app and firmware that wrote it, a newer export than this Sapphire knows, Race Ready
   const about = (
     <div className="a-about">
       <p>
-        <span>App v{session.meta.appVersion}</span>
-        {session.meta.firmwareVersion !== 'unknown' && <span>Firmware {session.meta.firmwareVersion}</span>}
+        <span>{session.meta?.appVersion ? `App v${session.meta.appVersion}` : 'App version unknown'}</span>
+        {session.meta?.firmwareVersion && session.meta.firmwareVersion !== 'unknown' && <span>Firmware {session.meta.firmwareVersion}</span>}
         {points.some((p) => p.raceReady) && <span className="a-tag">Race Ready detected</span>}
       </p>
       {schemaNote && <p className="a-warn">{schemaNote}</p>}
@@ -46,26 +47,26 @@ export function OverviewView() {
     return <>{about}<p className="a-notice">This import has no drive recording, so there is no route or chart to show. Its session log is under Diagnostics.</p></>
   }
 
-  const s = trip.summary
+  const s = storedTripSummary(trip.summary)
   const orDash = (v: number | null | undefined, f: (v: number) => string) => (v == null || !Number.isFinite(v) ? '—' : f(v))
   const runs = perfRunLines(trip.perfRuns)
   const headline: { label: string; value: string; note?: string }[] = [
-    { label: 'Distance', value: ranged ? orDash(ranged.distanceKm, fmt.distance) : fmt.distance(s.distanceKm),
-      note: ranged || isDistanceEstimate(s) ? DISTANCE_ESTIMATE_NOTE : undefined },
-    { label: 'Duration', value: fmtDuration(ranged ? ranged.durationMs : s.durationMs) },
-    { label: 'Average speed', value: orDash(ranged ? ranged.avgSpeedKph : s.avgSpeedKph, fmt.speed) },
-    { label: 'Top speed', value: orDash(ranged ? ranged.peakSpeedKph : s.peakSpeedKph, fmt.speed) },
-    { label: 'Average RPM', value: orDash(ranged ? ranged.avgRpm : s.avgRpm, (v) => fmtNumber(v, 0)) },
-    { label: 'Peak RPM', value: orDash(ranged ? ranged.peakRpm : s.peakRpm, (v) => fmtNumber(v, 0)) },
-    { label: `Peak boost (${sourceName(boostSource)})`, value: orDash(ranged ? ranged.peakBoostPsi : s.peakBoostPsi, fmt.boost) },
-    { label: 'Peak lateral G', value: orDash(ranged ? ranged.peakLatG : s.peakLatG, (v) => `${fmtNumber(v, 2)} G`) },
-    { label: 'Peak longitudinal G', value: orDash(ranged ? ranged.peakLongG : s.peakLongG, (v) => `${fmtNumber(v, 2)} G`) },
-    { label: 'Peak coolant', value: fmt.temp(ranged ? ranged.peakCoolantC : s.peakCoolantC) },
-    { label: 'Peak oil', value: fmt.temp(ranged ? ranged.peakOilTempC : s.peakOilTempC) },
+    { label: 'Distance', value: ranged ? orDash(ranged.distanceKm, fmt.distance) : orDash(s?.distanceKm, fmt.distance),
+      note: ranged || (s && isDistanceEstimate(s)) ? DISTANCE_ESTIMATE_NOTE : undefined },
+    { label: 'Duration', value: orDash(ranged ? ranged.durationMs : s?.durationMs, fmtDuration) },
+    { label: 'Average speed', value: orDash(ranged ? ranged.avgSpeedKph : s?.avgSpeedKph, fmt.speed) },
+    { label: 'Top speed', value: orDash(ranged ? ranged.peakSpeedKph : s?.peakSpeedKph, fmt.speed) },
+    { label: 'Average RPM', value: orDash(ranged ? ranged.avgRpm : s?.avgRpm, (v) => fmtNumber(v, 0)) },
+    { label: 'Peak RPM', value: orDash(ranged ? ranged.peakRpm : s?.peakRpm, (v) => fmtNumber(v, 0)) },
+    { label: `Peak boost (${sourceName(boostSource)})`, value: orDash(ranged ? ranged.peakBoostPsi : s?.peakBoostPsi, fmt.boost) },
+    { label: 'Peak lateral G', value: orDash(ranged ? ranged.peakLatG : s?.peakLatG, (v) => `${fmtNumber(v, 2)} G`) },
+    { label: 'Peak longitudinal G', value: orDash(ranged ? ranged.peakLongG : s?.peakLongG, (v) => `${fmtNumber(v, 2)} G`) },
+    { label: 'Peak coolant', value: orDash(ranged ? ranged.peakCoolantC : s?.peakCoolantC, fmt.temp) },
+    { label: 'Peak oil', value: orDash(ranged ? ranged.peakOilTempC : s?.peakOilTempC, fmt.temp) },
     // whole-drive figures: they cannot be cut to a range, so they are left out while one is set
-    ...(!ranged && s.fuelUsedL > 0 ? [
+    ...(!ranged && s && Number.isFinite(s.fuelUsedL) && s.fuelUsedL > 0 ? [
       { label: 'Fuel used', value: `${fmtNumber(s.fuelUsedL)} L` },
-      { label: 'Economy', value: fmt.fuelEconomy(s.avgFuelEconomy) },
+      { label: 'Economy', value: orDash(s.avgFuelEconomy, fmt.fuelEconomy) },
     ] : []),
   ]
 
@@ -75,6 +76,7 @@ export function OverviewView() {
       <DriveTop trip={trip} />
       <section aria-labelledby="ov-numbers">
         <h2 id="ov-numbers" className="a-h2">{ranged ? 'This range' : 'Whole drive'}</h2>
+        {!s && !ranged && <p className="a-notice">No saved summary for this drive. Recorded readings remain available.</p>}
         <dl className="a-headline">
           {headline.map((h) => (
             <div key={h.label}><dt>{h.label}</dt><dd>{h.value}{h.note && <small>{h.note}</small>}</dd></div>

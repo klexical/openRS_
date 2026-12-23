@@ -71,8 +71,8 @@ describe('units', () => {
     expect(readingValues(reading('boostTip'), points, IMPERIAL)[0]).toBeCloseTo(1, 2)
     expect(kindUnit('temp', IMPERIAL)).toBe('°F')
     expect(kindUnit('boost', IMPERIAL)).toBe('bar')
-    expect(showValue('boost', 1.004, IMPERIAL)).toBe('1.00')
-    expect(showValue('temp', null, METRIC)).toBe('—')
+    expect(showValue(reading('boostTip'), 1.004, IMPERIAL)).toBe('1.00')
+    expect(showValue(reading('oil'), null, METRIC)).toBe('—')
   })
 
   it('brake pressure has no unit: the app records it without one', () => {
@@ -107,6 +107,21 @@ describe('the saved limits', () => {
     expect(limitLines(reading('speed'), t, 1_200_000, METRIC)).toEqual([])
     expect(limitsCaption(reading('speed'), t)).toBe('')
     expect(limitsCaption(null, t)).toBe('')
+  })
+
+  it.each([METRIC, IMPERIAL])('does not draw a stored invalid threshold in %o', units => {
+    const old = trip(points, { profile: profile({ basis: 'profile', flagged: false, sensors: {}, segments: [
+      { profile: 'street', startOffsetMs: 0, peaksC: {}, limits: { oil: lim(-99, 130) } },
+      { profile: 'race', startOffsetMs: 600_000, peaksC: {}, limits: { oil: lim(100, 110) } },
+    ] }) })
+    expect(limitLines(reading('oil'), old, 1_200_000, units)).toHaveLength(2)
+    expect(limitLines(reading('oil'), old, 1_200_000, units).every(line => line.fromMs === 600_000)).toBe(true)
+    expect(limitsCaption(reading('oil'), old)).not.toContain('Street')
+    const legacy = trip(points, { profile: profile({ basis: 'legacy', flagged: false, sensors: {
+      oil: { driveEndC: 95, fixedLimitC: -99, flagThresholdC: null, flagged: false },
+    } }) })
+    expect(limitLines(reading('oil'), legacy, 1_200_000, units)).toEqual([])
+    expect(limitsCaption(reading('oil'), legacy)).toContain('none are drawn')
   })
 
   it('a drive from before limits were saved shows its old fixed limit; a drive with no record shows none', () => {
@@ -168,4 +183,18 @@ describe('the table and the summary', () => {
       'Readings over time, 0:02 – 0:03: Oil (°C) lowest 20, highest 30.')
     expect(readingsSummary([], [], xs, null, events, METRIC)).toBe('Readings over time: no reading on the chart.')
   })
+})
+
+it('omits out-of-range legacy commands from Readings and retains a genuine zero', () => {
+  const old = [point(0, { wgdcPct: 199.21875 }), point(1, { wgdcPct: -1 })]
+  expect(availableReadings(old)).toEqual([])
+  const points = [...old, point(2, { wgdcPct: 0 })]
+  expect(availableReadings(points).map((r) => r.key)).toEqual(['wgdc'])
+  expect(readingValues(reading('wgdc'), points, METRIC)).toEqual([null, null, 0])
+})
+
+it('keeps both sides of the command threshold distinct in Readings summaries', () => {
+  const values = [[94.9981689453125, 95.001220703125]]
+  expect(readingsSummary([reading('wgdc')], values, [0, 1], null, [], METRIC)).toContain('lowest <95, highest 95')
+  expect(readingsSummary([reading('throttle')], values, [0, 1], null, [], METRIC)).toContain('lowest 95, highest 95')
 })

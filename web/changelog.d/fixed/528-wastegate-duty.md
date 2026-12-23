@@ -1,0 +1,1 @@
+- **Engine shows the peak wastegate command** — A high duty reading means the command reached 95%. The reading alone cannot confirm actuator position. Missing and invalid samples are excluded from peaks. A measured zero counts. Sapphire reads Android export schema 5. ([#528](https://github.com/klexical/openRS_/issues/528))

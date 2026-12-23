@@ -95,7 +95,7 @@ export function ReadingsChart({ driveId, trip }: { driveId: string; trip: TripDa
       const font = (size: number, bold = false) => `${bold ? '700 ' : ''}${Math.round(size * px)}px "JetBrains Mono", monospace`
       const two = kinds.length > 1
       const deg = (k: ReadingKind) => (k === 'temp' ? '°' : '')
-      const endText = (r: ReadingDef, v: number) => `${r.label} ${showValue(r.kind, v, units)}${deg(r.kind)}`
+      const endText = (r: ReadingDef, v: number) => `${r.label} ${showValue(r, v, units)}${deg(r.kind)}`
       // one kind of reading: the right gutter holds each line's name and last value, as wide as the longest of them
       const probe = document.createElement('canvas').getContext('2d')
       if (probe) probe.font = '700 12px "JetBrains Mono", monospace'
@@ -314,7 +314,7 @@ export function ReadingsChart({ driveId, trip }: { driveId: string; trip: TripDa
               {at === null ? <span className="a-rd-idle">Move over the chart to read every line at one moment.</span> : (
                 <>
                   <span>{clock(xs[at])}</span>
-                  {chosen.map((r, ci) => <span key={r.key}>{swatch(r)} {r.label} {showValue(r.kind, values[ci][at], units)}{values[ci][at] !== null && unitOf(r) ? ` ${unitOf(r)}` : ''}</span>)}
+                  {chosen.map((r, ci) => <span key={r.key}>{swatch(r)} {r.label} {showValue(r, values[ci][at], units)}{values[ci][at] !== null && unitOf(r) ? ` ${unitOf(r)}` : ''}</span>)}
                 </>
               )}
             </p>
@@ -341,8 +341,8 @@ export function ReadingsChart({ driveId, trip }: { driveId: string; trip: TripDa
                 return (
                   <tr key={r.key} data-lit={r.key === lit?.key}>
                     <th scope="row">{swatch(r)}{r.label}{unitOf(r) && <> <small>{unitOf(r)}</small></>}</th>
-                    <td>{showValue(r.kind, s.first, units)}</td><td>{showValue(r.kind, s.lowest, units)}</td>
-                    <td>{showValue(r.kind, s.highest, units)}</td><td>{showValue(r.kind, s.last, units)}</td>
+                    <td>{showValue(r, s.first, units)}</td><td>{showValue(r, s.lowest, units)}</td>
+                    <td>{showValue(r, s.highest, units)}</td><td>{showValue(r, s.last, units)}</td>
                   </tr>
                 )
               })}

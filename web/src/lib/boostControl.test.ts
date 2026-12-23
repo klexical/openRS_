@@ -9,6 +9,21 @@ const pt = (i: number, f: Partial<TripPoint>): TripPoint =>
   ({ ts: 1_000_000 + i * 1000, gear: '3', rpm: 4000, baroKpa: 100, ...f }) as TripPoint
 
 describe('engineCharts', () => {
+  it('labels the winning gauge sample even when another sample lacks a reference', () => {
+    const measured = pt(0, { tipActualKpa: 200, boostTargetKpa: 200, baroKpa: 96.5 })
+    const fallback = pt(1, { tipActualKpa: 202, boostTargetKpa: 200, baroKpa: null })
+    const [row] = boostSweep([fallback, measured])
+    expect(row.baroMeasured).toBe(true)
+    expect(row.peakBoostPsi).toBeCloseTo(103.5 * 0.14503773)
+    expect(boostSweep([measured, { ...fallback, tipActualKpa: 210 }])[0].baroMeasured).toBe(false)
+  })
+
+  it('rejects impossible references already stored in a drive', () => {
+    const p = pt(0, { tipActualKpa: 201.325, boostTargetKpa: 210, baroKpa: 0 })
+    expect(engineCharts([p], 'kPa')[0].series[0].values[0]).toBeCloseTo(100, 2)
+    expect(boostSweep([p])[0].baroMeasured).toBe(false)
+  })
+
   it('actual against target as gauge pressure in the chosen unit, and wastegate duty in %', () => {
     const [pressure, wastegate] = engineCharts([pt(0, { tipActualKpa: 200, boostTargetKpa: 210, wgdcPct: 40 })], 'kPa')
     expect(pressure.unit).toBe('kPa')
@@ -56,7 +71,7 @@ describe('boostSweep: one row per gear, by the app\'s rule (BoostSweepStats)', (
     pt(5, { gear: 'N', tipActualKpa: 150, boostTargetKpa: 150 }),                // not a gear 1–6
   ]
 
-  it('peak boost, average shortfall, samples and whether the wastegate ran out (≥ 95 %)', () => {
+  it('peak boost, average shortfall, samples and whether duty reached 95 %', () => {
     const rows = boostSweep(pts)
     expect(rows.map((r) => r.gear)).toEqual([3, 4])
     const [g3, g4] = rows
@@ -64,16 +79,24 @@ describe('boostSweep: one row per gear, by the app\'s rule (BoostSweepStats)', (
     expect(g3.peakBoostPsi).toBeCloseTo(105 * 0.14503773, 4)              // 205 − 100 baro
     expect(g3.avgShortfallPsi).toBeCloseTo(2.5 * 0.14503773, 4)           // (10 + −5) / 2
     expect(g3.maxWgdcPct).toBe(50)
-    expect(g3.wastegateRanOut).toBe(false)
+    expect(g3.highDuty).toBe(false)
     expect(g4.samples).toBe(1)
     expect(g4.avgShortfallPsi).toBeCloseTo(20 * 0.14503773, 4)
-    expect(g4.wastegateRanOut).toBe(true)
+    expect(g4.highDuty).toBe(true)
   })
 
-  it('a gear with no wastegate reading says so, never "did not run out"', () => {
+  it('keeps a stored out-of-range duty out of both the chart and sweep', () => {
+    const old = pt(0, { gear: '3', tipActualKpa: 160, boostTargetKpa: 170, wgdcPct: 199 })
+    expect(engineFields([old]).wgdcPct).toBe('empty')
+    expect(engineCharts([old], 'kPa')[1].series).toEqual([])
+    expect(boostSweep([old])[0].highDuty).toBeNull()
+    expect(old.wgdcPct).toBe(199)
+  })
+
+  it('a gear with no wastegate reading has no threshold result', () => {
     const [row] = boostSweep([pt(0, { gear: '2', tipActualKpa: 150, boostTargetKpa: 160, wgdcPct: null })])
     expect(row.maxWgdcPct).toBeNull()
-    expect(row.wastegateRanOut).toBeNull()
+    expect(row.highDuty).toBeNull()
   })
 
   it('peak against standard atmosphere when a sample had no measured baro, and says so', () => {

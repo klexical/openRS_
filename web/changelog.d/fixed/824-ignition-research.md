@@ -1,0 +1,1 @@
+- **Drive warnings** — Unverified ignition samples no longer trigger warnings on new or stored drives. Sapphire keeps the original rows and marks knock as unchecked. ([#824](https://github.com/klexical/openRS_/issues/824))

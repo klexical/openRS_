@@ -116,10 +116,15 @@ export function convertTirePress(psi: number, tpu: TirePressUnit): number {
 /** Decimal places per unit for tyre pressure labels. */
 export const tirePressDecimals = (tpu: TirePressUnit): number => (tpu === 'bar' ? 2 : tpu === 'kPa' ? 0 : 1)
 
+/** Already converted to the selected unit. Preserve the BCM's 0.05 psi steps in drive history. */
+export function tirePressValue(v: number, tpu: TirePressUnit): string {
+  if (!Number.isFinite(v)) return '—'
+  return v.toFixed(tpu === 'PSI' && !Number.isInteger(v * 10) ? 2 : tirePressDecimals(tpu))
+}
+
 export function fmtTirePress(psi: number, tpu: TirePressUnit): string {
-  if (psi < 0) return '—'
-  const v = convertTirePress(psi, tpu)
-  return `${v.toFixed(tirePressDecimals(tpu))} ${tpu}`
+  if (psi < 0 || !Number.isFinite(psi)) return '—'
+  return `${tirePressValue(convertTirePress(psi, tpu), tpu)} ${tpu}`
 }
 
 // ── Fuel economy ──
