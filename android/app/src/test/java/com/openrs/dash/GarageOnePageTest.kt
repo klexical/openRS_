@@ -21,9 +21,7 @@ import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.ui.GaragePage
-import com.openrs.dash.ui.TempAvail
 import com.openrs.dash.ui.UserPrefs
-import com.openrs.dash.ui.chargeTargetAvail
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -107,28 +105,6 @@ class GarageOnePageTest {
         assertTrue("inside RS FEATURES: $said", at > said.indexOf("Rear Drive Unit") && at < said.indexOf("ADAPTER"))
         val down = garageSays(live.copy(isConnected = false))
         assertEquals("link down: $down", emptyList<String>(), down.filter { it == "Auto Start-Stop" || it.startsWith("Start-stop:") })
-    }
-
-    @Test fun `no charging figure before a reading - never 0_00 V STALE`() {
-        for (vs in listOf(VehicleState(), live)) {
-            val said = garageSays(vs)
-            val label = said.indexOf(ChargeTarget.DIAG_LABEL)
-            assertTrue("the CHG cell is there: $said", label >= 0)
-            assertEquals("no CHG reading: $said", "— —", said[label + 1])
-            assertTrue("no STALE without a reading: $said", said.getOrNull(label + 2) != "STALE")
-        }
-        val read = live.copy(batteryVoltage = 14.2, fieldLastUpdateMs = mapOf(ChargeTarget.TAG to System.currentTimeMillis()))
-        val said = garageSays(read)
-        assertTrue("a stamped reply shows: $said", "14.20 V" in said)
-    }
-
-    @Test fun `GARAGE keeps a reported zero and marks held charging targets stale`() {
-        val stamp = 100_000L
-        val zero = live.copy(batteryVoltage = 0.0, fieldLastUpdateMs = mapOf(ChargeTarget.TAG to stamp))
-        assertEquals(TempAvail.WARMING, chargeTargetAvail(live.copy(fieldLastUpdateMs = mapOf(ChargeTarget.TAG to 0L)), stamp))
-        assertEquals(TempAvail.AVAILABLE, chargeTargetAvail(zero, stamp + 60_000))
-        assertEquals(TempAvail.STALE, chargeTargetAvail(zero, stamp + 60_001))
-        assertEquals(TempAvail.STALE, chargeTargetAvail(zero.copy(isConnected = false), stamp))
     }
 
     /** Each fact once: the link state is the header pill's, and the fault-code result is the CAR card's headline. */

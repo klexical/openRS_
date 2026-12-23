@@ -277,18 +277,19 @@ import kotlin.math.roundToInt
         Spacer(Modifier.height(Tokens.CardGap))
 
         // ── CAR: the fault-code result is the headline; the card opens the Car sheet ──
+        val cardAt = wallClockMs()
+        val chgAvail = vs.garageChargeAvailability(cardAt)
+        val chgValue = when (chgAvail) {
+            TempAvail.AVAILABLE, TempAvail.STALE -> "${"%.2f".format(vs.batteryVoltage)} V"
+            TempAvail.WARMING, TempAvail.UNAVAILABLE -> "— —"
+        }
         run {
-            val batteryAt = wallClockMs()
-            val chgAvail = chargeTargetAvail(vs, batteryAt)
-            val chgShown = chgAvail == TempAvail.AVAILABLE || chgAvail == TempAvail.STALE
-            val socAvail = vs.batteryAvailability("batterySoc", vs.batterySoc >= 0, batteryAt)
+            val socAvail = vs.batteryAvailability("batterySoc", vs.batterySoc >= 0, cardAt)
             val socShown = socAvail == TempAvail.AVAILABLE || socAvail == TempAvail.STALE
             GarageCarCard(
                 headline = carHeadline(scanRecord, dtcScanning, dtcScanElapsed, vs.isConnected),
                 readouts = listOf(
-                    // PCM 0x0304 as reported, the charging target (#365): the same label as the Car sheet's BATTERY panel
-                    Readout(ChargeTarget.DIAG_LABEL, if (chgShown) "${"%.2f".format(vs.batteryVoltage)} V" else "— —",
-                        sub = if (chgAvail == TempAvail.STALE) "STALE" else null),
+                    Readout(ChargeTarget.DIAG_LABEL, chgValue, sub = if (chgAvail == TempAvail.STALE) "STALE" else null),
                     Readout("SoC", if (socShown) "${vs.batterySoc.roundToInt()}%" else "— —",
                         sub = if (socAvail == TempAvail.STALE) "STALE" else null),
                     // Live-only: the last frame stays in VehicleState after a drop
@@ -782,7 +783,6 @@ import kotlin.math.roundToInt
                 }
                 fun shown(a: TempAvail) = a == TempAvail.AVAILABLE || a == TempAvail.STALE
                 val batteryAt = wallClockMs()
-                val battVAvail    = chargeTargetAvail(vs, batteryAt)
                 val battAAvail    = vs.batteryAvailability("batteryCurrentA", vs.batteryCurrentA > -900, batteryAt)
                 val battSocAvail  = vs.batteryAvailability("batterySoc", vs.batterySoc >= 0, batteryAt)
                 val prefs by UserPrefsStore.prefs.collectAsState()
@@ -799,8 +799,7 @@ import kotlin.math.roundToInt
                 ReadoutGrid(
                     rows = listOf(
                         listOf(
-                            // PCM 0x0304 as reported, the charging target (#365)
-                            Readout(ChargeTarget.DIAG_LABEL, if (shown(battVAvail)) "${"%.2f".format(vs.batteryVoltage)} V" else "— —", sub = availSub(battVAvail)),
+                            Readout(ChargeTarget.DIAG_LABEL, chgValue, sub = availSub(chgAvail)),
                             // Sign = direction (+ charging, − discharging); no colour
                             Readout("CURRENT", if (shown(battAAvail)) "${"%+.1f".format(vs.batteryCurrentA)} A" else "— —", sub = availSub(battAAvail)),
                             Readout("SoC", if (shown(battSocAvail)) "${vs.batterySoc.roundToInt()}%" else "— —", color = socColor, sub = availSub(battSocAvail)),
@@ -1311,11 +1310,11 @@ internal fun startStopLatchText(latched: Boolean?): String = when (latched) {
     null -> "UNKNOWN"
 }
 
-/** GARAGE shows the raw PCM 0x0304 target in volts. Only a stamped reply distinguishes zero from startup (#770). */
-internal fun chargeTargetAvail(vs: VehicleState, now: Long): TempAvail {
-    val stamp = vs.fieldLastUpdateMs[ChargeTarget.TAG]
-    return vs.batteryAvailability(ChargeTarget.TAG, vs.batteryVoltage >= 0 && (stamp ?: 0L) > 0L, now)
-}
-
 private fun VehicleState.batteryAvailability(tag: String, present: Boolean, now: Long) =
     scalarAvailFor(present, fieldLastUpdateMs[tag], now = now, receiptAgeMs = fieldAgeMs(tag, now)).whenDisconnected(isConnected)
+
+/** GARAGE shows PCM 0x0304 as reported, including zero. Only its own receipt distinguishes zero from startup (#770). */
+internal fun VehicleState.garageChargeAvailability(now: Long): TempAvail {
+    val received = (fieldLastUpdateMs[ChargeTarget.TAG] ?: 0L) > 0L
+    return batteryAvailability(ChargeTarget.TAG, received && batteryVoltage.isFinite() && batteryVoltage >= 0, now)
+}

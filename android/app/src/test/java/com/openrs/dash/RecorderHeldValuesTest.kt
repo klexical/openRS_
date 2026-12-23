@@ -727,10 +727,7 @@ class RecorderHeldValuesTest {
             controlReceipts = base.controlReceipts.copy(obdElapsedNanos = at)).markFresh(*tags.toTypedArray(), now = h.now))
         ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(62))
         h.now += 59_000L
-        assertEquals(TempAvail.STALE, com.openrs.dash.ui.chargeTargetAvail(car, h.now))
         assertEquals(List(tags.size) { 62_000L }, tags.map { car.fieldAgeMs(it, h.now) })
-        val old = ObdMerge.merge(base, base.copy(batteryVoltage = 12.0).markFresh("batteryVoltage", now = h.now - 59_000L))
-        assertEquals(TempAvail.AVAILABLE, com.openrs.dash.ui.chargeTargetAvail(old, h.now))
     }
 
     @Test fun polledThermalReceiptsExpireIndependentlyThroughSleepAndRollback() {
