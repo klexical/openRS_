@@ -11,6 +11,7 @@ import com.openrs.dash.data.DriveDao
 import com.openrs.dash.data.DriveDatabase
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.diagnostics.DriveSnapshot
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.service.DriveRecorder
 import com.openrs.dash.service.WeatherRepository
@@ -167,8 +168,8 @@ class ThumbnailInputRegressionTest {
     private fun join(job: Job) = runBlocking { withTimeout(30_000) { job.join() } }
     private fun finishesWithin(job: Job, ms: Long = 1_000) = runBlocking { withTimeoutOrNull(ms) { job.join(); true } } == true
 
-    private fun exportAsync(rec: DriveRecorder): () -> Pair<DriveEntity, List<DrivePointEntity>>? {
-        var result: Pair<DriveEntity, List<DrivePointEntity>>? = null
+    private fun exportAsync(rec: DriveRecorder): () -> DriveSnapshot? {
+        var result: DriveSnapshot? = null
         val t = Thread { result = runBlocking(Dispatchers.IO) { rec.snapshotActiveDrive() } }.apply { start() }
         return { t.join(30_000); result }
     }

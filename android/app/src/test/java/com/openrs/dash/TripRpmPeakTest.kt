@@ -122,6 +122,93 @@ class TripRpmPeakTest {
         }
     }
 
+    private fun reverse(engaged: Boolean, nanos: Long = System.nanoTime()) {
+        session.onCanFrame(0x080, byteArrayOf(if (engaged) 0x20 else 0, 0), 75.0,
+            receivedMs = h.now, receivedNanos = nanos, elapsedNanos = SystemClock.elapsedRealtimeNanos())
+    }
+
+    @Test fun expiredReverseDuringPauseCannotSupplyGearToTheFixOrResearch() {
+        val id = start()
+        rec.pauseDrive()
+        reverse(true)
+        assertEquals("R", PointGap.liveGear(live.readings.value, h.now))
+        rec.resumeDrive()
+        val resumed = h.now
+        for (offset in listOf(100L, 1000L)) {
+            h.now = resumed + offset
+            rpm(3000)
+            speed(60)
+        }
+        h.now = resumed + 2200
+        assertEquals(null, PointGap.liveGear(live.readings.value, h.now))
+        researchFix()
+        stop(id)
+        val point = h.dao.getPoints(id).single()
+        val event = h.dao.getKnockEvents(id).single()
+        assertEquals(3000, point.rpmReading())
+        assertEquals(60.0, point.speedReadingKph())
+        assertEquals(3000, event.rpm)
+        assertEquals(2.5, event.krDeg, 0.0)
+        assertEquals(null to 0, point.gearReading() to event.gearEst)
+        assertTrue(point.noReading!! and PointGap.GEAR != 0)
+        assertEquals("", DriveExportBuilder.buildCsv(listOf(point)).lines()[2].split(',')[5])
+        assertEquals("", DriveExportBuilder.buildKnockCsv(listOf(event)).lines()[2].split(',')[6])
+    }
+
+    @Test fun onlyANewReverseReceiptCanCrossResumeEvenInsideThePedalStampThrottle() {
+        val id = start()
+        rec.pauseDrive()
+        reverse(true)
+        val queued = System.nanoTime()
+        rec.resumeDrive()
+        h.now += 100
+        rpm(3000)
+        speed(60)
+        researchFix()
+        h.now += 100
+        reverse(true, queued)
+        researchFix()
+        h.now += 100
+        reverse(true)
+        researchFix()
+        h.now += 100
+        reverse(false)
+        researchFix()
+        h.now += 100
+        rpm(0)
+        speed(0)
+        researchFix()
+        stop(id)
+        val points = h.dao.getPoints(id)
+        assertEquals(listOf(null, null, "R", "3", "N"), points.map { it.gearReading() })
+        val events = h.dao.getKnockEvents(id)
+        assertEquals(listOf(0, 0, 7, 3, 0), events.map { it.gearEst })
+        assertEquals(0, points.last().rpmReading())
+        assertEquals(0.0, points.last().speedReadingKph())
+        assertEquals(0, events.last().rpm)
+    }
+
+    @Test fun anIndependentGearReportHasItsOwnIntervalAndExpiry() {
+        reverse(true)
+        val id = start()
+        h.now += 100
+        rpm(3000)
+        speed(60)
+        researchFix() // reverse predates START
+        h.now += 100
+        session.onCanFrame(0x230, byteArrayOf(0x20), 75.0, receivedMs = h.now,
+            receivedNanos = System.nanoTime(), elapsedNanos = SystemClock.elapsedRealtimeNanos())
+        assertEquals("2", PointGap.liveGear(live.readings.value, h.now))
+        researchFix()
+        h.now += 2001
+        rpm(3000)
+        speed(60)
+        assertEquals(null, PointGap.liveGear(live.readings.value, h.now))
+        researchFix()
+        stop(id)
+        checkResearch(id, Triple(3000, 60.0, null), Triple(3000, 60.0, 2), Triple(3000, 60.0, null))
+    }
+
     @Test fun rejectedMotionCannotReappearInTheResearchRowOrMarkWhenWallTimeCatchesUp() {
         val id = start()
         rpm(810)
@@ -241,6 +328,50 @@ class TripRpmPeakTest {
         rpm(6800)
         val resumed = checkNotNull(PointGap.gearReading(live.readings.value, h.now))
         assertEquals(false, resumed.follows(first))
+    }
+
+    @Test fun repeatedDirectGearExpiresByElapsedAgeDespiteWallCorrectionAndFreshMotion() {
+        fun direct(data: Byte) {
+            session.onCanFrame(0x230, byteArrayOf(data), 75.0, receivedMs = h.now,
+                receivedNanos = System.nanoTime(), elapsedNanos = SystemClock.elapsedRealtimeNanos())
+        }
+        val id = start()
+        val first = h.now
+        direct(0x40)
+        h.now += 500
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        direct(0x40)
+        assertEquals(first, live.readings.value.fieldLastUpdateMs["gear"])
+
+        // Only the repeated receipt is current. The simulated RPM/speed pair would estimate third.
+        h.now += 1700
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1700))
+        rpm(3000)
+        speed(60)
+        assertEquals("4", PointGap.liveGear(live.readings.value, h.now))
+        researchFix()
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        h.now += 100 // Wall clock corrected back 400 ms. The repeat looks 1.8 s old but is over 2 s old.
+        rpm(3000)
+        speed(60)
+        assertEquals(null, PointGap.liveGear(live.readings.value, h.now))
+        researchFix()
+        h.now += 100
+        direct(0x00)
+        rpm(0)
+        speed(0)
+        researchFix()
+        stop(id)
+
+        val points = h.dao.getPoints(id)
+        val events = h.dao.getKnockEvents(id)
+        assertEquals(points.map { it.timestamp }, events.map { it.timestamp })
+        assertEquals(listOf("4", null, "N"), points.map { it.gearReading() })
+        assertEquals(listOf(4, 0, 0), events.map { it.gearEst })
+        assertEquals(listOf(3000, 3000, 0), events.map { it.rpm })
+        assertEquals(listOf(60.0, 60.0, 0.0), points.map { it.speedReadingKph() })
+        assertEquals(0, points.last().rpmReading())
     }
 
     private fun stop(id: Long): DriveEntity {

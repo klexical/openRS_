@@ -62,11 +62,15 @@ class BleSlcanTransport(
             d.value = value
             return g.writeDescriptor(d)
         }
+        override fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean =
+            writeWithBoundary(service, characteristic, value, writeType) {}
         @Suppress("DEPRECATION")
-        override fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean {
+        override fun writeWithBoundary(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int,
+                                       beforeSubmit: () -> Unit): Boolean {
             val c = char(service, characteristic) ?: return false
             c.value = value
             c.writeType = writeType
+            beforeSubmit()
             return g.writeCharacteristic(c)
         }
         override fun requestMtu(mtu: Int) = g.requestMtu(mtu)

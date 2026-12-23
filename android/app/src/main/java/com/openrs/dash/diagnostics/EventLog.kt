@@ -9,6 +9,7 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -74,7 +75,7 @@ object EventLog {
 
     private sealed interface Msg
     private class Line(val text: String, val reserved: Boolean) : Msg
-    private class Start(val dir: File, val startedAtMs: Long, val header: Header, val session: Int) : Msg
+    private class Start(val dir: File, val startedAtMs: Long, val header: Header, val session: Int, val number: CompletableFuture<Int>) : Msg
     private object End : Msg
     private class Barrier(val done: CountDownLatch) : Msg
     private class Clear(val dir: File, val done: CountDownLatch) : Msg
@@ -85,6 +86,20 @@ object EventLog {
     /** Counts the sessions started: the writer gives up only the session a failed write belongs to. */
     @Volatile private var session = 0
     private var seq = 0L                                   // guarded by lock
+    private var fileNumber = CompletableFuture<Int>()       // assigned once by the writer for each session
+
+    /** STOP can share its millisecond with a later drive. Pin the queue order too, without waiting for disk.
+     * The writer assigns the session's file number asynchronously. An unresolved number keeps no positions. */
+    class PositionCutoff internal constructor(private val file: CompletableFuture<Int>, private val lastSeq: Long) {
+        internal fun includes(number: Int, line: String): Boolean {
+            val last = file.getNow(0)
+            if (number != last) return number < last
+            val seq = line.substringAfter(",\"seq\":", "").substringBefore(',').toLongOrNull() ?: return false
+            return seq <= lastSeq
+        }
+    }
+
+    internal fun positionCutoff() = synchronized(lock) { PositionCutoff(fileNumber, seq) }
     private val queueDropped = AtomicLong()
     private val capDropped = AtomicLong()
     @Volatile private var writeFailed = false
@@ -112,11 +127,12 @@ object EventLog {
      */
     fun sessionStart(diagnosticsDir: File?, startedAtMs: Long, header: Header?) {
         open = false
-        val mine = synchronized(lock) { seq = 0L; ++session }
+        val number = CompletableFuture<Int>()
+        val mine = synchronized(lock) { fileNumber = number; seq = 0L; ++session }
         queueDropped.set(0); capDropped.set(0); writeFailed = false
         if (diagnosticsDir == null || header == null || DemoMode.isActive) return
         ensureThread()
-        if (control(Start(File(diagnosticsDir, DIR), startedAtMs, header, mine), SESSION_WAIT_MS)) open = true
+        if (control(Start(File(diagnosticsDir, DIR), startedAtMs, header, mine, number), SESSION_WAIT_MS)) open = true
         else writeFailed = true   // the writer is stalled behind a full queue: this session has no event log, and the export says so
     }
 
@@ -227,6 +243,7 @@ object EventLog {
             m.dir.mkdirs()
             prune(m.dir)
             val n = nextNumber(m.dir)
+            m.number.complete(n)
             val h = m.header
             val sb = StringBuilder(256)
             sb.append("{\"k\":\"session\",\"schema\":\"").append(SCHEMA).append("\",\"n\":").append(n)
@@ -346,7 +363,10 @@ object EventLog {
      */
     fun open(session: SessionFile): java.io.InputStream? = try { session.file.inputStream() } catch (_: java.io.IOException) { null }
 
-    fun copy(session: SessionFile, input: java.io.InputStream, out: OutputStream, keepPositionMs: LongRange?) {
+    fun copy(
+        session: SessionFile, input: java.io.InputStream, out: OutputStream, keepPositionMs: LongRange?,
+        cutoff: PositionCutoff? = null,
+    ) {
         var startedAtMs: Long? = null
         var first = true
         fun write(line: ByteArrayOutputStream) {
@@ -358,7 +378,8 @@ object EventLog {
                 val text = line.toString(Charsets.UTF_8.name())
                 val cut = withoutPosition(text)
                 val at = startedAtMs?.let { start -> lineMs(text)?.let { start + it } }
-                if (cut === text || (keepPositionMs != null && at != null && at in keepPositionMs)) line.writeTo(out)
+                if (cut === text || (keepPositionMs != null && at != null && at in keepPositionMs &&
+                        cutoff?.includes(session.number, text) != false)) line.writeTo(out)
                 else out.write(cut.toByteArray(Charsets.UTF_8))
             }
             out.write('\n'.code)

@@ -144,7 +144,7 @@ class ObserverNoteEvidenceTest {
 
     @Test fun alreadyExpiredMotionStaysUnknownEvenWhenAFreshFrameArrivesWhileTyping() {
         val id = start(fixes = 1)
-        val old = appVs.readings.value
+        val old = appVs.readings.value.markFresh("rpm", "speedKph")
         val elapsed = SystemClock.elapsedRealtimeNanos()
         appVs.showForTest(old.copy(controlReceipts = old.controlReceipts.copy(
             speedElapsedNanos = elapsed, rpmElapsedNanos = elapsed,
@@ -166,8 +166,8 @@ class ObserverNoteEvidenceTest {
 
     @Test fun `a note typed in the form carries the moment the form opened - time, place and readings - not the save`() {
         val id = start(fixes = 1)                                           // fix 0: lat 10.0, 2,400 rpm
+        val opening = appVs.readings.value.markFresh("rpm", "speedKph")
         val elapsed = SystemClock.elapsedRealtimeNanos()
-        val opening = appVs.readings.value
         appVs.showForTest(opening.copy(controlReceipts = opening.controlReceipts.copy(
             speedElapsedNanos = elapsed, rpmElapsedNanos = elapsed,
         )))

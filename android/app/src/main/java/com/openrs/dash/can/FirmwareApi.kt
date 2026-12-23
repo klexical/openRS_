@@ -183,7 +183,10 @@ class BleFirmwareApi(
                 if (connection.transport !== transport || !connection.isCurrentAttempt(attempt)) {
                     throw WriteFailure.notSent("Adapter changed")
                 }
-                pending = PendingReply(transport, attempt, System.nanoTime(), clock())
+                // Clock bookkeeping can run arbitrary code; do it *before* sampling the monotonic
+                // submission boundary, not after. The BLE link invokes this after characteristic preparation.
+                val writtenAt = clock()
+                pending = PendingReply(transport, attempt, System.nanoTime(), writtenAt)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             // If a non-BLE transport cancels after submission, retain the same unanswered-request hold.

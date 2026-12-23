@@ -3,6 +3,7 @@ package com.openrs.dash.can
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.ExtremeReceipt
+import com.openrs.dash.data.GearReceipt
 import com.openrs.dash.data.PendingRise
 import com.openrs.dash.data.TemperatureHistory
 import com.openrs.dash.data.VehicleState
@@ -383,6 +384,8 @@ object CanDecoder {
                 exact else exact.markFresh(*tags, now = now)
         }
         val exact = when (id) {
+            ID_PEDALS -> decoded.copy(controlReceipts = prior.copy(reverseReceipt = GearReceipt(now, nanos, elapsedNanos)))
+            ID_GEAR -> decoded.copy(controlReceipts = prior.copy(gearReceipt = GearReceipt(now, nanos, elapsedNanos)))
             ID_ENGINE_TEMPS -> {
                 val oil = decoded.oilTempC.takeIf { it > ExtremeReceipt.OIL_C }?.let {
                     ExtremeReceipt.next(prior.highOil, it, now, nanos, tolerance = 2.0, elapsedNanos = elapsedNanos)

@@ -110,6 +110,10 @@ class TripReading internal constructor(internal val interval: Interval, internal
     internal class Interval(val driveId: Long, val afterNanos: Long)
 }
 
+/** Exact arrival of an independent gear indication, even inside the display stamp throttle. */
+@Immutable
+data class GearReceipt(val wallMs: Long, val nanos: Long?, val elapsedNanos: Long?)
+
 /** Monotonic receipt times in nanoseconds, never exported as calendar timestamps. */
 @Immutable
 data class ControlReceipts(
@@ -142,6 +146,8 @@ data class ControlReceipts(
     val fuelEpoch: Long? = null,
     val fuelReceiptNanos: Long? = null,
     val fuelElapsedNanos: Long? = null,
+    val reverseReceipt: GearReceipt? = null,
+    val gearReceipt: GearReceipt? = null,
     /** Exact 0x130 receipt without copying both field maps at 100 Hz. */
     val speedReceiptMs: Long? = null,
     val speedReceiptNanos: Long? = null,
@@ -569,7 +575,7 @@ data class VehicleState(
 
     /** A wall-clock correction cannot make a queued or sleeping phone's old reading recent again.
      * Keep negative wall ages for diagnostics. Round elapsed age up so 2 s + 1 ns is already stale. */
-    private fun receiptAgeMs(now: Long, at: Long?, elapsedNow: Long?, elapsedAt: Long?): Long? {
+    internal fun receiptAgeMs(now: Long, at: Long?, elapsedNow: Long?, elapsedAt: Long?): Long? {
         val wallAge = now - (at ?: return null)
         if (wallAge < 0 || elapsedAt == null) return wallAge
         val ns = (elapsedNow ?: android.os.SystemClock.elapsedRealtimeNanos()) - elapsedAt

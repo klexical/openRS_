@@ -5,7 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.openrs.dash.data.DriveDatabase
 import com.openrs.dash.data.DriveEntity
-import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.diagnostics.DriveSnapshot
 import com.openrs.dash.diagnostics.DiagnosticExporter
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -31,9 +31,9 @@ class ExportLatestDriveTest {
     }
     @After fun tearDown() { db.close() }
 
-    private fun pair(id: Long) = DriveEntity(id = id, startTime = id, endTime = id + 1) to emptyList<DrivePointEntity>()
+    private fun snapshot(id: Long) = DriveSnapshot(DriveEntity(id = id, startTime = id, endTime = id + 1), emptyList())
     private fun pick(recording: Boolean, demo: Boolean = false, active: Long? = 9, saved: Long? = 3) = runBlocking {
-        DiagnosticExporter.driveForExport(recording, demo, active = { active?.let(::pair) }, latestSaved = { saved?.let(::pair) })?.first?.id
+        DiagnosticExporter.driveForExport(recording, demo, active = { active?.let(::snapshot) }, latestSaved = { saved?.let(::snapshot) })?.drive?.id
     }
 
     @Test fun `the latest saved drive is the newest one that has ended`() {
@@ -60,7 +60,7 @@ class ExportLatestDriveTest {
      * the manifest says which drive the ZIP holds; a reader must not tie the session's findings to a saved drive.
      */
     @Test fun `the manifest says whether the export's drive is the recording or a saved one`() {
-        fun manifestOf(snapshot: Pair<DriveEntity, List<DrivePointEntity>>?, kind: String?): org.json.JSONObject {
+        fun manifestOf(snapshot: DriveSnapshot?, kind: String?): org.json.JSONObject {
             val ctx = ApplicationProvider.getApplicationContext<Application>()
             val dir = java.io.File(ctx.filesDir, "diagnostics")
             dir.listFiles()?.filter { it.name.endsWith(".zip") }?.forEach { it.delete() }
@@ -70,8 +70,8 @@ class ExportLatestDriveTest {
                 return org.json.JSONObject(z.getInputStream(z.getEntry("manifest.json")).readBytes().toString(Charsets.UTF_8))
             }
         }
-        assertEquals("saved", manifestOf(pair(3), DiagnosticExporter.DRIVE_SAVED).getString("drive"))
-        assertEquals("recording", manifestOf(pair(9), DiagnosticExporter.DRIVE_RECORDING).getString("drive"))
+        assertEquals("saved", manifestOf(snapshot(3), DiagnosticExporter.DRIVE_SAVED).getString("drive"))
+        assertEquals("recording", manifestOf(snapshot(9), DiagnosticExporter.DRIVE_RECORDING).getString("drive"))
         assertEquals("no drive in the ZIP, no key", false, manifestOf(null, DiagnosticExporter.DRIVE_SAVED).has("drive"))
     }
 

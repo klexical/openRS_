@@ -79,6 +79,27 @@ class MotionHistoryTest {
         assertEquals("3", PointGap.liveGear(state, now))
     }
 
+    @Test fun reverseExpiresOnItsOwnExactReceiptDespiteNewerMotion() {
+        fun reverse(previous: VehicleState, at: Long, elapsed: Long) = CanDecoder.stampFresh(
+            0x080, previous, checkNotNull(CanDecoder.decode(0x080, byteArrayOf(0x20, 0), previous)), at, elapsed, elapsed)
+        val first = reverse(state, now, nanos)
+        val repeated = reverse(first, now + 500, nanos + 500_000_000)
+        val motion = repeated.copy(rpm = 3000.0, speedKph = 60.0, ignCorrCyl1 = 2.5)
+            .markFresh("rpm", "speedKph", "ignCorrCyl1", now = now + 2000)
+        fun checkAt(wall: Long, elapsed: Long, current: Boolean) {
+            val at = now + wall
+            val tick = nanos + elapsed
+            val event = KnockCapture.eventsFrom(motion, FreshnessGate(1L), 0, at, null, null, tick).single()
+            assertEquals(3000, event.rpm)
+            assertEquals(if (current) 7 else 0, event.gearEst)
+            assertEquals(!current, PointGap.of(motion, at, tick) and PointGap.GEAR != 0)
+            assertEquals(if (current) "R" else null, PointGap.gearReading(motion, at, tick)?.display)
+        }
+        checkAt(2500, 2_500_000_000L, true)
+        checkAt(2501, 2_500_000_000L, false)
+        checkAt(2500, 2_500_000_001L, false)
+    }
+
     @Test fun fixSessionAndResearchRowsUseTheSameInclusiveElapsedBoundary() {
         val arrival = nanos
         frame(0x090, 1500, 0, sleep = arrival)

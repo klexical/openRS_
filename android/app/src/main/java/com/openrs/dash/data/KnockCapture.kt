@@ -51,7 +51,7 @@ object KnockCapture {
                 boostSource = boost.source.name,
                 iatC        = vs.intakeTempC,
                 throttlePct = vs.throttleOrPedalPct,
-                gearEst     = if (motion.canEstimateGear) vs.derivedGear else 0,
+                gearEst     = motion.gear ?: 0,
                 lat         = lat,
                 lng         = lng,
                 cylinder    = cyl

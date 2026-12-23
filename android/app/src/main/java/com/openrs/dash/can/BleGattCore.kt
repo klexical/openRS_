@@ -22,6 +22,13 @@ interface GattLink {
     /** Write the characteristic's CCCD; false = refused, or the characteristic has no CCCD. */
     fun writeCccd(service: UUID, characteristic: UUID, value: ByteArray): Boolean
     fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean
+    /** Invoke [beforeSubmit] after all characteristic preparation, immediately at stack-call entry.
+     * A synchronous notification during the platform call can precede its eventual write ACK. */
+    fun writeWithBoundary(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int,
+                          beforeSubmit: () -> Unit): Boolean {
+        beforeSubmit()
+        return write(service, characteristic, value, writeType)
+    }
     fun requestMtu(mtu: Int): Boolean
     /**
      * Ask for `BluetoothGatt.CONNECTION_PRIORITY_HIGH` (#513): a shorter connection interval, so more notifications reach
@@ -92,6 +99,11 @@ class BleGattCore(
 
     private val lines = Channel<ReceivedLine>(256)
     private val lineBuffer = StringBuilder()
+    // A terminating fragment must not make already-buffered payload look newly received.
+    private var lineStarted = false
+    private var lineWall = 0L
+    private var lineNanos = 0L
+    private var lineElapsed = 0L
     /** The line being received passed [MAX_SLCAN_LINE_CHARS]: it is discarded up to its CR, and the next line starts clean. */
     private var discardingLine = false
     private val writeMutex = Mutex()
@@ -171,25 +183,39 @@ class BleGattCore(
      */
     fun onNotify(characteristic: UUID, bytes: ByteArray) {
         if (characteristic != profile?.notify) return
-        val wall = DiagnosticLogger.sessionClock()
         val nanos = System.nanoTime()
         val elapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        val wall = DiagnosticLogger.sessionClock()
         var completed = 0                                      // SLCAN lines this notification ended (#421)
         for (b in bytes) {
             if (b.toInt() and 0xFF == 0x0D) {
                 val line = lineBuffer.toString(); lineBuffer.clear()
+                val started = lineStarted
+                lineStarted = false
                 if (discardingLine) { discardingLine = false; continue }
                 if (line.isNotEmpty()) {
                     completed++
-                    val sent = lines.trySend(ReceivedLine(line, wall, nanos, elapsedNanos))
+                    val sent = lines.trySend(ReceivedLine(line,
+                        if (started) lineWall else wall,
+                        if (started) lineNanos else nanos,
+                        if (started) lineElapsed else elapsedNanos))
                     if (sent.isFailure && !sent.isClosed) DiagnosticLogger.countLineDropped()   // full; closed = link gone
                 }
             } else if (discardingLine) {
                 continue
             } else if (lineBuffer.length < MAX_SLCAN_LINE_CHARS) {
+                // The protocol permits a single leading LF carried over from the previous CRLF.
+                // It is not evidence for ownership of the next substantive line.
+                if (!lineStarted && !(lineBuffer.isEmpty() && b == 0x0A.toByte())) {
+                    lineWall = wall
+                    lineNanos = nanos
+                    lineElapsed = elapsedNanos
+                    lineStarted = true
+                }
                 lineBuffer.append(b.toInt().toChar())
             } else {
                 discardingLine = true
+                lineStarted = false
                 lineBuffer.clear()
                 DiagnosticLogger.countOverlongLine()
             }
@@ -291,8 +317,9 @@ class BleGattCore(
             // Polls share this lock. A queued command is still unsent until the stack takes the first part.
             // SLCAN cannot be acted on until the terminating CR. At MTU 23 that is in part two.
             fun submitPart(): Boolean {
-                if (end == payload.size) beforeSubmit()
-                return l.write(p.service, p.write, bytes, writeType)
+                return l.writeWithBoundary(p.service, p.write, bytes, writeType) {
+                    if (end == payload.size) beforeSubmit()
+                }
             }
             val accepted = try {
                 kotlin.coroutines.coroutineContext.ensureActive()

@@ -709,11 +709,7 @@ private fun TripPageContent(
                 onBatchExport = { selectedDrives ->
                     if (selectedDrives.any { it.id < 0 }) return@DriveHistoryList
                     scope.launch(Dispatchers.IO) {
-                        val dao = DriveDatabase.getInstance(context).driveDao()
-                        val drivesWithPoints = selectedDrives.map { d ->
-                            d to dao.getPoints(d.id)
-                        }
-                        DiagnosticExporter.shareDrives(context, drivesWithPoints)
+                        DiagnosticExporter.shareHistoryDrives(context, selectedDrives)
                     }
                 },
                 modifier = Modifier.weight(0.55f).fillMaxWidth()
@@ -772,11 +768,7 @@ private fun TripPageContent(
                 exportDrive = null
                 if (drive.id < 0) return@ExportOptionsSheet   // preview: nothing is exported
                 scope.launch(Dispatchers.IO) {
-                    val dao = DriveDatabase.getInstance(context).driveDao()
-                    val pts = dao.getPoints(drive.id)
-                    DiagnosticExporter.shareDrive(
-                        context, drive, pts, components = components
-                    )
+                    DiagnosticExporter.shareHistoryDrive(context, drive, components)
                 }
             },
             onDismiss = { exportDrive = null },

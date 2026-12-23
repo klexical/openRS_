@@ -183,6 +183,7 @@ object PointGap {
     internal data class GearReading(
         val display: String, val source: String, val at: Long, val speedAt: Long? = null,
         val rpmElapsed: Long? = null, val speedElapsed: Long? = null,
+        val receiptNanos: Long? = null,
     ) {
         private fun continuous(old: Long?, next: Long?) =
             if (old == null || next == null) old == next else next - old in 0L..BoostRule.LINK_FRESH_MS * 1_000_000L
@@ -203,8 +204,10 @@ object PointGap {
             else -> CanDecoder.RPM_TAG
         }
         if (source != CanDecoder.RPM_TAG) {
-            if (!current(vs, source, now)) return null
-            return GearReading(vs.gearDisplay, source, vs.fieldLastUpdateMs.getValue(source))
+            val receipt = if (source == CanDecoder.GEAR_TAG) vs.controlReceipts.gearReceipt else vs.controlReceipts.reverseReceipt
+            val at = receipt?.wallMs ?: vs.fieldLastUpdateMs[source] ?: return null
+            if (!currentAge(vs.receiptAgeMs(now, at, elapsedNow, receipt?.elapsedNanos))) return null
+            return GearReading(vs.gearDisplay, source, at, receiptNanos = receipt?.nanos)
         }
         // Live gear retains the extreme-speed rule, independently of rise confirmation.
         if (!vs.speedSupported || liveRpm(vs, now, elapsedNow) == null || liveSpeed(vs, now, elapsedNow) == null) return null
@@ -220,13 +223,25 @@ object PointGap {
     internal fun liveThrottle(vs: VehicleState, now: Long): Double? =
         vs.throttleOrPedalPct.takeIf { vs.isConnected && current(vs, throttleTag(vs), now) }
 
-    /** One pair for the fix and all its consumers. The recorder also checks interval ownership. */
-    internal class Motion(val rpm: Double?, val speedKph: Double?) {
-        val canEstimateGear get() = rpm != null && speedKph != null
-    }
+    /** The point and research row share one decision. Zero is neutral, null is unavailable. */
+    internal class Motion(val rpm: Double?, val speedKph: Double?, val gear: Int? = null)
 
-    internal fun motion(vs: VehicleState, nowMs: Long, elapsedNow: Long?) =
-        Motion(vs.rpmForHistory(nowMs, elapsedNow), DriveState.freshSpeedKph(vs, nowMs, elapsedNow))
+    internal fun motion(
+        vs: VehicleState, nowMs: Long, elapsedNow: Long?,
+        rpm: Double? = vs.rpmForHistory(nowMs, elapsedNow),
+        speedKph: Double? = DriveState.freshSpeedKph(vs, nowMs, elapsedNow),
+        acceptsReport: (GearReading) -> Boolean = { true },
+    ): Motion {
+        // A held independent indication still selects its source. If it expired we cannot
+        // infer that reverse was released or substitute an RPM/speed estimate.
+        val gear = when {
+            vs.gear > 0 || vs.reverseStatus -> gearReading(vs, nowMs, elapsedNow)?.takeIf(acceptsReport)
+                ?.let { if (vs.gear > 0) vs.gear else vs.derivedGear }
+            rpm != null && speedKph != null -> vs.derivedGear
+            else -> null
+        }
+        return Motion(rpm, speedKph, gear)
+    }
 
     /** The bits of the values [vs] holds no current reading of at [nowMs]. */
     fun of(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Int =
@@ -242,8 +257,7 @@ object PointGap {
         if (!current(vs, com.openrs.dash.can.CanDecoder.WHEELS_TAG, nowMs)) bits = bits or WHEELS
         if (!current(vs, com.openrs.dash.can.CanDecoder.BRAKE_TAG, nowMs)) bits = bits or BRAKE
         if (!current(vs, com.openrs.dash.can.CanDecoder.STEERING_TAG, nowMs)) bits = bits or STEERING
-        // The gear shown is worked out from RPM and speed (0x230 does not broadcast): no gear without both
-        if (!motion.canEstimateGear) bits = bits or GEAR
+        if (motion.gear == null) bits = bits or GEAR
         return bits
     }
 

@@ -35,6 +35,7 @@ import com.openrs.dash.data.KnockCapture
 import com.openrs.dash.data.PullTracker
 import com.openrs.dash.data.RecordingGapMonitor
 import com.openrs.dash.diagnostics.DiagnosticLogger
+import com.openrs.dash.diagnostics.DriveSnapshot
 import com.openrs.dash.data.FixVerdict
 import com.openrs.dash.data.LapEntity
 import com.openrs.dash.data.LapFix
@@ -555,25 +556,30 @@ class DriveRecorder(
         return MotionAdmission(active, clock(), android.os.SystemClock.elapsedRealtimeNanos())
     }
 
-    private data class TripSnapshot(val frame: VehicleState, val rpm: TripReading?, val speed: TripReading?) {
+    private data class TripSnapshot(
+        val frame: VehicleState, val rpm: TripReading?, val speed: TripReading?, val interval: TripReading.Interval?,
+    ) {
         /** Age and reset can withdraw an admitted report at observation, never reinstate a rejected one.
          * Synthetic feeds without transport receipts retain wall-clock ordering. */
         fun motion(state: DriveState, now: Long, elapsed: Long): PointGap.Motion {
             if (state.phase != DrivePhase.RECORDING) return PointGap.Motion(null, null)
             val receipts = frame.controlReceipts
+            fun inInterval(wall: Long) = wall >= state.startTime && state.resumedAtMs?.let { wall > it } != false
             fun sample(reading: TripReading?, nanos: Long?, wall: Long?, current: Double?): Double? {
                 if (current == null) return null
-                if (nanos == null) return current.takeIf {
-                    wall != null && wall >= state.startTime && state.resumedAtMs?.let { wall > it } != false
-                }
+                if (nanos == null) return current.takeIf { wall != null && inInterval(wall) }
                 if (receipts.peaksResetNanos?.let { nanos <= it } == true) return null
                 return reading?.value
             }
-            val current = PointGap.motion(frame, now, elapsed)
-            return PointGap.Motion(
-                sample(rpm, receipts.rpmReceiptNanos, frame.baroReceiptMs, current.rpm),
-                sample(speed, receipts.speedReceiptNanos, frame.speedReceiptMs, current.speedKph),
-            )
+            return PointGap.motion(frame, now, elapsed,
+                sample(rpm, receipts.rpmReceiptNanos, frame.baroReceiptMs, frame.rpmForHistory(now, elapsed)),
+                sample(speed, receipts.speedReceiptNanos, frame.speedReceiptMs, DriveState.freshSpeedKph(frame, now, elapsed)),
+            ) { report ->
+                val nanos = report.receiptNanos
+                if (nanos == null) inInterval(report.at)
+                else interval != null && nanos > interval.afterNanos && frame.acceptsReceipt(nanos) &&
+                    receipts.peaksResetNanos?.let { nanos <= it } != true
+            }
         }
     }
 
@@ -589,7 +595,7 @@ class DriveRecorder(
         if (close) owner.motionWindow = null
         return TripSnapshot(frame,
             frame.controlReceipts.tripRpm?.takeIf { it.interval === interval },
-            frame.controlReceipts.tripSpeed?.takeIf { it.interval === interval })
+            frame.controlReceipts.tripSpeed?.takeIf { it.interval === interval }, interval)
     }
 
     private fun DriveState.including(event: TripReading?): DriveState =
@@ -720,6 +726,8 @@ class DriveRecorder(
     /** STOP and any export which outlives it use one drive's closing state and end readings.
      * A late fix can add a point without reviving fuel from a closed interval or losing a higher RPM. */
     private class ClosingDrive(val state: DriveState, val end: VehicleState, val at: Long) {
+        private val cutoff = DriveSnapshot.LogCutoff()
+
         fun summary(owner: DriveRun): LiveSummary {
             val fix = owner.latest
             val late = fix.state?.takeIf { it.totalPointCount > state.totalPointCount }
@@ -727,7 +735,7 @@ class DriveRecorder(
                 fuel = if (late.recordingInterval == state.recordingInterval) late.fuel else state.fuel,
                 peakRpm = maxOf(late.peakRpm, state.peakRpm),
             ) ?: state
-            return LiveSummary(complete, fix.parts, owner.startOilTempC, owner.startCoolantTempC, end, at)
+            return LiveSummary(complete, fix.parts, owner.startOilTempC, owner.startCoolantTempC, end, at, cutoff)
         }
     }
 
@@ -1342,7 +1350,7 @@ class DriveRecorder(
      * [DriveEntity] carries the summary STOP would write at this moment ([summarize], #321), with the end time and the
      * name unset, rather than the zeroed Room record.
      */
-    suspend fun snapshotActiveDrive(): Pair<DriveEntity, List<DrivePointEntity>>? {
+    suspend fun snapshotActiveDrive(): DriveSnapshot? {
         // Pin the owner before switching dispatchers. A later START cannot supply its readings.
         val r = run
         val state = _driveState.value
@@ -1377,7 +1385,8 @@ class DriveRecorder(
                 } while (true)
                 // STOP may have finalized the row before the first read. This export
                 // was requested while open. Leave the saved name and end time in Room.
-                Pair(summarize(drive.copy(endTime = 0L, name = null), allPoints, live), allPoints)
+                // The same locked observation supplied either this run's STOP time or its live cutoff.
+                DriveSnapshot(summarize(drive.copy(endTime = 0L, name = null), allPoints, live), allPoints, live.at, live.cutoff)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e                                       // the caller went away — not a failed export
             } catch (e: Exception) {
@@ -1597,7 +1606,7 @@ class DriveRecorder(
     /** What [summarize] takes from a recording (STOP or an export during the drive): the live state and the run's parts. */
     private class LiveSummary(
         val state: DriveState, val parts: SummaryParts, val startOilTempC: Double, val startCoolantTempC: Double,
-        val endVs: VehicleState, val at: Long,
+        val endVs: VehicleState, val at: Long, val cutoff: DriveSnapshot.LogCutoff? = null,
     )
 
     // ── Event bookmarks ──────────────────────────────────────────────────
