@@ -174,6 +174,61 @@ describe('current export', () => {
     expect(s.trip!.summary.avgFuelEconomy).toBe(0)
   })
 
+  it.each(['peaks', 'modeTimeline', 'bookmarks', 'laps', 'perfRuns'])('malformed optional %s cannot bypass raw fuel-span validity', async section => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '5')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    profile.drive = { ...profile.drive, distanceKm: 100, fuelSpanKm: 0, fuelUsedL: 1.04, avgFuelL100km: 10.4 }
+    profile[section] = [null]
+    const csvName = Object.keys(files).find(n => n.endsWith('.csv'))!
+    const [comment, header, ...rows] = files[csvName].trim().split('\n')
+    const fuelIdx = header.split(',').indexOf('fuel_pct')
+    files[csvName] = [comment, header, ...rows.map((row, i) => {
+      const cells = row.split(',')
+      cells[fuelIdx] = String(80 - i * 0.1)
+      return cells.join(',')
+    })].join('\n')
+    files[name] = JSON.stringify(profile)
+    const imported = await importZip(await file(files))
+    expect(imported.trip!.summary.avgFuelEconomy).toBe(0)
+    expect(imported.trip!.summary.fuelUsedL).toBe(1.04)
+    expect(imported.trip!.profile).toBeDefined()
+  })
+
+  it('skips an unreadable optional row while retaining its valid neighbor and other sections', async () => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '5')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    const unreadable = { toString: null, valueOf: null }
+    profile.drive = { ...profile.drive, fuelSpanKm: 10, fuelUsedL: 1.04, avgFuelL100km: 10.4 }
+    profile.peaks = [{ type: unreadable }, { type: 'RPM', value: 5000 }]
+    profile.modeTimeline = [{ mode: unreadable }, { mode: 'NORMAL', startMs: 0, endMs: 1000 }]
+    profile.bookmarks = [{ label: unreadable }, { label: 'kept', speedKph: 0, rpm: null }]
+    profile.laps = [{ lapNumber: unreadable }, { lapNumber: 2, lapTimeMs: 1234 }]
+    profile.perfRuns = [{ type: unreadable }, { type: '0-60', timeMs: 4567 }]
+    files[name] = JSON.stringify(profile)
+    const imported = await importZip(await file(files))
+    expect(imported.trip?.summary.avgFuelEconomy).toBe(10.4)
+    expect(imported.trip?.profile?.peaks).toMatchObject([{ type: 'RPM', value: 5000 }])
+    expect(imported.trip?.canonicalModeTimeline).toEqual([{ mode: 'NORMAL', startMs: 0, endMs: 1000 }])
+    expect(imported.trip?.bookmarks).toMatchObject([{ label: 'kept', speedKph: 0, rpm: null }])
+    expect(imported.trip?.laps).toMatchObject([{ lapNumber: 2, lapTimeMs: 1234 }])
+    expect(imported.trip?.perfRuns).toMatchObject([{ type: '0-60', timeMs: 4567 }])
+  })
+
+  it.each([0, 10])('preserves raw span decision even when profile coercion fails (span=%i)', async span => {
+    const files = withManifestVersion(dirFiles(LEGACY_DRIVE), '5')
+    const name = Object.keys(files).find(n => n.startsWith('drive_profile_'))!
+    const profile = JSON.parse(files[name])
+    profile.drive = { ...profile.drive, distanceKm: 100, fuelSpanKm: span, fuelUsedL: 1.04, avgFuelL100km: 10.4,
+      tags: { toString: null, valueOf: null } }
+    files[name] = JSON.stringify(profile)
+    const imported = await importZip(await file(files))
+    expect(imported.trip?.profile).toBeUndefined()
+    expect(imported.trip?.summary.fuelUsedL).toBe(1.04)
+    expect(imported.trip?.summary.avgFuelEconomy).toBe(span > 0 ? 10.4 : 0)
+  })
+
   it.each([false, true])('keeps the provenance of the profile which actually fills a CSV-only import (verified=%s)', async verified => {
     globalThis.indexedDB = new IDBFactory()
     const files = dirFiles(LEGACY_DRIVE)

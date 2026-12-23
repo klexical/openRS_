@@ -51,7 +51,9 @@ export function TempStackChart({ points, syncId, range = null }: Props) {
   return (
     <div className="rounded-lg border border-brd bg-surf2 p-3">
       <ResponsiveContainer width="100%" height={240}>
-        <AreaChart data={data} syncId={syncId} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+        {/* Recharts brush synchronization broadcasts indices into the original arrays.
+            A selected window is already sliced, so isolate it and remount rather than applying the indices twice. */}
+        <AreaChart key={range ? 'selected' : 'whole'} data={data} syncId={range ? undefined : syncId} syncMethod="value" margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={colors.brd} />
           <XAxis
             dataKey="ts"

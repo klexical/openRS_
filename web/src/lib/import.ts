@@ -518,13 +518,37 @@ function parseBaro(row: Record<string, string>): number | null {
 
 // ── Profile JSON parsing (T1D) ──
 
+// Nullable or malformed optional rows must not discard the valid profile sections around them.
+function profileRows<T>(raw: unknown, read: (row: Record<string, unknown>) => T): T[] {
+  if (!Array.isArray(raw)) return []
+  const out: T[] = []
+  for (const row of raw) {
+    if (row == null || typeof row !== 'object' || Array.isArray(row)) continue
+    try { out.push(read(row)) } catch { /* a damaged optional row is not a reading */ }
+  }
+  return out
+}
+
+/** A stated span is the authority even when other parts of the profile are unreadable. */
+function applyFuelSpan(s: TripSummary, drive: Record<string, unknown> | undefined) {
+  const span = drive?.fuelSpanKm
+  if (span === undefined) return // older profiles retain the legacy distance rule
+  const fuel = drive?.fuelUsedL, avg = drive?.avgFuelL100km
+  const validFuel = typeof fuel === 'number' && Number.isFinite(fuel) && fuel > 0
+  s.fuelUsedL = validFuel ? fuel : 0
+  s.avgFuelEconomy = validFuel && typeof span === 'number' && Number.isFinite(span) && span > 0
+    && typeof avg === 'number' && Number.isFinite(avg) && avg > 0 ? avg : 0
+}
+
 async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData): Promise<void> {
   const file = zip.files[profileFile]
   if (!file) return
+  let rawDrive: Record<string, unknown> | undefined
 
   try {
     const raw = await file.async('string')
     const data = JSON.parse(raw)
+    if (data?.drive && typeof data.drive === 'object' && !Array.isArray(data.drive)) rawDrive = data.drive
     // A malformed optional section (such as peaks) cannot erase a conflicting declaration.
     const s = trip.summary
     const mapping = readOilPtuMapping(s.oilPtuMapping,
@@ -573,19 +597,6 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
       s.avgFuelEconomy = computeAvgFuelEconomy(s.fuelUsedL, recorded)
     }
 
-    // Schema 4 records economy over the continuous fuel span. Its distance may be shorter
-    // than the GPS track. No average is available if that span was too short.
-    // A new export can contain an older drive. Only the recorded span identifies the basis.
-    const span = (data.drive as Record<string, unknown> | undefined)?.fuelSpanKm
-    if (span !== undefined) {
-      // A stated span is authoritative, even when malformed. Never fall back to an unrelated full-track average.
-      const validFuel = typeof statedFuel === 'number' && Number.isFinite(statedFuel) && statedFuel > 0
-      s.fuelUsedL = validFuel ? statedFuel : 0
-      const avg = d.avgFuelL100km
-      s.avgFuelEconomy = validFuel && typeof span === 'number' && Number.isFinite(span) && span > 0
-        && avg != null && Number.isFinite(avg) && avg > 0 ? avg : 0
-    }
-
     // Override peak events with profile peaks (GPS-tagged, canonical)
     if (profile.peaks.length > 0) {
       s.peakEvents = profile.peaks.map((p) => ({
@@ -600,7 +611,7 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
 
     // Parse laps/perfRuns if present (T5B/T5C stubs)
     if (data.laps && Array.isArray(data.laps)) {
-      trip.laps = data.laps.map((l: Record<string, unknown>) => ({
+      trip.laps = profileRows(data.laps, (l) => ({
         lapNumber: Number(l.lapNumber || 0),
         lapTimeMs: Number(l.lapTimeMs || 0),
         peakRpm: l.peakRpm != null ? Number(l.peakRpm) : undefined,
@@ -610,7 +621,7 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
       }))
     }
     if (data.perfRuns && Array.isArray(data.perfRuns)) {
-      trip.perfRuns = data.perfRuns.map((r: Record<string, unknown>) => ({
+      trip.perfRuns = profileRows(data.perfRuns, (r) => ({
         type: String(r.type || ''),
         timeMs: Number(r.timeMs || 0),
         // #441: the 0–100 time is its own field; timeMs is always the 0–60 time
@@ -623,6 +634,10 @@ async function mergeProfileJson(zip: JSZip, profileFile: string, trip: TripData)
     }
   } catch {
     // Profile JSON parse failure is non-fatal
+  } finally {
+    // A failure in peaks, bookmarks, another optional section or profile coercion must not restore the
+    // unrelated CSV/full-drive economy. Run last so the legacy distance calculation cannot overwrite it.
+    applyFuelSpan(trip.summary, rawDrive)
   }
 }
 
@@ -647,8 +662,7 @@ function parseProfile(data: Record<string, unknown>): DriveProfile {
     avgFuelMpg: d.avgFuelMpg != null ? Number(d.avgFuelMpg) : undefined,
   }
 
-  const peaksRaw = Array.isArray(data.peaks) ? data.peaks : []
-  const peaks = peaksRaw.map((p: Record<string, unknown>) => ({
+  const peaks = profileRows(data.peaks, (p) => ({
     type: String(p.type || 'RPM') as 'RPM' | 'BOOST' | 'LATERAL_G' | 'SPEED',
     value: Number(p.value || 0),
     lat: Number(p.lat || 0),
@@ -669,8 +683,7 @@ function parseProfile(data: Record<string, unknown>): DriveProfile {
     ...(thermalRaw.ptu ? { ptu: parseCurve(thermalRaw.ptu) } : {}),
   }
 
-  const timelineRaw = Array.isArray(data.modeTimeline) ? data.modeTimeline : []
-  const modeTimeline: ModeTimelineEntry[] = timelineRaw.map((e: Record<string, unknown>) => ({
+  const modeTimeline: ModeTimelineEntry[] = profileRows(data.modeTimeline, (e) => ({
     mode: String(e.mode || 'NORMAL'),
     startMs: Number(e.startMs || 0),
     endMs: Number(e.endMs || 0),
@@ -678,8 +691,7 @@ function parseProfile(data: Record<string, unknown>): DriveProfile {
 
   const reading = (value: unknown) =>
     typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
-  const bookmarksRaw = Array.isArray(data.bookmarks) ? data.bookmarks : []
-  const bookmarks: Bookmark[] = bookmarksRaw.map((b: Record<string, unknown>) => ({
+  const bookmarks: Bookmark[] = profileRows(data.bookmarks, (b) => ({
     timestamp: Number(b.timestamp || 0),
     lat: Number(b.lat || 0),
     lng: Number(b.lng || 0),

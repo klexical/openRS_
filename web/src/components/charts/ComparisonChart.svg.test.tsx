@@ -1,6 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { cloneElement, type ReactElement } from 'react'
+import JSZip from 'jszip'
 import type { Session, TripPoint } from '../../types/session'
 
 // TempStackChart reads unit preferences. Keep this SVG check independent of browser storage.
@@ -18,6 +19,12 @@ const { ComparisonChart } = await import('./ComparisonChart')
 
 const { TempStackChart } = await import('./TempStackChart')
 const { TimeSeriesChart } = await import('./TimeSeriesChart')
+
+const { TripPanel } = await import('../panels/TripPanel')
+const { useStore } = await import('../../store')
+const { setRange } = await import('../../lib/selection')
+const { storeWithSessions } = await import('../../test/storeState')
+const { importZip } = await import('../../lib/import')
 
 afterEach(cleanup)
 
@@ -66,6 +73,64 @@ describe('isolated temperature readings', () => {
       expect((marker - left) / (right - left)).toBeCloseTo(0.01, 2)
       unmount()
     }
+  })
+
+  it('keeps Thermal Soak selected points when another mounted chart synchronizes brush indices', async () => {
+    const points = Array.from({ length: 110 }, (_, ts) => ({ ts: ts * 1000,
+      coolantC: ts === 51 ? 0 : -99, oilTempC: -99, ptuTempC: -99, rduTempC: -99 })) as TripPoint[]
+    const data = points.map((_, ts) => ({ ts, rpm: 1000 + ts }))
+    const renderPair = (range: { from: number; to: number } | null) => <>
+      <div data-testid="brush-source"><TimeSeriesChart data={data} syncId="paired-thermal" series={[{ key: 'rpm', label: 'RPM', color: '#111' }]} range={range} onRange={() => {}} /></div>
+      <div data-testid="soak"><TempStackChart points={points} syncId="paired-thermal" range={range} /></div>
+    </>
+    const { rerender, getByTestId } = render(renderPair(null))
+    rerender(renderPair({ from: 50, to: 52 }))
+    await waitFor(() => expect(getByTestId('soak').querySelectorAll('.isolated-temperature')).toHaveLength(1))
+  })
+
+  it.each([100, 101, 110])('TripPanel retains Thermal Soak readings and restores full drive around brush threshold %i', async length => {
+    const zip = new JSZip()
+    zip.file('drive_synthetic.csv', ['# openrs_csv_v2',
+      'timestamp_ms,lat,lng,speed_kph,rpm,coolant_c,oil_c',
+      ...Array.from({ length }, (_, i) => `${1000 + i * 1000},10,20,30,1200,${i === 51 || i === 70 ? 0 : -99},90`),
+    ].join('\n'))
+    const s = await importZip(new File([await zip.generateAsync({ type: 'blob' })], 'synthetic.zip'))
+    setRange(null)
+    useStore.setState(storeWithSessions([s], s.id))
+    try {
+      const { getByText } = render(<TripPanel />)
+      const soak = () => getByText(/Thermal Soak/).parentElement!.nextElementSibling!
+      await waitFor(() => expect(soak().querySelectorAll('circle.isolated-temperature')).toHaveLength(2))
+      act(() => setRange({ from: 50_000, to: 52_000 }))
+      await waitFor(() => expect(soak().querySelectorAll('circle.isolated-temperature')).toHaveLength(1))
+      expect(soak().querySelectorAll('path.recharts-area-curve').length).toBeGreaterThan(0)
+      act(() => setRange(null))
+      await waitFor(() => expect(soak().querySelectorAll('circle.isolated-temperature')).toHaveLength(2))
+    } finally { setRange(null) }
+  })
+
+  it('uses the same elapsed coordinate for ordinary and thermal series on a shared cursor axis', async () => {
+    const data = [0, 1, 100].map((ts, i) => ({ ts, rpm: [10, 20, 30][i], coolantC: ts === 1 ? 0 : null }))
+    const { getByTestId } = render(<>
+      <div data-testid="rpm-axis"><TimeSeriesChart data={data} syncId="same-axis" series={[{ key: 'rpm', label: 'RPM', color: '#111' }]} /></div>
+      <div data-testid="temp-axis"><TimeSeriesChart data={data} syncId="same-axis" series={[{ key: 'coolantC', label: 'Coolant', color: '#222' }]} /></div>
+    </>)
+    const temp = getByTestId('temp-axis')
+    await waitFor(() => expect(temp.querySelector('circle.isolated-temperature')).not.toBeNull())
+    const middleX = Number(temp.querySelector('circle.isolated-temperature')!.getAttribute('cx'))
+    const path = getByTestId('rpm-axis').querySelector('path.recharts-line-curve')?.getAttribute('d') ?? ''
+    // The monotone curve reaches the middle RPM sample at its actual elapsed x, not the midpoint.
+    const endpointXs = [...path.matchAll(/(?:M|C|L)([^MLC]+)/g)].map(m => Number(m[1].split(',').at(-2)))
+    expect(endpointXs.some(x => Math.abs(x - middleX) < 0.01)).toBe(true)
+    const source = getByTestId('rpm-axis').querySelector('.recharts-wrapper')!
+    const cursorX = (chart: HTMLElement) => {
+      const cursor = chart.querySelector('.recharts-tooltip-cursor')
+      return Number(cursor?.getAttribute('d')?.match(/^M([\d.]+)/)?.[1] ?? cursor?.getAttribute('x1') ?? NaN)
+    }
+    fireEvent.keyDown(source, { key: 'ArrowRight' })
+    await waitFor(() => expect(Number.isFinite(cursorX(temp))).toBe(true))
+    fireEvent.keyDown(source, { key: 'ArrowRight' })
+    await waitFor(() => expect(cursorX(temp)).toBeCloseTo(middleX, 2))
   })
 
   it('Thermal Soak hides an isolated reading outside the selected elapsed range', async () => {
