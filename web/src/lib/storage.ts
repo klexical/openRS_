@@ -1,3 +1,4 @@
+import { storedTripSummary } from './tripSummary'
 /**
  * Sapphire's storage module (#384 ticket 01): the only code that touches IndexedDB.
  *
@@ -241,7 +242,7 @@ function derive(s: Session, trip: TripData | null, diagnostics: DiagnosticData |
   const warnings = warningCauses(s, trip, diagnostics)
   return {
     driveStart,
-    summary: trip?.summary ?? null,
+    summary: storedTripSummary(trip?.summary),
     pointCount: points.length,
     hasDrive: points.length > 0,
     hasSession: diagnostics !== null,
@@ -513,9 +514,17 @@ async function fillIn(tx: IDBPTransaction<unknown, string[], 'readwrite'>, id: s
   if (storedTrip && incoming.trip && !storedTrip.profile && incoming.trip.profile) {
     // The duplicate key omits temperatures. A later profile must never relabel the original points (#229).
     trip = { ...incoming.trip, points: storedTrip.points }
-    if (!comparableOil([storedTrip.summary.oilPtuMapping, incoming.trip.summary.oilPtuMapping])) {
-      trip.summary = { ...trip.summary, oilPtuMapping: 'unverified', peakOilTempC: storedTrip.summary.peakOilTempC }
-      trip.thermalProgression = pointProgression(incoming.trip.profile.thermalProgression, 'unverified')
+    const priorSummary = storedTripSummary(storedTrip.summary)
+    if (!comparableOil([priorSummary?.oilPtuMapping, storedTripSummary(incoming.trip.summary)?.oilPtuMapping])) {
+      // With no historical summary, recover only a peak that the original points actually contain.
+      // An absent reading stays the established missing-temperature sentinel, never a fabricated zero.
+      const pointPeak = storedTrip.points.reduce<number | null>((peak, p) => {
+        const reading = tempReading(p.oilTempC)
+        return reading == null ? peak : peak == null ? reading : Math.max(peak, reading)
+      }, null)
+      trip.summary = { ...trip.summary, oilPtuMapping: 'unverified',
+        peakOilTempC: tempReading(priorSummary?.peakOilTempC ?? -99) ?? pointPeak ?? -99 }
+      if (incoming.trip.profile.thermalProgression) trip.thermalProgression = pointProgression(incoming.trip.profile.thermalProgression, 'unverified')
     }
     // A newer export may omit the table or exclude withdrawn 03EF rows. Keep the original evidence.
     if (storedTrip.knockEvents?.length) trip.knockEvents = storedTrip.knockEvents

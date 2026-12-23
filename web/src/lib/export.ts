@@ -1,3 +1,4 @@
+import { storedTripSummary } from './tripSummary'
 import type { Session, TripData, TripPoint } from '../types/session'
 import { readOilPtuMapping } from './oilPtuMapping'
 import { pctReading, tempReading } from './readings'
@@ -37,7 +38,7 @@ function escapeCsv(v: unknown): string {
 }
 
 export function sessionCsv({ points, summary }: TripData): string {
-  const mapping = readOilPtuMapping(summary.oilPtuMapping) ?? 'not_recorded'
+  const mapping = readOilPtuMapping(storedTripSummary(summary)?.oilPtuMapping) ?? 'not_recorded'
   const rows = [[...CSV_HEADERS, 'oilPtuMapping'].join(',')]
   for (const p of points) {
     const cells = CSV_HEADERS.map((k) => {

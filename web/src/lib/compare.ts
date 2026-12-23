@@ -1,3 +1,4 @@
+import { storedTripSummary } from './tripSummary'
 import { historicalProfileUnverified } from './exportSchema'
 import { convertTemp, tempUnit, type UnitSystem } from './units'
 import { comparableOil } from './oilPtuMapping'
@@ -50,7 +51,7 @@ export interface NormalizedPoint {
  * no figure for the other and no difference (#416 ticket 3); a card with no reading on either side, or with 0
  * on both, is left out.
  */
-export function computeDeltas(base: TripSummary, comp: TripSummary): KpiDelta[] {
+export function computeDeltas(base: Partial<TripSummary>, comp: Partial<TripSummary>): KpiDelta[] {
   const kpis: { key: keyof TripSummary; label: string; unit: string; higherIsBetter: boolean; reading?: (v: number) => number | null }[] = [
     { key: 'peakSpeedKph', label: 'Peak Speed', unit: 'kph', higherIsBetter: true },
     { key: 'avgSpeedKph', label: 'Avg Speed', unit: 'kph', higherIsBetter: true },
@@ -98,12 +99,13 @@ export function compareCards(base: TripData, comp: TripData, unitSystem: UnitSys
 export function compareSessionCards(base: Session, comp: Session, unitSystem: UnitSystem = 'metric'): KpiDelta[] {
   if (!base.trip || !comp.trip) return []
   const safeTrip = (s: Session): TripData => historicalProfileUnverified(s.meta, !!s.trip?.profile)
-    ? { ...s.trip!, summary: { ...s.trip!.summary, avgFuelEconomy: NaN } }
+    ? { ...s.trip!, summary: { ...storedTripSummary(s.trip!.summary), avgFuelEconomy: NaN } as TripSummary }
     : s.trip!
   return compareCards(safeTrip(base), safeTrip(comp), unitSystem)
 }
-function withDistanceReading(trip: TripData): TripSummary {
-  return trip.points.some(hasPosition) ? trip.summary : { ...trip.summary, distanceKm: NaN }   // NaN: no reading
+function withDistanceReading(trip: TripData): Partial<TripSummary> {
+  const summary = storedTripSummary(trip.summary) ?? {}
+  return trip.points.some(hasPosition) ? summary : { ...summary, distanceKm: NaN }   // NaN: no reading
 }
 
 /** A value only above 0: the import stores 0 (or nothing) for a fuel figure it could not compute. */
@@ -123,7 +125,7 @@ function pair(label: string, unit: string, higherIsBetter: boolean, baseValue: n
  * both from exports without sources); a genuine 0 peak compares. A drive with no boost reading keeps the card with no
  * figure for it, named by the other drive's measurement (#416 ticket 3).
  */
-function boostDelta(base: TripSummary, comp: TripSummary): KpiDelta[] {
+function boostDelta(base: Partial<TripSummary>, comp: Partial<TripSummary>): KpiDelta[] {
   const value = (v: number | null | undefined) => (v != null && Number.isFinite(v) ? v : null)
   const a = value(base.peakBoostPsi), b = value(comp.peakBoostPsi)
   if (a !== null && b !== null && (base.peakBoostSource ?? null) !== (comp.peakBoostSource ?? null)) return []

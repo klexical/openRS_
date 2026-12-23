@@ -114,6 +114,19 @@ describe('#416 ticket 3: Compare compares the drives that did open', () => {
 describe('#416 ticket 3: a card when one drive lacks a reading', () => {
   const cardOf = (label: string) => screen.getByRole('group', { name: label })
 
+  it('a legacy null summary has no comparison figure, not a synthetic zero', async () => {
+    const a = drive('a', 1)
+    a.trip!.summary = null as never
+    await compare([a, drive('b', 2, { fuelUsedL: 6.4, peakCoolantC: 0 })], ['a', 'b'])
+    await screen.findByText('Invented b vs Invented a', {}, { timeout: 5000 })
+    for (const [label, figure] of [['Fuel Used', '6.4'], ['Peak Coolant', '0.0']]) {
+      const card = cardOf(label)
+      expect(within(card).getByTestId('figure').textContent).toBe(figure)
+      expect(within(card).getByTestId('base').textContent).toBe('base: —')
+      expect(card.textContent).not.toMatch(/[▲▼%]|\+/)
+    }
+  })
+
   it('the compared drive lacks it: its figure is "—", the base\'s figure stays, no difference or percentage', async () => {
     await compare([drive('a', 1, { fuelUsedL: 6.4 }), drive('b', 2)], ['a', 'b'])
     await screen.findByText('Invented b vs Invented a', {}, { timeout: 5000 })

@@ -1,3 +1,4 @@
+import { storedTripSummary, storedPeakEvents } from '../../lib/tripSummary'
 import { useMemo } from 'react'
 import { useStore, useCompareSessions } from '../../store'
 import { clearCompared, toggleCompared } from '../../lib/driveLibrary'
@@ -33,7 +34,7 @@ export function ComparePanel() {
   // the drives that did open, in ticked order: the first of them is the base (#416 ticket 3)
   const hasEnough = compareSessions.length >= 2
   const baseSession = compareSessions[0]
-  const oilMappings = compareSessions.map((s) => s.trip?.summary.oilPtuMapping)
+  const oilMappings = compareSessions.map((s) => storedTripSummary(s.trip?.summary)?.oilPtuMapping)
   const overlayOil = comparableOil(oilMappings)
   const firstTickedFailed = compareIds.length > 0 && failedIds.includes(compareIds[0])
   // the picker's places follow the comparison: a ticked drive that did not open has none, nor one no longer stored here
@@ -95,7 +96,7 @@ export function ComparePanel() {
                 <div className="text-sm font-mono text-frost truncate">{sess.name || 'Unnamed drive'}</div>
                 <div className="flex gap-3 text-[10px] font-mono text-dim uppercase mt-0.5">
                   <span>{Number.isFinite(sess.importedAt) ? fmtDateShort(sess.importedAt) : 'Date unknown'}</span>
-                  {sess.summary && <span>{sess.summary.distanceKm.toFixed(1)} km{estimateSuffix(sess.summary)}</span>}
+                  {sess.summary && Number.isFinite(sess.summary.distanceKm) && <span>{sess.summary.distanceKm.toFixed(1)} km{estimateSuffix(sess.summary)}</span>}
                   <span>{sess.meta?.appVersion ? `v${sess.meta.appVersion}` : 'App version unknown'}</span>
                 </div>
               </div>
@@ -255,7 +256,7 @@ export function ComparePanel() {
                 {s.trip && s.trip.points.some((p) => p.lat !== 0 || p.lng !== 0) ? (
                   <GpsMap
                     points={s.trip.points}
-                    peakEvents={s.trip.summary.peakEvents}
+                    peakEvents={storedPeakEvents(s.trip.summary)}
                     height="30vh"
                   />
                 ) : (

@@ -8,7 +8,8 @@ import {
   storageStatus, faultCodeRaisesMarker, toDriveRecord, type DriveRecord,
 } from './storage'
 import { READINGS, limitLines } from './readingsChart'
-import { importZip } from './import'
+import { importZip, importBatchZip } from './import'
+import { makeBackup, restoreBackup } from './backup'
 import type { DtcEntry, Session, SessionEvent, TripPoint } from '../types/session'
 
 // #384 ticket 01: drives stored one record each (database version 2), with a safe upgrade from version 1. Tested at the
@@ -407,6 +408,36 @@ async function driveZip(o: { compression: 'DEFLATE' | 'STORE'; reverse?: boolean
 }
 
 describe('#384 already imported', () => {
+  it.each([null, undefined, 42])('fills an accepted legacy summary-less drive (%s) without rolling back another drive in a ZIP', async summary => {
+    const legacyCsv = CSV.replace('rpm', 'rpm,oil_c,ptu_c').replaceAll(',2000\n', ',2000,0,45\n')
+    const historical = new JSZip().file('drive_20960101_000000.csv', legacyCsv)
+    const old = await importZip(new File([await historical.generateAsync({ type: 'blob' })], 'old.zip'))
+    const oldPoints = old.trip!.points
+    old.trip!.summary = summary as never
+    await storeImported([old])
+    const saved = await makeBackup()
+    closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await restoreBackup(saved.blob)).toMatchObject({ added: 1 })
+    expect((await loadDrive(old.id))!.trip!.summary).toBe(summary)
+
+    const incoming = legacyCsv.replace('openrs_csv_v2', 'openrs_csv_v2 oil_ptu_mapping=0f8-oil-b7-ptu-b1')
+      .replaceAll(',2000,0,45', ',2000,70,40')
+    const zip = new JSZip().file('drive_20960102_000000.csv', csvRows(5))
+      .file('drive_20960101_000000.csv', incoming)
+      .file('drive_profile_20960101_000000.json', profile('Street'))
+    const batch = await importBatchZip(new File([await zip.generateAsync({ type: 'blob' })], 'batch.zip'))
+    expect(batch).toHaveLength(2)
+    const result = await storeImported(batch)
+    expect(result.stored).toHaveLength(1)
+    expect(result.alreadyImported).toEqual([expect.objectContaining({ existingId: old.id, filled: ['profile'] })])
+    const restored = (await loadDrive(old.id))!.trip!
+    expect(restored.points).toEqual(oldPoints)
+    expect(restored.summary).toMatchObject({ oilPtuMapping: 'unverified', peakOilTempC: 0 })
+    expect(restored.profile!.drive.tags).toBe('Street')
+    expect(await listDrives()).toHaveLength(2)
+  })
+
   it('keeps stored points and their peaks separate from a differently labelled profile (#229)', async () => {
     async function example(newer: boolean) {
       const tag = newer ? ' oil_ptu_mapping=0f8-oil-b7-ptu-b1' : ''

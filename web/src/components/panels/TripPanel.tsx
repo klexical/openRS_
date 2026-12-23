@@ -1,3 +1,4 @@
+import { storedTripSummary, storedPeakEvents } from '../../lib/tripSummary'
 import { exportSchemaNote } from '../../lib/exportSchema'
 import { OilPtuNote } from '../ui/OilPtuNote'
 import { useMemo } from 'react'
@@ -72,7 +73,7 @@ export function TripPanel() {
   }
 
   const schemaNote = exportSchemaNote(session.meta?.exportSchemaVersion, session.meta, !!trip.profile)
-  const peakEvents = trip.summary.peakEvents
+  const peakEvents = storedPeakEvents(trip.summary)
   const thermalRecord = trip.profile?.thermalRecord
 
   const fmtTime = (sec: number) => {
@@ -128,7 +129,7 @@ export function TripPanel() {
       {!range && thermalRecord && (
         <>
           <SectionLabel>Thermal Record</SectionLabel>
-          {trip.summary.oilPtuMapping === 'unverified' && thermalRecord.basis !== 'none' && (
+          {storedTripSummary(trip.summary)?.oilPtuMapping === 'unverified' && thermalRecord.basis !== 'none' && (
             <p className="text-xs font-mono text-mid">
               This record uses the saved profile’s labels. Its oil and PTU limits and peaks cannot be matched to the recorded points.
             </p>

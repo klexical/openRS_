@@ -89,6 +89,55 @@ describe('legacy restored drives without export metadata', () => {
     await boot(`#/drive/bare${view ? '/' + view : ''}`)
     expect(await screen.findByRole('heading', { name: text }, { timeout: 3000 })).toBeInTheDocument()
   })
+  it.each([null, undefined, 42].flatMap(summary => [{ summary, action: 'views' }, { summary, action: 'CSV export' }]))(
+    'a restored legacy drive keeps $action with summary $summary', async ({ summary, action }) => {
+    const old = drive('r', 'Invented r')
+    old.trip!.summary = summary as never
+    old.meta = null as never
+    old.trip!.points[0].oilTempC = 0
+    old.trip!.points[1].oilTempC = -99
+    await seed([old])
+    const backup = await import('./lib/backup')
+    const storage = await import('./lib/storage')
+    const saved = await backup.makeBackup()
+    storage.closeStorage()
+    globalThis.indexedDB = new IDBFactory()
+    expect(await backup.restoreBackup(saved.blob)).toMatchObject({ added: 1 })
+    expect((await storage.loadDrive('r'))!.trip!.summary).toBe(summary)
+    storage.closeStorage()
+    if (action === 'views') {
+      await boot('#/drive/r/readings')
+      expect(await screen.findByRole('heading', { name: 'Readings over time' })).toBeInTheDocument()
+      expect(screen.getByText(/Oil and PTU mapping unavailable/)).toBeInTheDocument()
+      for (const [path, title] of [['engine', 'Boost control'], ['charts', 'More charts'], ['', 'Whole drive']]) {
+        await boot(`#/drive/r${path ? '/' + path : ''}`)
+        expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument()
+        expect(document.body.textContent).not.toContain('NaNs')
+      }
+      expect(screen.getByText(/No saved summary/)).toBeInTheDocument()
+      return
+    }
+    await boot()
+    await list()
+    const files: { name: string; blob: Blob }[] = []
+    let blob: Blob
+    const oldCreate = URL.createObjectURL, oldRevoke = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn((b: Blob) => { blob = b; return 'blob:invented' })
+    URL.revokeObjectURL = vi.fn()
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      files.push({ name: this.download, blob })
+    })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Actions for Invented r' }))
+      await act(async () => { fireEvent.click(screen.getByRole('menuitem', { name: 'Export trip CSV' })) })
+      await waitFor(() => expect(files.map(f => f.name)).toEqual(['Invented_r_trip.csv']))
+      const rows = (await files[0].blob.text()).split('\n').map(row => row.split(','))
+      const oil = rows[0].indexOf('oilTempC'), mapping = rows[0].indexOf('oilPtuMapping')
+      expect(rows[1][oil]).toBe('0')
+      expect(rows[2][oil]).toBe('')
+      expect(rows[1][mapping]).toBe('not_recorded')
+    } finally { click.mockRestore(); URL.createObjectURL = oldCreate; URL.revokeObjectURL = oldRevoke }
+  }, 20_000)
   it.each([undefined, '  ', 42, '///'])('exports restored bare-v1 data with name %s through both Overview dropdown actions', async name => {
     const bare = { id: 'bare', trip: drive('bare', 'unused').trip, ...(name === undefined ? {} : { name }) }
     const db = await openDB('sapphire', 1, { upgrade(d) { d.createObjectStore('sessions', { keyPath: 'id' }) } })

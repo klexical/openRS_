@@ -1,3 +1,4 @@
+import { storedTripSummary } from '../../lib/tripSummary'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { WARNINGS_FILTER_LABEL } from '../../lib/warningWords'
 import { useStore } from '../../store'
@@ -255,7 +256,7 @@ function DriveRow(p: RowProps) {
     p.onMenuOpen('first')
   }
   const when = new Date(listStart(d))
-  const s = d.summary
+  const s = storedTripSummary(d.summary)
   const boostName = boostLabel(s?.peakBoostSource) === 'TIP' ? 'Peak TIP' : 'Peak boost'
   const dash = '—'
   return (
@@ -275,10 +276,10 @@ function DriveRow(p: RowProps) {
         {d.note && <p className="a-note">{d.note}</p>}
       </div>
       <dl className="a-facts">
-        <div><dt>Duration</dt><dd className="num">{s ? fmtDuration(s.durationMs) : dash}</dd></div>
-        <div><dt>Distance</dt><dd className="num">{s ? `${fmt.distance(s.distanceKm)}${estimateSuffix(s)}` : dash}</dd></div>
-        <div><dt>Top speed</dt><dd className="num">{s ? fmt.speed(s.peakSpeedKph) : dash}</dd></div>
-        <div><dt>{boostName}</dt><dd className="num">{s && s.peakBoostPsi !== null ? fmt.boost(s.peakBoostPsi) : dash}</dd></div>
+        <div><dt>Duration</dt><dd className="num">{s && Number.isFinite(s.durationMs) ? fmtDuration(s.durationMs) : dash}</dd></div>
+        <div><dt>Distance</dt><dd className="num">{s && Number.isFinite(s.distanceKm) ? `${fmt.distance(s.distanceKm)}${estimateSuffix(s)}` : dash}</dd></div>
+        <div><dt>Top speed</dt><dd className="num">{s && Number.isFinite(s.peakSpeedKph) ? fmt.speed(s.peakSpeedKph) : dash}</dd></div>
+        <div><dt>{boostName}</dt><dd className="num">{s && s.peakBoostPsi != null && Number.isFinite(s.peakBoostPsi) ? fmt.boost(s.peakBoostPsi) : dash}</dd></div>
       </dl>
       <RowMenu menuId={`menu-${d.id}`} name={d.name} hasDrive={d.hasDrive} open={p.menuOpen} onOpen={p.onMenuOpen}
         onClose={p.onMenuClose} onChoose={p.onChoose} buttonRef={p.buttonRef} />

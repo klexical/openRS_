@@ -1,3 +1,4 @@
+import { storedTripSummary } from './tripSummary'
 // "Readings over time" (#806): any readings a drive recorded, charted together over the drive. One reading is picked
 // out in colour; the drive's saved warning and critical limits are drawn for it, and the drive's own events are marked.
 // Everything comes from the drive's export: the per-sample columns (TripPoint), the thermal record's saved limits and
@@ -151,7 +152,7 @@ export interface LimitLine {
 }
 
 function incompatibleLimits(sensor: ThermalSensor, trip: TripData) {
-  return (sensor === 'oil' || sensor === 'ptu') && trip.summary?.oilPtuMapping === 'unverified'
+  return (sensor === 'oil' || sensor === 'ptu') && storedTripSummary(trip.summary)?.oilPtuMapping === 'unverified'
 }
 
 /** The drive's saved limits for [r], in display units, each over the stretch of the drive its profile was in effect. */
@@ -161,7 +162,7 @@ export function limitLines(r: ReadingDef, trip: TripData, spanMs: number, u: Rea
   if (!sensor || !rec || incompatibleLimits(sensor, trip)) return []
   if (rec.basis === 'profile') {
     const t0 = trip.points[0]?.ts ?? 0
-    const start = trip.profile?.drive.startTime || t0
+    const start = trip.profile?.drive?.startTime || t0
     const out: LimitLine[] = []
     rec.segments.forEach((s, i) => {
       const l = readThermalLimits(s.limits[sensor])
