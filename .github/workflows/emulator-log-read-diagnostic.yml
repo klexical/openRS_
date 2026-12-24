@@ -1,0 +1,84 @@
+name: Emulator log-read diagnostic
+
+# Temporary, isolated investigation of the recurrent logcat read failure on this exact Android candidate.
+# A completed diagnostic is NOT an Emulator smoke result; no pull request, tag, main or staging event starts it.
+# The branch and pinned parent are intentionally fixed. No secrets, publication, screenshot/dump/log artifacts.
+on:
+  push:
+    branches: [ diagnostic/emulator-log-read-d049311 ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emulator-log-read-diagnostic-d049311
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Log-read diagnostic only (API 36, not smoke)
+    if: github.repository == 'klexical/openRS_'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify exact diagnostic parent and scope
+        run: |
+          test "$(git rev-parse HEAD^)" = d0493119e75c526c08a8254e3ff039c76711c3e3
+          test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
+          expected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/demo-smoke-log-probe.py android/scripts/demo-smoke.sh android/scripts/test-demo-smoke.sh | sort)
+          actual=$(git diff --name-only HEAD^ HEAD | sort)
+          test "$actual" = "$expected"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Test the diagnostic and ordinary smoke script
+        run: bash android/scripts/test-demo-smoke.sh
+
+      - name: Build the debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Start an API 36 emulator
+        run: bash android/scripts/start-emulator.sh "system-images;android-36;google_apis;x86_64" 420
+
+      - name: Compare log reads around TRIP workload (diagnostic only)
+        run: |
+          receipt=$(mktemp)
+          trap 'rm -f "$receipt"' EXIT
+          set +e
+          bash android/scripts/demo-smoke.sh --log-read-diagnostic android/app/build/outputs/apk/debug | tee "$receipt"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          test "${statuses[1]}" = 0
+          # Only the explicitly marked diagnostic completion, not a raw exit or smoke success, finishes this job.
+          if [ "${statuses[0]}" = 3 ] &&
+             [ "$(grep -cxF 'Log-read diagnostic complete: two comparison phases; no smoke clearance' "$receipt" || true)" = 1 ] &&
+             [ "$(grep -cE '^Log probe pre-trip-frames: comparison=(both-usable|explicit-only-usable|bare-only-usable); diagnostic only, no smoke clearance$' "$receipt" || true)" = 1 ] &&
+             [ "$(grep -cE '^Log probe post-trip-frames: comparison=(both-usable|explicit-only-usable|bare-only-usable); diagnostic only, no smoke clearance$' "$receipt" || true)" = 1 ] &&
+             ! grep -q 'Emulator smoke OK' "$receipt"; then
+            echo "Log-read diagnostic completed; this is not emulator smoke clearance"
+          else
+            echo "::error::Log-read diagnostic incomplete or failed (exit ${statuses[0]}); not emulator smoke clearance"
+            exit 1
+          fi

@@ -14,6 +14,8 @@
 # process, read from the startup trace, with exact interval counts and incomplete evidence rejected; SMOKE_SHOTS_DIR takes one PNG per tab, scenario and preview and refuses a non-PNG. Also checks
 # demo-smoke-ui.py on its own, and the workflow's shape (label-only start, read-only token, no secret, only the
 # screenshots uploaded for 7 days, no credentials kept, its steps in order).
+# The separate log-read diagnostic exercises the failure/fallback split without weakening the ordinary smoke:
+# exit 3 is diagnostic complete, exit 4 is inconclusive, positive crash evidence fails even on partial reads.
 # Run from anywhere: bash android/scripts/test-demo-smoke.sh
 set -uo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -62,6 +64,7 @@ dump() {
   [ -z "${FAKE_OVERLAP-}" ] || echo "<node index=\"0\" text=\"ENGINE\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[40,300][300,360]\" /><node index=\"0\" text=\"RPM\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[250,320][400,380]\" /><node index=\"0\" text=\"SPEED\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[600,300][760,360]\" /><node index=\"0\" text=\"km/h\" package=\"com.openrs.dash.debug\" content-desc=\"\" bounds=\"[762,300][900,360]\" />"
   [ -n "${FAKE_NO_DEMO-}" ] || echo "<node index=\"0\" text=\"$demo\" package=\"com.openrs.dash.debug\" content-desc=\"\" selected=\"false\" bounds=\"[800,70][960,170]\" />"
   preview=$(tail -1 "$S/extras" 2>/dev/null)
+  if [[ "$preview" == recording:* ]] && [ "${FAKE_PROBE_CASE-}" != no-recording ]; then preview=recording; fi
   if [ "$tab" = TRIP ] && { [ "$preview" = recording ] || [ "$preview" = paused ]; }; then
     action=PAUSE; top=1580; label_top=1582
     [ "$preview" != paused ] || action=RESUME
@@ -104,13 +107,35 @@ case "$*" in
   "shell svc power "*)        : ;;
   "shell dumpsys power | grep"*) echo "mWakefulness=Awake" ;;
   "shell dumpsys window | grep"*) printf '  mCurrentFocus=Window{4f2a1b u0 com.openrs.dash.debug/com.openrs.dash.ui.MainActivity}\r\n' ;;
-  "install -r -g "*)          hang install; echo "Performing Streamed Install"; echo "Success" ;;
+  "install -r -g "*)          hang install
+                              if [ "${FAKE_PROBE_CASE-}" = install-private ]; then
+                                echo "RAW-INSTALL-STDOUT"; echo "RAW-INSTALL-STDERR" >&2; exit 255
+                              fi
+                              echo "Performing Streamed Install"; echo "Success" ;;
   "shell pm path com.openrs.dash.debug") echo "package:/data/app/~~fake/com.openrs.dash.debug-1/base.apk" ;;
   "shell sha256sum "*)        if [ -n "${FAKE_BAD_HASH-}" ]; then h=0000000000000000000000000000000000000000000000000000000000000000
                               else h=$(sha256sum "$FAKE_APK" | cut -d' ' -f1); fi
                               printf '%s  %s\r\n' "$h" "${*#shell sha256sum }" ;;
   "logcat -c")                : > "$S/cleared"; : > "$S/trace" ;;
   "logcat -d")                hang logcat-d; n=$(count logcat)
+                              if [ "$n" = 1 ] && [ "${FAKE_PROBE_CASE-}" = cold-partial-positive ]; then
+                                echo "E AndroidRuntime: FATAL EXCEPTION: RAW-COLD-POSITIVE"; exit 255
+                              fi
+                              if [ "$n" = 1 ] && [ "${FAKE_PROBE_CASE-}" = cold-unusable ]; then
+                                echo "RAW-COLD-UNUSABLE"; exit 255
+                              fi
+                              if [ "$n" -ge 2 ]; then
+                                case "${FAKE_PROBE_CASE-}" in
+                                  post-split) [ "$n" != 3 ] || { echo "RAW-BARE-PARTIAL"; exit 255; } ;;
+                                  persistent|recovered-crash|remote-missing|remote-positive) echo "RAW-BARE-PARTIAL"; exit 255 ;;
+                                  empty) exit 0 ;;
+                                  malformed) echo "RAW-MALFORMED-TEXT"; exit 0 ;;
+                                  partial-crash)
+                                    echo "E AndroidRuntime: FATAL EXCEPTION: RAW-PARTIAL-POSITIVE"; exit 255 ;;
+                                  stderr-crash)
+                                    echo "W Dex: Verifier rejected RAW-STDERR-POSITIVE" >&2; exit 255 ;;
+                                esac
+                              fi
                               [ "${FAKE_FAIL-}" = logcat-d ] && { echo "I RAW-LOG-TEXT the whole device log"; exit 1; }
                               [ -f "$S/cleared" ] || echo "E AndroidRuntime: FATAL EXCEPTION: before the clear"
                               echo "I ActivityManager: Start proc 4242:com.openrs.dash.debug/u0a190 for top-activity"
@@ -138,6 +163,17 @@ case "$*" in
                               esac
                               ;;
   "logcat -d -b main,system,crash")
+                              if [ -n "${FAKE_PROBE_CASE-}" ]; then
+                                case "$FAKE_PROBE_CASE" in
+                                  persistent) echo "RAW-EXPLICIT-PARTIAL"; exit 255 ;;
+                                  empty) exit 0 ;;
+                                  malformed) echo "RAW-EXPLICIT-MALFORMED"; exit 0 ;;
+                                  recovered-crash)
+                                    echo "12-24 02:00:00.000  4242  4242 E AndroidRuntime: FATAL EXCEPTION: RAW-RECOVERED-FATAL"
+                                    echo "12-24 02:00:00.000  4242  4242 E AndroidRuntime: Process: com.openrs.dash.debug, PID: 4242"; exit 0 ;;
+                                esac
+                                echo "12-24 02:00:00.000  4242  4242 I Smoke: RAW-EXPLICIT-TEXT"; exit 0
+                              fi
                               echo "I ActivityManager: Start proc 4242:com.openrs.dash.debug/u0a190 for top-activity"
                               echo "E AndroidRuntime: FATAL EXCEPTION: main"
                               echo "E AndroidRuntime: java.lang.IllegalStateException: maps key $FAKE_MAPS_VALUE"
@@ -149,6 +185,20 @@ case "$*" in
                               echo "I lowmemorykiller: Kill 'com.openrs.dash.debug' (4242), uid 10190"
                               echo "D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<"
                               echo "D AndroidRuntime: Shutting down VM" ;;
+  "logcat -g -b "*)          [ "${*: -1}" != kernel ] || exit 1
+                              echo "RAW-BUFFER-METADATA"; exit 0 ;;
+  "logcat -d -b kernel")      if [ "${FAKE_PROBE_CASE-}" = kernel-positive ]; then
+                                echo "F libc: Fatal signal 11 (com.openrs.dash.debug) RAW-KERNEL-FATAL"; exit 0
+                              fi
+                              exit 1 ;;
+  "shell -T logcat -d"*)     token=$(grep -oE 'OPENRS_LOG_PROBE_[a-f0-9]{32}' <<<"$*" | head -n 1)
+                              [ -n "$token" ] || exit 99
+                              case "${FAKE_PROBE_CASE-}" in
+                                remote-missing) echo "RAW-REMOTE-NO-FOOTER"; exit 0 ;;
+                                remote-positive) echo "F libc: Fatal signal 11 (com.openrs.dash.debug) RAW-REMOTE-FATAL" ;;
+                                *) echo "RAW-REMOTE-PARTIAL" ;;
+                              esac
+                              printf '%s:255\n' "$token"; exit 255 ;;
   "shell am start -S -W "*)   hang start; [ -f "$S/cleared" ] || : > "$S/started-before-clear"
                               [ -z "${FAKE_WHATSNEW-}" ] || : > "$S/whatsnew"
                               [ -n "${FAKE_TRACE_EMPTY-}" ] || echo "I/openRS_Startup: +1420 ms  opening: visible (hold starts)" >> "$S/trace"
@@ -186,6 +236,9 @@ case "$*" in
   "shell dumpsys gfxinfo com.openrs.dash.debug reset") echo "reset" >> "$S/gfx" ;;
   "shell dumpsys gfxinfo com.openrs.dash.debug")
                               echo "read" >> "$S/gfx"
+                              if [ "${FAKE_PROBE_CASE-}" = gfx-private-stderr ]; then
+                                echo "RAW-GFX-STDERR" >&2; exit 255
+                              fi
                               if [ -n "${FAKE_GFX_OLD-}" ]; then echo "Graphics info for pid 4242 [com.openrs.dash.debug]"; exit 0; fi
                               printf 'Applications Graphics Acceleration Info:\r\nUptime: 1 Realtime: 1\r\n\r\n** Graphics info for pid 4242 [com.openrs.dash.debug] **\r\n\r\n'
                               printf 'Stats since: 1ns\r\nTotal frames rendered: 200\r\nJanky frames: 60 (30.00%%)\r\n'
@@ -213,7 +266,12 @@ run_case() {
   rm -rf "$WORK/state" "$WORK/calls" "$WORK/summary" "$WORK/tmp"; mkdir -p "$WORK/state" "$WORK/tmp"
   echo DRIVE > "$WORK/state/tab"; : > "$WORK/calls"
   # macOS Bash 3.2 treats an empty array as unbound under nounset.
-  local args=(); [ "$arg" = - ] || args=("$arg")
+  local args=()
+  case "$arg" in
+    -) ;;
+    diag:*) args=(--log-read-diagnostic "${arg#diag:}") ;;
+    *) args=("$arg") ;;
+  esac
   env -i PATH="$WORK/bin:$PATH" HOME="$HOME" FAKE_DIR="$WORK" TMPDIR="$WORK/tmp" FAKE_APK="$APK" GITHUB_STEP_SUMMARY="$WORK/summary" \
     FAKE_MAPS_VALUE="$MAPS_VALUE" FAKE_HEX_VALUE="$HEX_VALUE" \
     SMOKE_FONT_PASSES= SMOKE_SETTLE_S=0 SMOKE_STEP_S=0 SMOKE_FRAME_S=0 SMOKE_FRAMES_S=0 SMOKE_RETRY_S=0 SMOKE_ADB_LIMIT_S=5 "$@" bash "$SCRIPT" ${args[@]+"${args[@]}"} > "$WORK/out" 2>&1
@@ -293,6 +351,88 @@ if run_case "a clean run passes: every tab, scenario and trip preview, one proce
   else why+="expected four interval markers; "; fi
   ! has "opening: visible" || why+="the output carries the trace's lines; "
   [ -z "$why" ] && pass || bad "$why"
+fi
+
+# ── Explicit diagnostic mode: never a smoke pass ──
+if run_case "log diagnostic compares reads around the sample, never claims smoke clearance" 3 "diag:$APK" FAKE_PROBE_CASE=clean; then
+  why=""
+  has "Log-read DIAGNOSTIC ONLY" || why+="no mode warning; "
+  has "Log probe pre-trip-frames: comparison=both-usable" || why+="no pre comparison; "
+  has "Log probe post-trip-frames: comparison=both-usable" || why+="no post comparison; "
+  has "recording controls confirmed after recording:3600 request" || why+="sample activation not checked; "
+  has "size-kernel: exit=1" || why+="no kernel accessibility observation; "
+  [ "$(grep -c '^logcat -d -b main,system,crash$' "$WORK/calls")" = 2 ] || why+="explicit reads not paired; "
+  [ "$(grep -c '^logcat -d$' "$WORK/calls")" = 3 ] || why+="bare reads not paired (including cold-start); "
+  [ "$(grep -c '^logcat -g -b kernel$' "$WORK/calls")" = 2 ] || why+="kernel size not compared; "
+  [ "$(grep -c '^logcat -d -b kernel$' "$WORK/calls")" = 2 ] || why+="kernel not sampled; "
+  pre=$(grep -n '^logcat -d -b main,system,crash$' "$WORK/calls" | head -n 1 | cut -d: -f1)
+  sample=$(first_of 'recording:3600'); post=$(grep -n '^logcat -d -b main,system,crash$' "$WORK/calls" | tail -n 1 | cut -d: -f1)
+  [ "$pre" -lt "$sample" ] && [ "$sample" -lt "$post" ] || why+="probes do not bracket sample; "
+  [ "$(tr '\n' ' ' < "$WORK/state/gfx" | sed 's/ $//')" = "reset read reset read" ] || why+="different frame sample; "
+  ! has "Emulator smoke OK" && ! has "Emulator smoke passed" && ! has "Opening:" || why+="diagnostic claimed smoke/marker clearance; "
+  ! has "RAW-" || why+="raw probe output escaped; "
+  [ ! -f "$WORK/state/shot" ] && [ ! -f "$WORK/state/sametask" ] || why+="diagnostic ran unrelated checks; "
+  [ -z "$(ls -A "$WORK/tmp")" ] || why+="temporary folder leaked; "
+  [ -z "$why" ] && pass || bad "$why"
+fi
+if run_case "log diagnostic reproduces the post-frame 255 and explicit read succeeds" 3 "diag:$APK" FAKE_PROBE_CASE=post-split; then
+  has "Log probe post-trip-frames/bare: exit=255" && has "post-trip-frames: comparison=explicit-only-usable" &&
+  has "post-trip-frames/bare-remote: exit=255 remote_exit=255" && ! has "Emulator smoke OK" && ! has "RAW-" && pass || bad "split, footer, privacy or distinct outcome lost"
+fi
+for mode in persistent empty malformed; do
+  if run_case "log diagnostic refuses unusable direct snapshots ($mode)" 4 "diag:$APK" FAKE_PROBE_CASE="$mode"; then
+    has "comparison=neither-usable" && has "Log-read diagnostic inconclusive" && ! has "Emulator smoke OK" && ! has "RAW-" && pass || bad "inconclusive outcome or privacy lost"
+  fi
+done
+if run_case "log diagnostic fails immediately on positive crash in partial nonzero read" 1 "diag:$APK" FAKE_PROBE_CASE=partial-crash; then
+  has "pre-trip-frames/bare: exit=255" && has "java_fatal=1" && has "diagnostic stopped on positive crash evidence" &&
+  ! grep -q '^logcat -d -b main,system,crash$' "$WORK/calls" && ! has "RAW-" && pass || bad "partial positive evidence lost or another read followed"
+fi
+if run_case "log diagnostic fails on positive crash in subsequent explicit read" 1 "diag:$APK" FAKE_PROBE_CASE=recovered-crash; then
+  has "pre-trip-frames/bare: exit=255" && has "pre-trip-frames/explicit: exit=0" && has "java_fatal=1" &&
+  ! has "Emulator smoke OK" && ! has "RAW-" && pass || bad "recovered positive evidence or privacy lost"
+fi
+if run_case "log diagnostic scans partial stderr and never exposes it" 1 "diag:$APK" FAKE_PROBE_CASE=stderr-crash; then
+  has "pre-trip-frames/bare: exit=255" && has "verifier=1" && ! has "RAW-" && pass || bad "positive stderr lost or leaked"
+fi
+run_case "log diagnostic distinguishes host success without remote completion footer" 3 "diag:$APK" FAKE_PROBE_CASE=remote-missing \
+  && expect "pre-trip-frames/bare-remote: exit=0 remote_exit=missing" "comparison=explicit-only-usable" "no smoke clearance"
+if run_case "log diagnostic never discards positive evidence from remote counterpart" 1 "diag:$APK" FAKE_PROBE_CASE=remote-positive; then
+  has "pre-trip-frames/bare-remote: exit=255 remote_exit=255" && has "native_fatal=1" && ! has "RAW-" && pass || bad "remote positive evidence missing or raw log leaked"
+fi
+if run_case "log diagnostic still scans the kernel buffer where available" 1 "diag:$APK" FAKE_PROBE_CASE=kernel-positive; then
+  has "pre-trip-frames/kernel: exit=0" && has "native_fatal=1" && ! has "RAW-" && pass || bad "kernel positive evidence missing or raw log leaked"
+fi
+if run_case "log diagnostic preserves positive partial cold-start evidence without raw fallback" 1 "diag:$APK" FAKE_PROBE_CASE=cold-partial-positive; then
+  has "cold-start/bare: exit=255" && has "java_fatal=1" && ! has "RAW-" &&
+  ! grep -q '^logcat -d -b main,system,crash$' "$WORK/calls" && ! grep -q 'recording:3600' "$WORK/calls" &&
+  pass || bad "cold-start positive evidence or privacy lost"
+fi
+if run_case "log diagnostic does not start the sample after an unusable cold read" 1 "diag:$APK" FAKE_PROBE_CASE=cold-unusable; then
+  has "cold-start/bare: exit=255" && has "sample not started" && ! has "RAW-" && ! grep -q 'recording:3600' "$WORK/calls" &&
+  pass || bad "unusable cold-start read did not fail closed"
+fi
+if run_case "log diagnostic rejects a TRIP tap that does not select it" 1 "diag:$APK" FAKE_PROBE_CASE=clean FAKE_NO_SELECT=TRIP; then
+  has "diagnostic workload inconclusive: TRIP not selected" && ! grep -q 'recording:3600' "$WORK/calls" &&
+  ! has "Emulator smoke OK" && pass || bad "TRIP selection not verified"
+fi
+if run_case "log diagnostic rejects a sample intent without visible recording controls" 1 "diag:$APK" FAKE_PROBE_CASE=no-recording; then
+  has "recording controls not confirmed" && ! has "post-trip-frames/bare:" && ! has "Emulator smoke OK" &&
+  pass || bad "recording activation not verified"
+fi
+run_case "log diagnostic refuses an unreadable frame profile" 1 "diag:$APK" FAKE_PROBE_CASE=clean FAKE_GFX_OLD=1 \
+  && expect "diagnostic workload inconclusive: no DRIVE frames read"
+if run_case "log diagnostic private setup errors do not print stderr or fallback logs" 1 "diag:$APK" FAKE_PROBE_CASE=gfx-private-stderr; then
+  has "reading the frame counters on DRIVE (diagnostic): adb shell dumpsys gfxinfo" && has "stderr bytes (private)" &&
+  ! has "RAW-" && ! has "device log's crash lines" && pass || bad "private setup stderr or fallback leaked"
+fi
+if run_case "log diagnostic failed non-private setup call hides both streams" 1 "diag:$APK" FAKE_PROBE_CASE=install-private; then
+  has "installing the APK: adb install" && has "stdout bytes," && has "stderr bytes (private)" &&
+  ! has "RAW-" && ! has "device log's crash lines" && pass || bad "setup stdout/stderr or fallback leaked"
+fi
+if run_case "log diagnostic process disappearance fails without raw fallback logs" 1 "diag:$APK" FAKE_PROBE_CASE=clean FAKE_GONE_AT=2; then
+  has "is gone before the TRIP diagnostic" && ! has "device log's crash lines" && ! has "RAW-" &&
+  ! has "Emulator smoke OK" && pass || bad "process failure or privacy lost"
 fi
 
 # ── The opening per app task (#213) ──
@@ -740,6 +880,69 @@ else
     puts w.join("; ")' "$WF" 2>&1)
   if [ -z "$why" ]; then echo "PASS the workflow's shape: label-only start, read-only, no secret, only the screenshots uploaded, its steps in order"
   else echo "FAIL the workflow's shape — $why"; failures=$((failures + 1)); fi
+fi
+
+# ── The temporary diagnostic workflow is not a smoke check and cannot dispatch elsewhere ──
+WF_DIAG="$DIR/../../.github/workflows/emulator-log-read-diagnostic.yml"
+ran=$((ran + 1))
+if ! command -v ruby >/dev/null 2>&1; then
+  echo "FAIL diagnostic workflow's shape — ruby not found"; failures=$((failures + 1))
+else
+  why=$(ruby -ryaml -e '
+    wf = YAML.safe_load(File.read(ARGV[0])); source = File.read(ARGV[0]); w = []
+    on = wf["on"] || wf[true]
+    w << "nonisolated trigger" unless on == {"push"=>{"branches"=>["diagnostic/emulator-log-read-d049311"]}}
+    w << "wrong workflow name" unless wf["name"] == "Emulator log-read diagnostic"
+    w << "unexpected workflow permissions" unless wf["permissions"] == {"contents"=>"read"}
+    w << "unexpected job list" unless wf["jobs"].keys == ["probe"]
+    job = wf["jobs"]["probe"]
+    w << "smoke check reused" unless job["name"] == "Log-read diagnostic only (API 36, not smoke)"
+    w << "unexpected job permissions" unless job["permissions"] == {"contents"=>"read"}
+    w << "external repository trigger" unless job["if"] == "github.repository == " + 39.chr + "klexical/openRS_" + 39.chr
+    w << "secret or artifact" if source.include?("secrets.") || source.include?("upload-artifact")
+    co = job["steps"].find { |x| x["uses"].to_s.start_with?("actions/checkout@") }
+    w << "credentials or missing parent history" unless co.dig("with", "persist-credentials") == false && co.dig("with", "fetch-depth") == 2
+    runs = job["steps"].map { |x| x["run"].to_s }
+    w << "missing exact parent/scope guard" unless runs.any? { |r| r.include?("d0493119e75c526c08a8254e3ff039c76711c3e3") && r.include?("git diff --name-only HEAD^ HEAD") }
+    w << "diagnostic not exclusive final action" unless runs.last.include?("demo-smoke.sh --log-read-diagnostic android/") && !runs.any? { |r| r.include?("demo-smoke.sh android/") }
+    puts w.join("; ")' "$WF_DIAG" 2>&1)
+  if [ -z "$why" ]; then echo "PASS diagnostic workflow's isolated trigger, scope, read-only job and distinct gate"
+  else echo "FAIL diagnostic workflow's shape — $why"; failures=$((failures + 1)); fi
+
+  # Extract the actual final workflow run step, rather than reproduce it in the mock. Fake outcomes exercise the
+  # adapter that recognizes the intentional non-smoke exit code and exact comparison/finish markers.
+  ruby -ryaml -e 'puts YAML.safe_load(File.read(ARGV[0]))["jobs"]["probe"]["steps"].last["run"]' "$WF_DIAG" > "$WORK/diag-wrapper.sh"
+  mkdir -p "$WORK/wrapper-bin"
+  cat > "$WORK/wrapper-bin/bash" <<'WRAP_STUB'
+#!/bin/sh
+[ "$1" = android/scripts/demo-smoke.sh ] && [ "$2" = --log-read-diagnostic ] || exit 99
+case "$WRAP_CASE" in
+  complete|exit-zero|incomplete|positive|smoke|duplicate)
+    echo 'Log probe pre-trip-frames: comparison=both-usable; diagnostic only, no smoke clearance'
+    echo 'Log probe post-trip-frames: comparison=explicit-only-usable; diagnostic only, no smoke clearance'
+    echo 'Log-read diagnostic complete: two comparison phases; no smoke clearance' ;;
+  missing-phase)
+    echo 'Log probe pre-trip-frames: comparison=both-usable; diagnostic only, no smoke clearance'
+    echo 'Log-read diagnostic complete: two comparison phases; no smoke clearance' ;;
+esac
+case "$WRAP_CASE" in
+  exit-zero) exit 0 ;;
+  incomplete) exit 4 ;;
+  positive) exit 1 ;;
+  smoke) echo 'Emulator smoke OK'; exit 3 ;;
+  duplicate) echo 'Log-read diagnostic complete: two comparison phases; no smoke clearance'; exit 3 ;;
+  *) exit 3 ;;
+esac
+WRAP_STUB
+  chmod +x "$WORK/wrapper-bin/bash"
+  actual_bash=$(command -v bash)
+  for wrap in complete exit-zero incomplete positive missing-phase missing-marker smoke duplicate; do
+    ran=$((ran + 1)); want=1; [ "$wrap" != complete ] || want=0
+    PATH="$WORK/wrapper-bin:$PATH" WRAP_CASE="$wrap" "$actual_bash" -e "$WORK/diag-wrapper.sh" > "$WORK/wrap-out" 2>&1
+    got=$?
+    if [ "$got" = "$want" ]; then echo "PASS diagnostic workflow adapter: $wrap"
+    else echo "FAIL diagnostic workflow adapter: $wrap — exit $got expected $want"; failures=$((failures + 1)); fi
+  done
 fi
 
 [ "$ran" -gt 0 ] || { echo "demo smoke checks: no case ran"; exit 1; }

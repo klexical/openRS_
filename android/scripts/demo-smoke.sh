@@ -54,7 +54,12 @@
 # SMOKE_ADB_LIMIT_S (60), SMOKE_SETTLE_S (10, after the cold start), SMOKE_STEP_S (3, after a tap or an intent) and
 # SMOKE_FRAME_S (6, after a pause request) and SMOKE_RETRY_S (10, the first wait between UI read tries) are for the tests
 # (scripts/test-demo-smoke.sh).
+# Separate investigation: --log-read-diagnostic <APK> prepares the same cold-start and 3,600-point sample,
+# takes bounded read-only log comparisons before/after the sample, then exits 3 (complete diagnostic, NOT smoke
+# clearance), 4 (inconclusive reads), or 1 (positive failure/setup fault). The ordinary workflow never uses this mode.
 set -euo pipefail
+DIAGNOSTIC=0
+if [ "${1-}" = --log-read-diagnostic ]; then DIAGNOSTIC=1; shift; fi
 PKG=com.openrs.dash.debug; ACTIVITY=com.openrs.dash.ui.MainActivity; COMPONENT="$PKG/$ACTIVITY"
 ADB_LIMIT_S="${SMOKE_ADB_LIMIT_S:-60}"; SETTLE_S="${SMOKE_SETTLE_S:-10}"; STEP_S="${SMOKE_STEP_S:-3}"
 FRAME_S="${SMOKE_FRAME_S:-6}"   # after `at:2.5`: the replay runs from 0 in real time before it pauses
@@ -103,12 +108,21 @@ crash_lines() {
 REPORTED=0
 fail() {
   echo "::error::$*"; REPORTED=1
-  crash_lines
-  summary "Emulator smoke failed: $*"
+  if [ "$DIAGNOSTIC" = 1 ]; then
+    summary "Log-read diagnostic stopped: $*; no smoke clearance"
+  else
+    crash_lines
+    summary "Emulator smoke failed: $*"
+  fi
   exit 1
 }
 
-[ $# -eq 1 ] || { echo "::error::usage: demo-smoke.sh <debug APK, or the folder holding exactly one>"; exit 1; }
+[ $# -eq 1 ] || { echo "::error::usage: demo-smoke.sh [--log-read-diagnostic] <debug APK, or the folder holding exactly one>"; exit 1; }
+if [ "$DIAGNOSTIC" = 1 ]; then
+  [ -z "$SHOTS_DIR" ] || { echo "::error::log-read diagnostic must not write screenshots"; exit 1; }
+  echo "Log-read DIAGNOSTIC ONLY: not the emulator smoke or a performance verdict"
+  summary "Log-read DIAGNOSTIC ONLY: not smoke clearance"
+fi
 APK="$1"
 if [ -d "$APK" ]; then
   n=$(find "$APK" -maxdepth 1 -name '*.apk' | wc -l | tr -d ' ')
@@ -126,8 +140,12 @@ on_exit() {
   local status=$?
   if [ "$status" -ne 0 ] && [ "$REPORTED" -eq 0 ]; then
     echo "::error::the smoke stopped during $STEP (exit $status) without a message of its own"
-    crash_lines
-    summary "Emulator smoke failed during $STEP (exit $status)"
+    if [ "$DIAGNOSTIC" = 1 ]; then
+      summary "Log-read diagnostic stopped during $STEP (exit $status); no smoke clearance"
+    else
+      crash_lines
+      summary "Emulator smoke failed during $STEP (exit $status)"
+    fi
   fi
   rm -rf "$WORK"
 }
@@ -141,8 +159,12 @@ call() {
   timeout "$ADB_LIMIT_S" adb "$@" > "$WORK/out" 2> "$WORK/err" || status=$?
   OUT=$(tr -d '\r' < "$WORK/out")
   [ "$status" -ne 0 ] || return 0
-  [ -z "$OUT" ] || [ "$private" -eq 1 ] || echo "$OUT" | tail -n 20
-  err=$(tr -d '\r' < "$WORK/err" | tr '\n' ' ')
+  if [ "$DIAGNOSTIC" = 1 ]; then
+    err="$(wc -c < "$WORK/out" | tr -d ' ') stdout bytes, $(wc -c < "$WORK/err" | tr -d ' ') stderr bytes (private)"
+  else
+    [ -z "$OUT" ] || [ "$private" -eq 1 ] || echo "$OUT" | tail -n 20
+    err=$(tr -d '\r' < "$WORK/err" | tr '\n' ' ')
+  fi
   if [ "$status" -eq 124 ]; then fail "$STEP: adb ${args:0:160} did not answer within $ADB_LIMIT_S s"
   else fail "$STEP: adb ${args:0:160} failed (exit $status: ${err:0:300})"; fi
 }
@@ -257,6 +279,7 @@ frames() {
   pause "measuring frames $1" "$FRAMES_S"
   call --private "reading the frame counters $1" shell dumpsys gfxinfo "$PKG"
   total=$(gfx_figure "Total frames rendered")
+  LAST_TOTAL="$total"   # the diagnostic must demonstrate rendered frames, not merely a successful command
   janky=$(gfx_figure "Janky frames")
   p50=$(gfx_figure "50th percentile")
   p90=$(gfx_figure "90th percentile")
@@ -426,7 +449,17 @@ pause "after the cold start" "$SETTLE_S"
 call "the process check after the start" shell "pidof $PKG || true"; PID1="$OUT"
 [ -n "$PID1" ] || fail "$PKG is not running ${SETTLE_S} s after the cold start"
 resumed "after the cold start"
-log_check "after the cold start"
+if [ "$DIAGNOSTIC" = 1 ]; then
+  cold_probe=0
+  python3 -I "$DIR/demo-smoke-log-probe.py" cold-start "$ADB_LIMIT_S" || cold_probe=$?
+  case "$cold_probe" in
+    0) ;;
+    2) fail "diagnostic cold-start read unusable; sample not started" ;;
+    *) fail "diagnostic cold-start positive crash evidence or collector failure (exit $cold_probe)" ;;
+  esac
+else
+  log_check "after the cold start"
+fi
 
 # 3. Pause for the UI reads; close What's New
 intent demo at:2.5
@@ -434,6 +467,61 @@ pause "for the paused frame" "$FRAME_S"
 ui "after the cold start"
 close_whatsnew ""
 need_demo "after the cold start"
+
+# Explicit diagnostic-only path. The normal full smoke (including both opening markers and every log check)
+# stays unchanged below. Use the same DRIVE/TRIP frame setup, but skip the unrelated UI/demo/font matrix.
+# A complete diagnostic exits nonzero by design so it cannot falsely satisfy the smoke job.
+if [ "$DIAGNOSTIC" = 1 ]; then
+  PROBE_INCOMPLETE=0
+  probe() {
+    local st=0
+    python3 -I "$DIR/demo-smoke-log-probe.py" "$1" "$ADB_LIMIT_S" || st=$?
+    case "$st" in
+      0) ;;
+      2) PROBE_INCOMPLETE=1 ;;
+      *) REPORTED=1; echo "::error::log diagnostic stopped on positive crash evidence or collector failure ($1, exit $st)"
+         summary "Log-read diagnostic stopped ($1, exit $st); no smoke clearance"; exit 1 ;;
+    esac
+  }
+  drive_xy=$(fact tab.DRIVE); trip_xy=$(fact tab.TRIP)
+  [ -n "$drive_xy" ] && [ -n "$trip_xy" ] || fail "the diagnostic requires DRIVE and TRIP tabs"
+  tap "on the DRIVE tab (diagnostic)" "$drive_xy"
+  pause "on the DRIVE tab (diagnostic)" "$STEP_S"; ui "on the DRIVE tab (diagnostic)"
+  [ "$(fact selected)" = DRIVE ] || fail "diagnostic workload inconclusive: DRIVE not selected"
+  need_demo "on DRIVE (diagnostic)"
+  intent demo driving; pause "on DRIVE before the diagnostic frames" "$STEP_S"
+  frames "on DRIVE (diagnostic)"
+  [ "${LAST_TOTAL:-0}" -gt 0 ] || fail "diagnostic workload inconclusive: no DRIVE frames read"
+  # Pause only to inspect tab/recording semantics (uiautomator needs an idle tree), then resume demo driving
+  # for the frame load. This is deliberately a shorter, instrumented run, not a repeat of the full smoke.
+  intent demo at:2.5; pause "for the diagnostic TRIP UI read" "$FRAME_S"
+  tap "on the TRIP tab (diagnostic)" "$trip_xy"; pause "on the TRIP tab (diagnostic)" "$STEP_S"
+  ui "on the TRIP tab (diagnostic)"
+  [ "$(fact selected)" = TRIP ] || fail "diagnostic workload inconclusive: TRIP not selected"
+  need_demo "on TRIP (diagnostic)"
+  alive "before the TRIP diagnostic"; probe pre-trip-frames
+  intent trippreview "recording:$FRAME_POINTS"; pause "on TRIP before the diagnostic frames" "$((STEP_S * 2))"
+  UI_DPI=336; ui "on the TRIP diagnostic recording"; UI_DPI=""
+  [ "$(fact selected)" = TRIP ] && [ "$(fact tripcontrols)" = PAUSE,STOP ] \
+    || fail "diagnostic workload inconclusive: recording controls not confirmed after the $FRAME_POINTS-point request"
+  need_demo "on the TRIP diagnostic recording"
+  echo "Diagnostic workload: DRIVE and TRIP selected; recording controls confirmed after recording:$FRAME_POINTS request"
+  intent demo driving; pause "on TRIP before the diagnostic frame load" "$STEP_S"
+  frames "on TRIP (a $FRAME_POINTS-point diagnostic recording)"
+  [ "${LAST_TOTAL:-0}" -gt 0 ] || fail "diagnostic workload inconclusive: no TRIP frames read"
+  alive "after the TRIP diagnostic frames"; probe post-trip-frames
+  intent trippreview off
+  resumed "after the diagnostic"; alive "after the diagnostic"
+  REPORTED=1
+  if [ "$PROBE_INCOMPLETE" = 1 ]; then
+    echo "Log-read diagnostic inconclusive: no usable direct read at one or more phases; no smoke clearance"
+    summary "Log-read diagnostic inconclusive; no smoke clearance"
+    exit 4
+  fi
+  echo "Log-read diagnostic complete: two comparison phases; no smoke clearance"
+  summary "Log-read diagnostic complete; no smoke clearance"
+  exit 3
+fi
 
 # 4. Every tab
 for t in $TABS; do
