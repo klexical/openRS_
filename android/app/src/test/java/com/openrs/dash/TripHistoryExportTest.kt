@@ -678,16 +678,17 @@ class TripHistoryExportTest {
         gpsSample(51.125, tick(), 2.5)
         pointWrite.awaitEntered()
         val acquired = tick()
-        val at = h.now
+        val acquiredWall = h.now
+        val observedWall = acquiredWall + 200L
         try {
             tick(200)
-            gpsSample(51.25, acquired, 4.5, at)
+            gpsSample(51.25, acquired, 4.5, acquiredWall)
             tick(500)
             h.vs.value = h.vs.value.copy(ignCorrCyl1 = 7.5).markFresh("ignCorrCyl1", now = h.now)
         } finally { pointWrite.release.countDown() }
         check(h.waitUntil { h.dao.getPointCount(id) == 2 })
-        assertEquals(at, h.dao.getPoints(id).last().timestamp)
-        assertEquals(at, h.dao.getKnockEvents(id).last().timestamp)
+        assertEquals(observedWall, h.dao.getPoints(id).last().timestamp)
+        assertEquals(observedWall, h.dao.getKnockEvents(id).last().timestamp)
         checkRoute(id)
     }
 
@@ -904,7 +905,7 @@ class TripHistoryExportTest {
             pointWrite.awaitEntered()
         } else research.armed = true
         val acquired = tick()
-        val offset = h.now - start
+        val offset = h.now + 100L - start
         try {
             UserPrefsStore.update(h.app) { it.copy(tempPreset = "race") }
             tick()

@@ -54,6 +54,14 @@ paths:
   fix from one drive into the next, and never record the platform's last-known fix as a drive position. Anything that
   shows the car's position (TRIP's dot and readout) reads `CarPosition.shown`; a fix's age is `CarPosition.ageMs`
   (#320, `CarPositionTest` fails on any other reader)
+- **One TRIP observation clock** — provider acquisition elapsed time qualifies drive/interval membership and the
+  original Location remains the source of coordinate age and lap timing. Point, matching telemetry/research rows,
+  peaks and thermal profile segments use the wall/elapsed observation frozen at callback delivery, before the
+  database queue. An acquired coordinate may have been measured earlier: CSV/GPX time is the recorder observation,
+  not a claim of synchronized GPS acquisition and vehicle telemetry. Coordinates retain the existing provider
+  delivery order; do not infer synchronization or sort them by acquisition to reinterpret the current telemetry.
+  A delayed provider callback cannot backdate later received RPM/motion or a recovery checkpoint to its older
+  acquisition time. Do not replace the saved clock on dequeue, and do not rewrite existing rows.
 - **A drive's job exists before it runs (#314)** — `startDrive` assigns `recorderJob` on the caller's thread before
   starting it. Never assign the job from inside its own coroutine or after a launch: a STOP that reads it first neither
   cancels nor joins the loop (`DriveStartStopRaceTest`)

@@ -907,17 +907,16 @@ class DriveRecorder(
 
     // ── Internal recording loop ──────────────────────────────────────────────
 
-    /** The callback's link, interval and telemetry stay together even while the prior insert blocks. */
+    /** The callback's link, interval, telemetry and observation clock stay together even while the prior insert
+     * blocks. GPS acquisition is for route eligibility, position age and lap timing; it is not when these vehicle
+     * readings were observed. The stored coordinate is the fix delivered to this observation, not a synchronized
+     * telemetry sample at the provider's earlier acquisition time. */
     private class GpsFix(
         val location: Location, val acquired: Long?, val capture: TripSnapshot,
         val paused: Boolean, val offline: Boolean, val peakRpm: Double,
         val now: Long, val elapsed: Long,
         val limits: ThermalLimits, val verdict: ThermalVerdict?, val attempt: TransportAttempt?,
-    ) {
-        // Use the provider's monotonic acquisition in the drive's wall-clock time domain.
-        // A synthetic source with no provider timestamp is observed at delivery.
-        val pointAt = if (acquired == null) now else now - (elapsed - acquired) / 1_000_000L
-    }
+    )
 
     private fun offline(frame: VehicleState) = linkPending || linkUp == false || !frame.isConnected
 
@@ -1059,7 +1058,7 @@ class DriveRecorder(
                 fun tyre(v: Double, tag: String, none: Double) = if (PointGap.tyreCurrent(vs, tag, now, elapsedNow)) v else none
                 val point = DrivePointEntity(
                     driveId        = driveId,
-                    timestamp      = fix.pointAt,
+                    timestamp      = now,
                     lat            = location.latitude,
                     lng            = location.longitude,
                     speedKph       = speed ?: DrivePointEntity.NO_SPEED,
@@ -1105,7 +1104,7 @@ class DriveRecorder(
                 // cancel can't drop it (#193); events are rare, so the brief suspend is fine.
                 if (rpmNow != null && throttleNow != null) run.pulls.update(now, rpmNow, throttleNow)   // held values feed no pull
                 val knocks = KnockCapture.eventsFrom(vs, gate, driveId, now, location.latitude, location.longitude,
-                    elapsedNow, motion, fix.pointAt)
+                    elapsedNow, motion)
                 // The row IDs belong to this fix. They become exportable only with its point,
                 // even if another fix has the same timestamp and the same coordinates.
                 var lastResearch = run.latest.lastResearch
@@ -1125,8 +1124,8 @@ class DriveRecorder(
                     coolantC = vs.coolantTempC, rpm = rpmNow ?: 0.0
                 )
 
-                // Judge freshness at observation and place the profile segment at the saved point.
-                run.thermal.sample(vs, fix.limits, now, elapsedNow, fix.pointAt)
+                // The profile, telemetry and point share the same callback observation time.
+                run.thermal.sample(vs, fix.limits, now, elapsedNow)
                 // Use the same clock for the fit and its later expiry. Keep wall times in the drive and CSV.
                 val thermalTime = ThermalTime(now, elapsedNow, run.latest.parts.time)
                 run.thermalPredictor.let { tp ->
@@ -1181,7 +1180,7 @@ class DriveRecorder(
                     (epoch == null && run.fuelStamp?.let { stamp != null && stamp - it !in 0L..com.openrs.dash.data.BoostRule.LINK_FRESH_MS } == true)
                 run.fuelEpoch = epoch
                 run.fuelStamp = stamp
-                val peaks = buildPeakEvents(state, rpmNow, latGNow, boost, speed, point, fix.pointAt)
+                val peaks = buildPeakEvents(state, rpmNow, latGNow, boost, speed, point, now)
                 val newBoostPeak = com.openrs.dash.data.BoostRule.nextDrivePeak(state.peakBoostPsi, state.peakBoostSource, boost)
                 val isRaceReady = raceReady
                 val rtrPt = state.rtrAchievedPoint ?: if (isRaceReady) point else null

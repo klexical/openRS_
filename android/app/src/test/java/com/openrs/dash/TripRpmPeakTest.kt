@@ -896,6 +896,76 @@ class TripRpmPeakTest {
         assertEquals(2100, checkpoint.peakRpm)
     }
 
+    @Test fun delayedProviderFixCannotBackdateMotionAndRecoveryPeak() = delayedProviderFix(recover = true)
+    @Test fun delayedProviderFixKeepsLaterBetweenFixPeakAtStop() = delayedProviderFix(recover = false)
+
+    private fun delayedProviderFix(recover: Boolean) {
+        val id = start()
+        fun tick(ms: Long) {
+            h.now += ms
+            ShadowSystemClock.advanceBy(Duration.ofMillis(ms))
+        }
+        fun deliver(acquired: Long, acquiredWall: Long, lat: Double) {
+            check(h.gps.current!!.trySend(Location("test").apply {
+                latitude = lat
+                longitude = -0.1
+                time = acquiredWall
+                elapsedRealtimeNanos = acquired
+            }).isSuccess)
+        }
+        tick(100)
+        rpm(2100)
+        speed(40)
+        deliver(SystemClock.elapsedRealtimeNanos(), h.now, 51.125)
+        check(h.waitUntil { h.dao.getDrive(id)!!.peakRpm == 2100 })
+        tick(DriveRecorder.CHECKPOINT_MS)
+        rpm(2100)
+        speed(40)
+        val acquired = SystemClock.elapsedRealtimeNanos()
+        val acquiredWall = h.now
+        tick(4_900)
+        rpm(4600)
+        speed(0)
+        tick(100)
+        val observedWall = h.now
+        deliver(acquired, acquiredWall, 51.25)
+        check(h.waitUntil { h.dao.getPointCount(id) == 2 && h.dao.getDrive(id)!!.peakRpm == 4600 })
+        val points = h.dao.getPoints(id)
+        val observed = points.last()
+        val openCheckpoint = h.dao.getDrive(id)!!
+        assertEquals(0L, openCheckpoint.endTime)
+        // The later, valid receipt belongs to the callback observation, never the earlier GPS time.
+        val final = if (recover) {
+            // A real later live peak has no durable fix and cannot extend restart recovery.
+            tick(200)
+            rpm(5200)
+            assertEquals(5200.0, rec.driveState.value.peakRpm, 0.0)
+            rec.cancel()
+            h.recorder()
+            check(h.waitUntil { h.dao.getDrive(id)!!.endTime != 0L })
+            h.dao.getDrive(id)!!
+        } else {
+            tick(200)
+            rpm(5200)
+            stop(id)
+        }
+        assertEquals("callback observation, not GPS acquisition", observedWall, observed.timestamp)
+        assertEquals(4600, observed.rpmReading())
+        assertEquals(0.0, observed.speedReadingKph())
+        assertEquals(4600, openCheckpoint.peakRpm)
+        assertTrue(points.first().id < observed.id)
+        assertTrue(points.first().timestamp < observed.timestamp)
+        val csv = DriveExportBuilder.buildCsv(points).trimEnd().lines().last().split(',')
+        assertEquals(listOf(observedWall.toString(), "51.250000", "-0.100000", "0.00", "4600"), csv.take(5))
+        val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date(observedWall))
+        val gpx = DriveExportBuilder.buildGpx(final, points, "test")
+        assertTrue("The same timed coordinate in GPX", "<trkpt lat=\"51.25\" lon=\"-0.1\">\n        <time>$iso</time>" in gpx)
+        assertEquals(if (recover) observedWall else h.now, final.endTime)
+        assertEquals(if (recover) 4600 else 5200, final.peakRpm)
+    }
+
     private enum class AfterLoss { RESTART, STOP, NEXT_FIX }
 
     @Test fun failedPointInsertCannotAdvanceTheRecoveredPeak() = loseSecondFix(AfterLoss.RESTART)

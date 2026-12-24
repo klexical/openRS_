@@ -91,13 +91,13 @@ data class ThermalProfile(
  * a new, stricter profile segment, while one still fresh counts at once (no extra poll needed).
  */
 fun DriveThermalTracker.sample(vs: VehicleState, prefs: UserPrefs, now: Long, elapsedNow: Long? = null) =
-    sample(vs, ThermalLimits.from(prefs), now, elapsedNow, now)
+    sample(vs, ThermalLimits.from(prefs), now, elapsedNow)
 
 internal fun DriveThermalTracker.sample(
-    vs: VehicleState, limits: ThermalLimits, now: Long, elapsedNow: Long?, pointAt: Long,
+    vs: VehicleState, limits: ThermalLimits, now: Long, elapsedNow: Long?,
 ) {
     fun fresh(v: Double, tag: String) = if (vs.tempAvail(v, tag, now, elapsedNow) == TempAvail.AVAILABLE) v else -99.0
-    sample(pointAt, limits.preset, limits.profile.driveLimits(), mapOf(
+    sample(now, limits.preset, limits.profile.driveLimits(), mapOf(
         DriveThermalSensor.OIL to fresh(vs.oilTempC, "oilTempC"),
         DriveThermalSensor.COOLANT to fresh(vs.coolantTempC, "coolantTempC"),
         DriveThermalSensor.PTU to fresh(vs.ptuTempC, "ptuTempC"),
