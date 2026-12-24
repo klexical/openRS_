@@ -888,8 +888,11 @@ ran=$((ran + 1))
 if ! command -v ruby >/dev/null 2>&1; then
   echo "FAIL diagnostic workflow's shape — ruby not found"; failures=$((failures + 1))
 else
-  why=$(ruby -ryaml -e '
-    wf = YAML.safe_load(File.read(ARGV[0])); source = File.read(ARGV[0]); w = []
+  cat > "$WORK/diag-shape.rb" <<'RUBY'
+require "yaml"
+
+def shape_errors(wf, source)
+    w = []
     on = wf["on"] || wf[true]
     w << "nonisolated trigger" unless on == {"push"=>{"branches"=>["diagnostic/emulator-log-read-d049311"]}}
     w << "wrong workflow name" unless wf["name"] == "Emulator log-read diagnostic"
@@ -901,13 +904,71 @@ else
     w << "external repository trigger" unless job["if"] == "github.repository == " + 39.chr + "klexical/openRS_" + 39.chr
     w << "secret or artifact" if source.include?("secrets.") || source.include?("upload-artifact")
     co = job["steps"].find { |x| x["uses"].to_s.start_with?("actions/checkout@") }
-    w << "credentials or missing parent history" unless co.dig("with", "persist-credentials") == false && co.dig("with", "fetch-depth") == 2
+    w << "credentials or missing parent history" unless co.dig("with", "persist-credentials") == false && co.dig("with", "fetch-depth") == 3
     runs = job["steps"].map { |x| x["run"].to_s }
-    w << "missing exact parent/scope guard" unless runs.any? { |r| r.include?("d0493119e75c526c08a8254e3ff039c76711c3e3") && r.include?("git diff --name-only HEAD^ HEAD") }
-    w << "diagnostic not exclusive final action" unless runs.last.include?("demo-smoke.sh --log-read-diagnostic android/") && !runs.any? { |r| r.include?("demo-smoke.sh android/") }
-    puts w.join("; ")' "$WF_DIAG" 2>&1)
-  if [ -z "$why" ]; then echo "PASS diagnostic workflow's isolated trigger, scope, read-only job and distinct gate"
+    scope = <<~'SCOPE'
+      test "$(git rev-parse HEAD^)" = 31eaeeb0f6132608391a376fcf9f87837dbac939
+      test "$(git rev-parse HEAD^^)" = d0493119e75c526c08a8254e3ff039c76711c3e3
+      test "$(git rev-parse 'HEAD^^{tree}')" = af7aebe0bc094f9b689bf50c47db8be22a9f23e9
+      test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
+      test "$(git rev-list --parents -n 1 HEAD^ | wc -w)" = 2
+      expected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/demo-smoke-log-probe.py android/scripts/demo-smoke.sh android/scripts/test-demo-smoke.sh | sort)
+      actual=$(git diff --name-only HEAD^^ HEAD | sort)
+      test "$actual" = "$expected"
+      corrected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/test-demo-smoke.sh | sort)
+      test "$(git diff --name-only HEAD^ HEAD | sort)" = "$corrected"
+    SCOPE
+    w << "missing exact parent/scope guard" unless runs.count(scope) == 1
+    invocation = 'bash android/scripts/demo-smoke.sh --log-read-diagnostic android/app/build/outputs/apk/debug | tee "$receipt"'
+    # Only the exact, pinned scope allow-list is exempt. Any other textual script reference
+    # (even after shell operators or as a quoted/relative path) must be the sole final command.
+    # The test-demo-smoke.sh filename is not a demo-smoke.sh reference.
+    refs = runs.reject { |r| r == scope }.flat_map { |r| r.lines.map(&:strip) }.grep(/(?<![\w-])demo-smoke\.sh(?![\w.-])/)
+    final_refs = runs.last.to_s.lines.map(&:strip).grep(/(?<![\w-])demo-smoke\.sh(?![\w.-])/)
+    w << "diagnostic not exclusive final action" unless refs == [invocation] && final_refs == [invocation]
+    w
+end
+
+source = File.read(ARGV[0])
+wf = YAML.safe_load(source)
+steps = wf["jobs"]["probe"]["steps"]
+last = steps.last
+mode = ARGV[1]
+case mode
+when "plain-smoke"
+  last["run"] = last["run"].sub(" --log-read-diagnostic", "")
+when "wrong-mode"
+  last["run"] = last["run"].sub("--log-read-diagnostic", "--other-diagnostic")
+when "extra-final"
+  last["run"] += "bash android/scripts/demo-smoke.sh android/app/build/outputs/apk/debug\n"
+when "extra-earlier"
+  steps.insert(-2, {"run" => "true && bash ./android/scripts/demo-smoke.sh android/app/build/outputs/apk/debug\n"})
+when "extra-quoted"
+  last["run"] += './"android/scripts/demo-smoke.sh" android/app/build/outputs/apk/debug' + "\n"
+when "extra-diagnostic"
+  steps.insert(-2, {"run" => "bash android/scripts/demo-smoke.sh --log-read-diagnostic android/app/build/outputs/apk/debug | tee \"$receipt\"\n"})
+when "after-final"
+  steps << {"run" => "echo not-the-final-action\n"}
+when "wrong-parent"
+  step = steps.find { |x| x["name"] == "Verify exact diagnostic parent and scope" }
+  step["run"] = step["run"].sub("31eaeeb0f6132608391a376fcf9f87837dbac939", "d0493119e75c526c08a8254e3ff039c76711c3e3")
+when "actual"
+else
+  abort "unknown shape fixture"
+end
+puts shape_errors(wf, source).join("; ")
+RUBY
+  # Use the same real Ruby guard for actual workflow and negative mutations.
+  why=$(ruby "$WORK/diag-shape.rb" "$WF_DIAG" actual 2>&1); shape_rc=$?
+  if [ "$shape_rc" = 0 ] && [ -z "$why" ]; then echo "PASS diagnostic workflow's isolated trigger, scope, read-only job and distinct gate"
   else echo "FAIL diagnostic workflow's shape — $why"; failures=$((failures + 1)); fi
+  for shape in plain-smoke wrong-mode extra-final extra-earlier extra-quoted extra-diagnostic after-final wrong-parent; do
+    ran=$((ran + 1))
+    want="diagnostic not exclusive final action"; [ "$shape" != wrong-parent ] || want="missing exact parent/scope guard"
+    why=$(ruby "$WORK/diag-shape.rb" "$WF_DIAG" "$shape" 2>&1); shape_rc=$?
+    if [ "$shape_rc" = 0 ] && [[ "$why" == *"$want"* ]]; then echo "PASS diagnostic workflow shape rejects: $shape"
+    else echo "FAIL diagnostic workflow shape accepted or failed unexpectedly: $shape — $why"; failures=$((failures + 1)); fi
+  done
 
   # Extract the actual final workflow run step, rather than reproduce it in the mock. Fake outcomes exercise the
   # adapter that recognizes the intentional non-smoke exit code and exact comparison/finish markers.
