@@ -11,7 +11,7 @@
 # failed log or UI read prints none of what it read, and the end's resumed-activity check and a What's New that stays
 # are caught. The frame timing (#520) resets and reads gfxinfo on DRIVE and on TRIP's 3,600-point recording and never
 # fails the run; the opening per app task (#213) shows none on a resume from Home and one for a new task in the same
-# process, read from the startup trace, and each of its three failures is caught; SMOKE_SHOTS_DIR takes one PNG per tab, scenario and preview and refuses a non-PNG. Also checks
+# process, read from the startup trace, with exact interval counts and incomplete evidence rejected; SMOKE_SHOTS_DIR takes one PNG per tab, scenario and preview and refuses a non-PNG. Also checks
 # demo-smoke-ui.py on its own, and the workflow's shape (label-only start, read-only token, no secret, only the
 # screenshots uploaded for 7 days, no credentials kept, its steps in order).
 # Run from anywhere: bash android/scripts/test-demo-smoke.sh
@@ -40,7 +40,9 @@ printf 'a\n' > "$WORK/two/a.apk"; printf 'b\n' > "$WORK/two/b.apk"
 #    the app's texts over each other, and a hero caption run into its unit, in every dump; FAKE_OPENING_ON_RESUME=1
 #    adds an opening to the startup trace when the same task is launched again; FAKE_NO_NEW_TASK_OPENING=1 adds none
 #    for a new task; FAKE_NEW_TASK_RESTARTS=1 answers another process once a new task was started; FAKE_TRACE_EMPTY=1
-#    drops the cold start's opening from the trace (a log that rolled over); FAKE_TRIP_FAULT changes the preview buttons. ──
+#    drops the cold start's opening from the trace (a log that rolled over before the check); FAKE_TRACE_ROLLOVER=1
+#    evicts the cold opening during Home, not the interval marker; FAKE_TRACE_FAULT selects missing, duplicate, reversed
+#    or unreadable interval evidence; FAKE_TRIP_FAULT changes the preview buttons. ──
 cat > "$WORK/bin/adb" <<'STUB'
 #!/usr/bin/env bash
 S="$FAKE_DIR/state"
@@ -93,6 +95,11 @@ case "$*" in
                               [ "${FAKE_SIZE_STUCK-}" = 1 ] || echo "${a##* }" > "$S/size" ;;
   "shell wm "*)               a="$*"; echo "${a#shell }" >> "$S/screen" ;;
   "shell settings put system font_scale "*) a="$*"; echo "font ${a##* }" >> "$S/screen" ;;
+  "shell input keyevent KEYCODE_HOME")
+                              if [ -n "${FAKE_TRACE_ROLLOVER-}" ]; then
+                                # Remove the old cold opening during the check; the begin marker survives.
+                                sed '/opening: visible/d' "$S/trace" > "$S/rotated"; mv "$S/rotated" "$S/trace"
+                              fi ;;
   "shell input keyevent "*)   : ;;
   "shell svc power "*)        : ;;
   "shell dumpsys power | grep"*) echo "mWakefulness=Awake" ;;
@@ -102,7 +109,7 @@ case "$*" in
   "shell sha256sum "*)        if [ -n "${FAKE_BAD_HASH-}" ]; then h=0000000000000000000000000000000000000000000000000000000000000000
                               else h=$(sha256sum "$FAKE_APK" | cut -d' ' -f1); fi
                               printf '%s  %s\r\n' "$h" "${*#shell sha256sum }" ;;
-  "logcat -c")                : > "$S/cleared" ;;
+  "logcat -c")                : > "$S/cleared"; : > "$S/trace" ;;
   "logcat -d")                hang logcat-d; n=$(count logcat)
                               [ "${FAKE_FAIL-}" = logcat-d ] && { echo "I RAW-LOG-TEXT the whole device log"; exit 1; }
                               [ -f "$S/cleared" ] || echo "E AndroidRuntime: FATAL EXCEPTION: before the clear"
@@ -111,12 +118,25 @@ case "$*" in
                                 if [ -n "${FAKE_BAD_LINE-}" ]; then echo "$FAKE_BAD_LINE"
                                 else echo "E AndroidRuntime: FATAL EXCEPTION: main"; echo "E AndroidRuntime: Process: com.openrs.dash.debug, PID: 4242"; fi
                               fi ;;
-  "logcat -d -s openRS_Startup:I")
+  "shell log -t openRS_Smoke -p i "*)
+                              marker="${*: -1}"
+                              [ "${FAKE_TRACE_FAULT-}" != write ] || exit 1
+                              printf 'I/openRS_Smoke: %s\n' "$marker" >> "$S/trace"
+                              ;;
+  "logcat -d -b main -v tag -s openRS_Startup:I openRS_Smoke:I")
                               echo "--------- beginning of main"
-                              echo "I openRS_Startup: +812 ms  setContent"
-                              [ -n "${FAKE_TRACE_EMPTY-}" ] || echo "I openRS_Startup: +1420 ms  opening: visible (hold starts)"
-                              if [ -f "$S/sametask" ] && [ -n "${FAKE_OPENING_ON_RESUME-}" ]; then echo "I openRS_Startup: +90211 ms  opening: visible (hold starts)"; fi
-                              if [ -f "$S/newtask" ] && [ -z "${FAKE_NO_NEW_TASK_OPENING-}" ]; then echo "I openRS_Startup: +95400 ms  opening: visible (hold starts)"; fi ;;
+                              case "${FAKE_TRACE_FAULT-}" in
+                                transport) echo "RAW-STARTUP-TRACE"; exit 1 ;;
+                                empty) : ;;
+                                missing-begin) sed '/I\/openRS_Smoke: .*:begin$/d' "$S/trace" ;;
+                                missing-end) sed '/I\/openRS_Smoke: .*:end$/d' "$S/trace" ;;
+                                duplicate) cat "$S/trace" "$S/trace" ;;
+                                reversed) awk '{lines[NR]=$0} END {for(i=NR;i>0;i--) print lines[i]}' "$S/trace" ;;
+                                new-missing-begin)
+                                  if [ -f "$S/newtask" ]; then sed '/I\/openRS_Smoke: .*:begin$/d' "$S/trace"; else cat "$S/trace"; fi ;;
+                                *) cat "$S/trace" ;;
+                              esac
+                              ;;
   "logcat -d -b main,system,crash")
                               echo "I ActivityManager: Start proc 4242:com.openrs.dash.debug/u0a190 for top-activity"
                               echo "E AndroidRuntime: FATAL EXCEPTION: main"
@@ -131,12 +151,16 @@ case "$*" in
                               echo "D AndroidRuntime: Shutting down VM" ;;
   "shell am start -S -W "*)   hang start; [ -f "$S/cleared" ] || : > "$S/started-before-clear"
                               [ -z "${FAKE_WHATSNEW-}" ] || : > "$S/whatsnew"
+                              [ -n "${FAKE_TRACE_EMPTY-}" ] || echo "I/openRS_Startup: +1420 ms  opening: visible (hold starts)" >> "$S/trace"
                               printf 'Status: ok\r\nActivity: com.openrs.dash.debug/com.openrs.dash.ui.MainActivity\r\nComplete\r\n' ;;
   "shell am start -W -n com.openrs.dash.debug/com.openrs.dash.ui.MainActivity")
                               : > "$S/sametask"
+                              [ -z "${FAKE_OPENING_ON_RESUME-}" ] || echo "I/openRS_Startup: +90211 ms  opening: visible (hold starts)" >> "$S/trace"
                               printf 'Warning: Activity not started, its current task has been brought to the front\r\nStatus: ok\r\nComplete\r\n' ;;
   "shell am start -W -f 0x18000000 -n com.openrs.dash.debug/com.openrs.dash.ui.MainActivity --es demo driving")
                               : > "$S/newtask"
+                              [ -n "${FAKE_NO_NEW_TASK_OPENING-}" ] || echo "I/openRS_Startup: +95400 ms  opening: visible (hold starts)" >> "$S/trace"
+                              [ -z "${FAKE_DOUBLE_NEW_TASK_OPENING-}" ] || echo "I/openRS_Startup: +95600 ms  opening: visible (hold starts)" >> "$S/trace"
                               printf 'Status: ok\r\nActivity: com.openrs.dash.debug/com.openrs.dash.ui.MainActivity\r\nComplete\r\n' ;;
   "shell am start --activity-single-top "*) echo "${@: -1}" >> "$S/extras"
                               echo "Warning: Activity not started, intent has been delivered to currently running top-most instance." ;;
@@ -252,20 +276,53 @@ if run_case "a clean run passes: every tab, scenario and trip preview, one proce
   r=$(line_of "shell am start -W -n com.openrs.dash.debug/com.openrs.dash.ui.MainActivity"); t=$(first_of "shell am start -W -f 0x18000000")
   [ -n "$h" ] && [ -n "$r" ] && [ -n "$t" ] && [ "$d" -lt "$h" ] && [ "$h" -lt "$r" ] && [ "$r" -lt "$t" ] \
     || why+="last UI read ($d), Home ($h), the same task ($r), a new task ($t) out of order; "
-  [ "$(grep -c -F -x "logcat -d -s openRS_Startup:I" "$WORK/calls")" = 3 ] || why+="the startup trace is not read three times; "
+  [ "$(grep -c -F -x "logcat -d -b main -v tag -s openRS_Startup:I openRS_Smoke:I" "$WORK/calls")" = 2 ] || why+="the startup trace is not read once per interval; "
+  # Exact unique marker pairs bracket the action and precede its snapshot.
+  marks=$(grep -n -F "shell log -t openRS_Smoke -p i " "$WORK/calls")
+  reads=$(grep -n -F "logcat -d -b main -v tag -s openRS_Startup:I openRS_Smoke:I" "$WORK/calls")
+  if [ "$(wc -l <<<"$marks" | tr -d ' ')" = 4 ]; then
+    hb=$(sed -n '1s/:.*//p' <<<"$marks"); he=$(sed -n '2s/:.*//p' <<<"$marks")
+    nb=$(sed -n '3s/:.*//p' <<<"$marks"); ne=$(sed -n '4s/:.*//p' <<<"$marks")
+    hr=$(sed -n '1s/:.*//p' <<<"$reads"); nr=$(sed -n '2s/:.*//p' <<<"$reads")
+    [ "$hb" -lt "$h" ] && [ "$r" -lt "$he" ] && [ "$he" -lt "$hr" ] && [ "$hr" -lt "$nb" ] && \
+      [ "$nb" -lt "$t" ] && [ "$t" -lt "$ne" ] && [ "$ne" -lt "$nr" ] || why+="markers/actions/snapshots out of order; "
+    home_begin=$(sed -n '1s/.*-p i //p' <<<"$marks"); home_end=$(sed -n '2s/.*-p i //p' <<<"$marks")
+    new_begin=$(sed -n '3s/.*-p i //p' <<<"$marks"); new_end=$(sed -n '4s/.*-p i //p' <<<"$marks")
+    [ "${home_begin%:begin}:end" = "$home_end" ] && [ "${new_begin%:begin}:end" = "$new_end" ] && \
+      [ "${home_begin%:begin}" != "${new_begin%:begin}" ] || why+="marker pairs not distinct or unmatched; "
+  else why+="expected four interval markers; "; fi
   ! has "opening: visible" || why+="the output carries the trace's lines; "
   [ -z "$why" ] && pass || bad "$why"
 fi
 
 # ── The opening per app task (#213) ──
 run_case "an opening replayed on a resume from Home fails" 1 "$APK" FAKE_OPENING_ON_RESUME=1 \
-  && expect "::error::the opening screen replayed on a resume from Home: 1 in the startup trace before, 2 after (#213)"
+  && expect "::error::the opening screen replayed on a resume from Home: 1 within the startup trace interval, expected 0 (#213)"
 run_case "a new task in the same process with no opening fails (the per-process gate)" 1 "$APK" FAKE_NO_NEW_TASK_OPENING=1 \
   && expect "::error::a new app task in the same process showed 0 opening screens, expected 1 (#213"
 run_case "a new task that restarted the process fails: the check is of one process" 1 "$APK" FAKE_NEW_TASK_RESTARTS=1 \
   && expect "restarted after the launch into a new task: process 4242 at the start, 5151 now"
-run_case "a startup trace with no cold-start opening (a rolled log) warns and still counts the steps" 0 "$APK" FAKE_TRACE_EMPTY=1 \
-  && expect "::warning::the startup trace holds no opening from the cold start" "Opening: shown once for a new app task in the same process"
+run_case "a startup trace with no cold-start opening still counts the marked intervals" 0 "$APK" FAKE_TRACE_EMPTY=1 \
+  && expect "Opening: shown once for a new app task in the same process"
+run_case "rollover removes cold opening but no replay passes (old count decreases)" 0 "$APK" FAKE_TRACE_ROLLOVER=1 \
+  && expect "Opening: none on a resume from Home" "Opening: shown once for a new app task in the same process"
+run_case "rollover removes cold opening but real replay fails (old count stays flat)" 1 "$APK" FAKE_TRACE_ROLLOVER=1 FAKE_OPENING_ON_RESUME=1 \
+  && expect "::error::the opening screen replayed on a resume from Home: 1 within the startup trace interval"
+run_case "a new task with two openings fails" 1 "$APK" FAKE_DOUBLE_NEW_TASK_OPENING=1 \
+  && expect "::error::a new app task in the same process showed 2 opening screens, expected 1"
+for fault in missing-begin missing-end duplicate reversed empty; do
+  if run_case "startup trace evidence fails closed: $fault" 1 "$APK" FAKE_TRACE_FAULT="$fault"; then
+    has "::error::after Home and a launch: startup trace evidence incomplete" && ! has "Opening: none" && \
+      ! has "opening: visible" && pass || bad "not a distinct private evidence failure"
+  fi
+done
+run_case "new-task evidence fails closed even after a clean resume" 1 "$APK" FAKE_TRACE_FAULT=new-missing-begin \
+  && expect "Opening: none on a resume from Home" "::error::after the launch into a new task: startup trace evidence incomplete"
+if run_case "startup trace transport failure stays private" 1 "$APK" FAKE_TRACE_FAULT=transport; then
+  has "::error::reading the startup trace after Home and a launch: adb" && ! has "RAW-STARTUP-TRACE" && pass || bad "raw trace disclosed or diagnostic missing"
+fi
+run_case "startup marker write failure stops the check" 1 "$APK" FAKE_TRACE_FAULT=write \
+  && expect "::error::writing the startup trace marker begin: adb"
 
 # ── Screenshots (owner decision 2026-11-30: demo only, a 7-day run artifact) ──
 mkdir -p "$WORK/shots"

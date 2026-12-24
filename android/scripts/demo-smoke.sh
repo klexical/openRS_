@@ -35,8 +35,9 @@
 #      A letter cut at a box's edge or a word broken across lines is not readable from a UI dump: the Robolectric
 #      screenshot tests' TextFitAudit checks those; here the screenshots show them to a person.
 #   9. The opening per app task (#213), after the end's reads: the debug build's startup trace (StartupTrace, the log
-#      tag openRS_Startup) writes "opening: visible" once for each opening screen shown. Counted before and after each
-#      step: Home and a launch of the same task must show none (a resume); a launch into a NEW task
+#      tag openRS_Startup) writes "opening: visible" once for each opening screen shown. Counted within uniquely marked
+#      intervals in the main log buffer (missing markers fail the check): Home and a launch of the same task must show
+#      none (a resume); a launch into a NEW task
 #      (`am start -f 0x18000000`: new task, even when one exists) while the process stays the one from the cold start
 #      must show one. That is the case the per-process gate missed: a new task after a Recents dismissal with the
 #      process kept alive. The demo process is not kept alive by a foreground service, so a real Recents dismissal
@@ -349,17 +350,33 @@ font_pass() {
   done
   FONT_DONE=$((FONT_DONE + 1))
 }
-# openings <where>: OPENINGS = the opening screens the startup trace names in the log ("opening: visible", one per
-# opening shown; debug builds only). Only this tag is read, and none of it is printed
+# Bracket each action with uniquely named shell-written markers in the same (main) buffer as StartupTrace. Use one
+# snapshot per interval: comparing two cumulative counts can both invent a replay and hide a real one when old lines
+# roll out of the log. If either marker is missing, duplicated or out of order, no conclusion is possible.
+opening_marker() {
+  call --private "writing the startup trace marker $2" shell log -t openRS_Smoke -p i "$1:$2"
+}
 openings() {
-  call --private "reading the startup trace $1" logcat -d -s openRS_Startup:I
-  OPENINGS=$(grep -c 'opening: visible' <<<"$OUT" || true)
+  local token="$1" where="$2"
+  opening_marker "$token" end
+  call --private "reading the startup trace $where" logcat -d -b main -v tag -s openRS_Startup:I openRS_Smoke:I
+  OPENINGS=$(awk -v token="$token" '
+    /^I\/openRS_Smoke[[:space:]]*:/ {
+      msg = $0; sub(/^I\/openRS_Smoke[[:space:]]*:[[:space:]]*/, "", msg)
+      if (msg == token ":begin") { begins++; if (ends) wrong_order = 1 }
+      if (msg == token ":end") { ends++; if (!begins) wrong_order = 1 }
+      next
+    }
+    begins == 1 && !ends && /^I\/openRS_Startup[[:space:]]*:/ && /opening: visible/ { n++ }
+    END {
+      if (begins != 1 || ends != 1 || wrong_order) exit 1
+      print n + 0
+    }' <<<"$OUT") || fail "$where: startup trace evidence incomplete (expected one ordered begin/end marker pair; log may have rolled over)"
 }
 # opening_check: header item 9
 opening_check() {
-  local before after
-  openings "before Home"; before="$OPENINGS"
-  [ "$before" -ge 1 ] || echo "::warning::the startup trace holds no opening from the cold start (the log may have rolled over); the steps below count from $before"
+  local token="${WORK##*/}-$$"
+  opening_marker "$token-home" begin
   call "pressing Home" shell input keyevent KEYCODE_HOME
   pause "on the home screen" "$STEP_S"
   # the cold start's own intent (component only: extras are not part of an intent's identity), so the system brings the
@@ -367,14 +384,15 @@ opening_check() {
   call "the launch of the same task" shell am start -W -n "$COMPONENT"
   pause "after the launch of the same task" "$SETTLE_S"
   resumed "after Home and a launch of the same task"; alive "after Home and a launch of the same task"
-  openings "after Home and a launch"; after="$OPENINGS"
-  [ "$after" = "$before" ] || fail "the opening screen replayed on a resume from Home: $before in the startup trace before, $after after (#213)"
+  openings "$token-home" "after Home and a launch"
+  [ "$OPENINGS" = 0 ] || fail "the opening screen replayed on a resume from Home: $OPENINGS within the startup trace interval, expected 0 (#213)"
   echo "Opening: none on a resume from Home (process $PID1)"
+  opening_marker "$token-new" begin
   call "the launch into a new task" shell am start -W -f 0x18000000 -n "$COMPONENT" --es demo driving
   pause "after the launch into a new task" "$SETTLE_S"
   resumed "after the launch into a new task"; alive "after the launch into a new task"
-  openings "after the launch into a new task"
-  [ "$OPENINGS" = $((after + 1)) ] || fail "a new app task in the same process showed $((OPENINGS - after)) opening screens, expected 1 (#213: the opening is once per task, not once per process)"
+  openings "$token-new" "after the launch into a new task"
+  [ "$OPENINGS" = 1 ] || fail "a new app task in the same process showed $OPENINGS opening screens, expected 1 (#213: the opening is once per task, not once per process)"
   log_check "after the launch into a new task"
   echo "Opening: shown once for a new app task in the same process (process $PID1)"
   summary "Opening per app task (#213): none on a resume from Home, one for a new task in the same process"
