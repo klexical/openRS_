@@ -1,0 +1,1 @@
+- **Tyre warnings** — DRIVE checks each reporting wheel and avoids an all-clear for stale pressures or a spread of at least 4 psi. Readings near a limit keep enough digits to distinguish sensor steps, and exact decimal limits no longer give false warnings. THERMAL labels stale temperatures separately. ([#809](https://github.com/klexical/openRS_/issues/809))

@@ -26,7 +26,10 @@ paths:
   `mapTouched` in MainActivity). `nestedScroll` does NOT work for this: Google Maps is an `AndroidView` that dispatches no
   Compose nested-scroll events, so the map Box's `pointerInput` monitors (does NOT consume) touches. The Google logo cannot
   be removed (Maps Platform ToS)
-- **Recorder only stores fresh polled values** — `DriveRecorder` writes TIP/target/WGDC/KR/STFT/LTFT only when `FreshnessGate.takeIfFresh()` passes; otherwise sentinels (`tipActualKpa`/`boostTargetKpa` 0.0, `wgdcPct` −1.0). Never record held VehicleState values for slow DIDs — they repeat one reading many times
+- **Recorder only stores fresh polled values** — `DriveRecorder` gates TIP, target, WGDC and fuel trims with
+  `FreshnessGate.takeIfCurrent()`. It checks age and uses `takeReceipt()` to consume each eligible decode once.
+  Only feeds without elapsed receipt times fall back to `takeIfFresh()`. Record missing TIP and target as 0.0,
+  missing duty as −1.0. Reusing a held value would repeat one report across multiple points.
 - **A drive's state belongs to its `DriveRun` (#236)** — never move per-drive state back into recorder fields:
   auto-record's finalize + start and START right after STOP overlap the old drive's finalization. STOP writes only
   recorder-owned columns (the user's name / tags win; a deleted row gets no laps, thumbnail or summary)
@@ -51,6 +54,14 @@ paths:
   fix from one drive into the next, and never record the platform's last-known fix as a drive position. Anything that
   shows the car's position (TRIP's dot and readout) reads `CarPosition.shown`; a fix's age is `CarPosition.ageMs`
   (#320, `CarPositionTest` fails on any other reader)
+- **One TRIP observation clock** — provider acquisition elapsed time qualifies drive/interval membership and the
+  original Location remains the source of coordinate age and lap timing. Point, matching telemetry/research rows,
+  peaks and thermal profile segments use the wall/elapsed observation frozen at callback delivery, before the
+  database queue. An acquired coordinate may have been measured earlier: CSV/GPX time is the recorder observation,
+  not a claim of synchronized GPS acquisition and vehicle telemetry. Coordinates retain the existing provider
+  delivery order; do not infer synchronization or sort them by acquisition to reinterpret the current telemetry.
+  A delayed provider callback cannot backdate later received RPM/motion or a recovery checkpoint to its older
+  acquisition time. Do not replace the saved clock on dequeue, and do not rewrite existing rows.
 - **A drive's job exists before it runs (#314)** — `startDrive` assigns `recorderJob` on the caller's thread before
   starting it. Never assign the job from inside its own coroutine or after a launch: a STOP that reads it first neither
   cancels nor joins the loop (`DriveStartStopRaceTest`)
@@ -82,14 +93,29 @@ paths:
   it). The drive started after the restart is a separate drive (#512) (`RecorderProcessDeathTest`)
 - **A stored car value is a current reading or none (#722, the owner's decision)** — beside speed (#515), a point stores
   RPM, throttle, lateral / longitudinal G, wheel speeds, brake pressure, steering and the gear only while their frame's
-  receipt stamp is at most `BoostRule.LINK_FRESH_MS` old (`PointGap.of`; CanDecoder stamps the receipt tags at most once a
-  second per ID), and tyre readings only within `PointGap.TYRE_FRESH_MS`. Otherwise it stores the column's neutral value
+  receipt stamp is at most `BoostRule.LINK_FRESH_MS` old (`PointGap.of` uses the exact 0x090 receipt for RPM), and tyre readings only within `PointGap.TYRE_FRESH_MS`. Otherwise it stores the column's neutral value
   and the value's bit in `drive_points.noReading` (v16; null = recorded before, as recorded, never backfilled). Any new
   reader of these columns goes through `rpmReading()` and its siblings: exports write an empty field or no element, TRIP
   shows a gap / "— —" / Dim, and the drive's peaks and pulls leave the point out (`RecorderHeldValuesTest`). A
-  recorder test whose points should hold these values builds its state with `carValuesCurrent()`. Not covered: the fuel
-  level, drive mode and temperatures of a point (their own rules), a bookmark's speed and RPM, and the lap timer's
-  TOO_SLOW gate, which still reads the held speed. Sapphire must accept an empty `rpm` before such an export reaches it
+  recorder test whose points should hold these values builds its state with `carValuesCurrent()`. Stamp each temperature
+  and fuel separately. Use `tempAvail` for temperatures, the 2 s CAN window for 0x380 fuel, speed and bookmark RPM,
+  and current speed for lap crossings. Sapphire must accept an empty `rpm` before such an export reaches it
+- **Recorded PERF inputs (#718, #722)** — use current 0x130 and the adapter's monotonic receipt times. A gap above
+  two seconds during a run can keep only a completed split. Use 0x090 for RPM at a speed receipt. Save both finish
+  paths with `toPerfRun`. Read RPM via `launchRpmReading()` and `peakRpmReading()`. A null `rpmGaps` predates Room 19.
+- **Extreme readings (#251)** — keep live values and raw logs. For history, speed above 320 km/h or oil above 160 °C
+  needs two consecutive extreme reports from that source within one second, within 5 km/h or 2 °C respectively.
+  From rest (below 3 km/h), a rise of ≥20 km/h in 200 ms needs a second speed report. From idle (500–1,200 RPM),
+  a rise of ≥1,000 RPM in 100 ms needs a second RPM report. Require separate receipts within one second and
+  within 5 km/h or 200 RPM. Only the confirming report can enter peaks, PERF, new recordings and traces.
+  A change of at least 5 °C from the accepted oil or coolant reading within 500 ms also needs a
+  second report from the same source within 1 s and 2 °C. A return within 5 °C (exclusive) of the accepted
+  temperature is immediate. Use the exact receipt time before stamp throttling. Leave live alerts unchanged.
+  Ambient changes of at least 3 °C in 500 ms need confirmation from the same CAN ID (0x340 or 0x1A4) for
+  drive points and both PERF finish paths. A stale or unconfirmed reading stays missing, including when a timer ends by hand.
+  Boost in 248–255 kPa gauge also needs two consecutive 0x0F8 frames in that range within one second.
+  Only the second qualifies. These recording thresholds do not establish vehicle maxima.
+  Reset and reconnect clear corroboration. Keep ordinary readings and other signals independent.
 - **Location is asked where a drive can start (#773)** — nothing asks for location at launch. TRIP's START asks, and
   "Auto-record drives" asks through `AutoRecordLocationGate` (MainActivity), because such a drive starts with no START
   tap. Any new way to start a drive without START needs its own ask: without the permission the drive is saved with no

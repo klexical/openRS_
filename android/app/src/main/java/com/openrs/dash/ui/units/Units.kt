@@ -1,6 +1,13 @@
 package com.openrs.dash.ui.units
 
+import com.openrs.dash.ui.TYRE_IMBALANCE_PSI
 import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.asTyreLimit
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.log10
+import kotlin.math.round
 
 /**
  * The app's one units formatter (#464). Every screen, the HUD, the Custom Dashboard and TRIP's in-app summaries print a
@@ -288,11 +295,59 @@ fun tyreUnitText(id: String): String = when (id) {
 /** Tyre pressure: psi 1, bar 2, kPa 0 decimals. */
 fun UserPrefs.tyre(psi: Double): Shown = Shown(tyreValue(psi, tireUnit), tyreUnitText)
 
-/** A tyre pressure in [unitId] — the Settings TPMS editor shows its staged unit with the same precision. */
-fun tyreValue(psi: Double, unitId: String): String = when (unitId) {
-    UnitIds.BAR -> f(2, psi * UnitFactors.PSI_TO_BAR)
-    UnitIds.KPA -> f(0, psi / UnitFactors.KPA_TO_PSI)
-    else -> f(1, psi)
+private fun tyreNumber(psi: Double, unitId: String): Double = when (unitId) {
+    UnitIds.BAR -> psi * UnitFactors.PSI_TO_BAR
+    UnitIds.KPA -> psi / UnitFactors.KPA_TO_PSI
+    else -> psi
+}
+
+private fun tyreDecimals(unitId: String): Int = when (unitId) {
+    UnitIds.BAR -> 2
+    UnitIds.KPA -> 0
+    else -> 1
+}
+
+fun tyreValue(psi: Double, unitId: String): String = f(tyreDecimals(unitId), tyreNumber(psi, unitId))
+
+/**
+ * One extra digit separates BCM steps. A limit entered in another unit may fall *between*
+ * steps. Use a decimal increment no larger than the gap to the nearest step, so e.g.
+ * 30.60 psi (210.98 kPa) stays visibly below a limit of 211 kPa. No threshold is rounded.
+ */
+private fun limitDecimals(limitPsi: Double, unitId: String): Int {
+    val step = round(limitPsi * 20.0) / 20.0
+    val gap = abs(tyreNumber(limitPsi - step, unitId))
+    val base = tyreDecimals(unitId) + 1
+    return if (gap > 0.0) maxOf(base, ceil(-log10(gap)).toInt()) else base
+}
+
+private fun preciseTyre(psi: Double, unitId: String, digits: Int, locale: Locale): String {
+    val value = "%.${digits}f".format(locale, tyreNumber(psi, unitId))
+    if (digits == tyreDecimals(unitId)) return value // Whole kPa has no decimal separator to trim.
+    // Keep the usual precision if the extra digits are zero, including in the Settings editor.
+    val minimum = value.length - digits + tyreDecimals(unitId)
+    var end = value.length
+    while (end > minimum && value[end - 1].digitToIntOrNull() == 0) end--
+    return if (unitId == UnitIds.KPA && end == minimum) value.take(end - 1) else value.take(end)
+}
+
+internal fun tyreLimit(psi: Double, unitId: String, locale: Locale = Locale.getDefault(Locale.Category.FORMAT)): String =
+    preciseTyre(psi, unitId, limitDecimals(psi, unitId), locale)
+
+/** Apply the same precision to a reading, to the footer and to each untouched Settings field.
+ * A neighbouring limit may require more digits even when the reading equals Low exactly. */
+internal fun UserPrefs.tyreReading(
+    psi: Double,
+    locale: Locale = Locale.getDefault(Locale.Category.FORMAT),
+    currentSpreadPsi: Double = 0.0,
+): String {
+    // One ordinary display step is at most 0.146 psi (0.01 bar). All comparisons stay in psi.
+    fun needed(limit: Float) = if (abs(psi - limit) <= 0.15) limitDecimals(limit.asTyreLimit(), tireUnit) else 0
+    // Near the imbalance limit, 31.8 and 35.75 must look different from 31.8 and 35.8.
+    val nearSpread = currentSpreadPsi in (TYRE_IMBALANCE_PSI - 0.15)..(TYRE_IMBALANCE_PSI + 0.15)
+    val minimum = tyreDecimals(tireUnit) + if (nearSpread) 1 else 0
+    val digits = maxOf(needed(tireLowPsi), needed(tireWarnPsi), needed(tireHighPsi)).coerceAtLeast(minimum)
+    return preciseTyre(psi, tireUnit, digits, locale)
 }
 
 /** A typed tyre value in [unitId] → psi (the TPMS editor's one conversion on SAVE). */

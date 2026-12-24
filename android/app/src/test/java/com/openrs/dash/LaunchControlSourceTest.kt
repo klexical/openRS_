@@ -58,10 +58,14 @@ class LaunchControlSourceTest {
 
     @Test fun `an OBD reply's snapshot never brings back a launch-control stamp`() {
         val current = VehicleState(isConnected = true)                       // the stamps were cleared (new connection)
-        val reply = VehicleState(isConnected = true,
-            fieldLastUpdateMs = mapOf("lcStatus420" to 9_000L, "lc225" to 9_000L, "lcArmed" to 9_500L))
+        // The probe decoder stamps the value and its decode number together. Give the CAN-only
+        // snapshot keys decode numbers too, so the exclusions are exercised even on a fresh link.
+        val reply = VehicleState(isConnected = true, lcArmed = true)
+            .markFresh("lcStatus420", "lc225", now = 9_000L)
+            .markFresh("lcArmed", now = 9_500L)
         val merged = ObdMerge.merge(current, reply)
         assertNull(merged.fieldLastUpdateMs["lcStatus420"]); assertNull(merged.fieldLastUpdateMs["lc225"])
+        assertEquals(true, merged.lcArmed)
         assertEquals("a probe stamp still merges", 9_500L, merged.fieldLastUpdateMs["lcArmed"])
     }
 

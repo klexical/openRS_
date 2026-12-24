@@ -1,5 +1,6 @@
 package com.openrs.dash
 
+import com.openrs.dash.diagnostics.toJsonObject
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.data.BoostReading
 import com.openrs.dash.data.BoostRule
@@ -57,6 +58,52 @@ class BoostManifoldRuleTest {
     private fun map(kpaAbs: Int) = pcm("0462F40B%02X".format(kpaAbs))
     private fun now() = System.currentTimeMillis()
     private fun gauge(atMs: Long = now()) = BoostSession.gauge(state.value, atMs)
+
+    @Test fun `0x090 loss removes the reference even with fresh boost MAP TIP and link traffic`() {
+        rpmFrame(); boostFrame(0); tip(150.0); map(32)
+        val old = state.value
+        val at = old.fieldLastUpdateMs.getValue(CanDecoder.RPM_TAG) + BoostRule.LINK_FRESH_MS
+        fun reading(now: Long) = old.copy(lastUpdate = now)
+            .markFresh("boostKpa", "tipActualKpa", "mapKpa", now = now)
+        assertEquals(-65.0, BoostRule.read(reading(at), at).gaugeKpa!!, 1e-9)
+        val now = at + 1
+        val stale = reading(now)
+        assertEquals(null, BoostRule.mapGaugeKpa(stale, now))
+        assertEquals(null, BoostRule.tipGaugeKpa(stale, now))
+        assertEquals(0.0, BoostRule.read(stale, now).gaugeKpa!!, 1e-9)
+        assertEquals(41.0, BoostRule.read(stale.copy(boostKpa = 142.325), now).gaugeKpa!!, 1e-9)
+        val recovered = CanDecoder.stampFresh(0x090, stale, stale, now)
+        assertEquals(-65.0, BoostRule.read(recovered, now).gaugeKpa!!, 1e-9)
+        assertEquals(53.0, BoostRule.tipGaugeKpa(recovered, now)!!, 1e-9)
+        assertEquals(null, BoostRule.mapGaugeKpa(CanDecoder.stampFresh(0x090, recovered, recovered, now + 1), now))
+        assertEquals(null, BoostRule.mapGaugeKpa(recovered.copy(isConnected = false), now))
+    }
+
+    @Test fun `pressure age follows each 090 frame even when RPM tag writes are throttled`() {
+        fun frame(vs: VehicleState, at: Long, raw: String): VehicleState {
+            val decoded = CanDecoder.decode(0x090, hex("0000" + raw + "FF617D0000"), vs)!!
+            return CanDecoder.stampFresh(0x090, vs, decoded, at)
+        }
+        val first = frame(VehicleState(isConnected = true), 10_000L, "C1")
+        val next = frame(first, 10_900L, "C2")
+        assertEquals(10_000L, next.fieldLastUpdateMs[CanDecoder.RPM_TAG])
+        assertEquals(97.0, BoostRule.baroKpa(next, 12_001L)!!, 0.0)
+        val json = next.toJsonObject(12_001L)
+        assertEquals(1101L, json.getJSONObject("fieldAgesMs").getLong("barometricPressure"))
+        assertTrue(json.getBoolean("baroCurrent"))
+        assertEquals(null, BoostRule.baroKpa(next, 10_899L))
+        assertEquals(null, BoostRule.baroKpa(next, 12_901L))
+        assertEquals(false, next.toJsonObject(12_901L).getBoolean("baroCurrent"))
+    }
+
+    @Test fun `wrong response widths cannot refresh MAP or TIP`() {
+        pcm("0562F40B2060")
+        pcm("0662033E4F1A00")
+        pcm("066204664F1A00")
+        for (tag in listOf("mapKpa", "tipActualKpa", "tipDesiredKpa")) {
+            assertEquals(null, state.value.fieldLastUpdateMs[tag])
+        }
+    }
 
     @Test fun `parked rev - manifold vacuum is shown, not the pressure before the throttle`() {
         rpmFrame(); boostFrame(0); tip(97.0 + 16.5); map(22)            // TIP +16.5 kPa (2.4 psi), manifold 22 kPa abs

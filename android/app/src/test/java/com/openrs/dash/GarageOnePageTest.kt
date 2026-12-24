@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import com.openrs.dash.data.ChargeTarget
 import com.openrs.dash.data.DtcResult
 import com.openrs.dash.data.DtcScanResult
 import com.openrs.dash.data.DtcStatus
@@ -112,7 +113,7 @@ class GarageOnePageTest {
         assertEquals("no STATUS readout on GARAGE: $said", emptyList<String>(), said.filter { it == "STATUS" || it == "LIVE" })
         assertEquals("no DTCs count beside the headline: $said", emptyList<String>(), said.filter { it == "DTCs" })
         assertEquals("the fault-code headline, once: $said", 1, said.count { it == "Fault codes not checked" })
-        assertEquals("the charging figure, once: $said", 1, said.count { it == com.openrs.dash.data.ChargeTarget.DIAG_LABEL })
+        assertEquals("the charging figure, once: $said", 1, said.count { it == ChargeTarget.DIAG_LABEL })
         assertTrue("the old section names are gone: $said",
             listOf("CAR HEALTH", "DTC SCANNER", "CAR MODULES", "DIAGNOSTICS", "CRASH HISTORY").none { it in said })
     }

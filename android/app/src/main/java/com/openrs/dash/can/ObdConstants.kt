@@ -99,9 +99,9 @@ object ObdConstants {
     const val PCM_QUERY_KR_CYL1      = "t7E08032203EC00000000\r"
     const val PCM_QUERY_KR_CYL2      = "t7E08032203ED00000000\r"
     const val PCM_QUERY_KR_CYL3      = "t7E08032203EE00000000\r"
-    const val PCM_QUERY_KR_CYL4      = "t7E08032203EF00000000\r"
+    const val PCM_QUERY_03EF         = "t7E08032203EF00000000\r"  // not identified, not cyl-4 knock (#222); polling kept (owner)
     const val PCM_QUERY_OAR          = "t7E08032203E800000000\r"
-    const val PCM_QUERY_CHARGE_AIR   = "t7E080322046100000000\r"
+    const val PCM_QUERY_IAT2         = "t7E08032203CA00000000\r"
     const val PCM_QUERY_CAT_TEMP     = "t7E080322F43C00000000\r"
     const val PCM_QUERY_AFR_ACTUAL   = "t7E080322F43400000000\r"
     const val PCM_QUERY_AFR_DESIRED  = "t7E080322F44400000000\r"
@@ -128,13 +128,13 @@ object ObdConstants {
     val PCM_FAST_QUERIES = listOf(
         PCM_QUERY_TIP_ACTUAL, PCM_QUERY_TIP_DESIRED,
         PCM_QUERY_WGDC,
-        PCM_QUERY_KR_CYL1, PCM_QUERY_KR_CYL2, PCM_QUERY_KR_CYL3, PCM_QUERY_KR_CYL4
+        PCM_QUERY_KR_CYL1, PCM_QUERY_KR_CYL2, PCM_QUERY_KR_CYL3, PCM_QUERY_03EF
     )
     /** Everything else — one per fast cycle while running, full sweep + idle when off. */
     val PCM_SLOW_QUERIES = listOf(
         PCM_QUERY_ETC_ACTUAL, PCM_QUERY_ETC_DESIRED,
         PCM_QUERY_OAR,
-        PCM_QUERY_CHARGE_AIR, PCM_QUERY_CAT_TEMP,
+        PCM_QUERY_IAT2, PCM_QUERY_CAT_TEMP, // #270: reuse the former 0x0461 slot
         PCM_QUERY_AFR_ACTUAL, PCM_QUERY_AFR_DESIRED,
         PCM_QUERY_VCT_INTAKE, PCM_QUERY_VCT_EXHAUST,
         PCM_QUERY_OIL_LIFE, PCM_QUERY_HP_FUEL_RAIL, PCM_QUERY_FUEL_LEVEL,

@@ -1,0 +1,1 @@
+- **Ambient temperature in saved drives** — New drive points and PERF results leave a gap until a second reading from the same source confirms a sudden change. Live readings stay visible. ([#251](https://github.com/klexical/openRS_/issues/251))

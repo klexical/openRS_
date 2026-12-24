@@ -253,29 +253,17 @@ data class DtcScanRecord(
 
 // ── Freeze frame data ───────────────────────────────────────────────────────
 
-/**
- * A single DID-value pair from a UDS freeze frame snapshot.
- */
-data class FreezeFrameEntry(
-    val did: Int,
-    val rawBytes: ByteArray,
-    val label: String,
-    val value: String
-) {
-    override fun equals(other: Any?): Boolean =
-        other is FreezeFrameEntry && did == other.did && rawBytes.contentEquals(other.rawBytes)
-    override fun hashCode(): Int = 31 * did + rawBytes.contentHashCode()
-}
+/** A correlated snapshot with unverified fields. Keep the original UDS offsets in memory only.
+ * Opaque bytes may contain identifiers, so exclude them from display, logging and DTC JSON. */
+class FreezeFrame internal constructor(val recordNumber: Int, val identifierCount: Int, reply: ByteArray) {
+    private val response = reply.copyOf()
+    val dataLength: Int get() = response.size - DATA_OFFSET
+    internal fun rawResponse(): ByteArray = response.copyOf()
 
-/**
- * Freeze frame snapshot captured by an ECU at the time a DTC was set.
- * Contains DID-value pairs (RPM, speed, coolant temp, etc.).
- */
-data class FreezeFrame(
-    val dtcCode: String,
-    val recordNumber: Int,
-    val entries: List<FreezeFrameEntry>
-)
+    companion object {
+        const val DATA_OFFSET = 8
+    }
+}
 
 // ── DTC diff ────────────────────────────────────────────────────────────────
 

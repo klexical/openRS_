@@ -2,11 +2,13 @@ package com.openrs.dash.service
 
 import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.DriveModeRequests
+import com.openrs.dash.can.TransportAttempt
 import com.openrs.dash.data.AutoStopRecord
 import com.openrs.dash.data.AutoStopWatch
 import com.openrs.dash.data.LiveTelemetry
 import com.openrs.dash.data.StartStop
 import com.openrs.dash.data.PerfRunEntity
+import com.openrs.dash.data.toPerfRun
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.demo.DemoMode
 import com.openrs.dash.diagnostics.CommandLog
@@ -47,12 +49,18 @@ internal class LinkSession(
     interface Recorder {
         /** The drive a finished perf run belongs to, if one is open. */
         val activeDriveId: Long?
+        /** One immutable recording interval and clock sample for all attempts to publish a motion report. */
+        fun motionAdmission(): DriveRecorder.MotionAdmission? = null
+        /** One decoded 0x090, after the telemetry update has succeeded. */
+        fun onRpmFrame(frame: VehicleState) {}
         /** #316: this connection sees the engine running (reported once per established connection). */
         fun onEngineRunning(sessionId: Long) {}
         /** #316: the connection was lost at [atMs] (the drop's moment, or the closure's). */
         fun onConnectionLost(atMs: Long) {}
+        fun onLocationLinkPending() {}
         /** #316: the connection is up again. */
         fun onConnectionBack() {}
+        fun onConnectionBack(attempt: TransportAttempt) { onConnectionBack() }
     }
 
     /** "Engine running" was reported on the current connection; cleared by [onConnectionBack] (QA F3 on 3a4967b). */
@@ -68,11 +76,20 @@ internal class LinkSession(
      * A raw CAN frame from this job's connection. [atRelMs] is the session time its line was read from the link, which
      * is its time in the raw log (#767); a caller that reads and applies in one step leaves it at now.
      */
-    fun onCanFrame(canId: Int, data: ByteArray, fps: Double, atRelMs: Long = DiagnosticLogger.sessionRelMs()) {
+    fun onCanFrame(
+        canId: Int, data: ByteArray, fps: Double, atRelMs: Long? = null,
+        receivedMs: Long? = null, receivedNanos: Long? = null, elapsedNanos: Long? = null,
+        currentAttempt: () -> Boolean = { true },
+    ) {
         if (!link.owns(gen)) return                                   // cheap pre-check; the real one is in deliver
         afterOwnershipCheck()
         var finishedRun: PerfRunEntity? = null
-        link.deliver(gen) { finishedRun = processCanFrame(canId, data, fps, atRelMs) }
+        link.deliver(gen) {
+            if (!currentAttempt()) return@deliver
+            val wall = receivedMs ?: atRelMs?.let { DiagnosticLogger.sessionStartMs + it } ?: clock()
+            finishedRun = processCanFrame(canId, data, fps, atRelMs ?: DiagnosticLogger.sessionRelMs(), wall,
+                receivedNanos, elapsedNanos)
+        }
         finishedRun?.let(perfRunSink)                                 // blocking write, outside the lock
     }
 
@@ -102,21 +119,55 @@ internal class LinkSession(
      */
     fun onConnectionLost(atMs: Long) { link.deliver(gen) { recorder.onConnectionLost(atMs) } }
 
-    /** This job has published CONNECTED before: a later CONNECTED is the same job's reconnect after a drop. */
+    /** Stop admitting locations as soon as the transport ends, before any retry delay. */
+    fun onStreamEnd() { link.deliver(gen) {
+        stream = Stream.ENDED
+        recorder.onLocationLinkPending()
+    } }
+
+    private enum class Stream { DIRECT, HANDSHAKE_PENDING, ENDED, PHYSICAL }
+    private var stream = Stream.DIRECT // Direct sources have no separate handshake callback.
     private var connectedBefore = false
 
-    /**
-     * #316: this job's connection is up (CONNECTED published). Reaches the recorder only while this job owns the link.
-     * A reconnect on the same job (SlcanConnection's own retry, which never passes beginConnection) is a new connection
-     * too: [telemetry] forgets the previous connection's readings (#600). The job's first connection was reset when it
-     * began. Its pollers wait seconds after CONNECTED before their first request (ObdConstants.BCM_INITIAL_DELAY_MS), so
-     * no reply of this connection is lost; CAN frames decoded before this runs arrive again within their broadcast period.
-     */
-    fun onConnectionBack() { link.deliver(gen) {
+    /** The physical handshake precedes both frames and presentation. A retry may never produce
+     * a distinct CONNECTED value for a slow collector. The next attempt starts its own interval. */
+    fun onHandshake(attempt: TransportAttempt) {
+        link.establish(gen, attempt) {
+            stream = Stream.PHYSICAL
+            recorder.onLocationLinkPending()
+            prepareConnection()
+            telemetry.setLink(connected = true, reconnecting = false)
+            recorder.onConnectionBack(attempt)
+        }
+    }
+
+    /** Direct sources can signal the handshake and link separately. */
+    fun onHandshake() { link.deliver(gen) {
+        recorder.onLocationLinkPending()
+        prepareConnection()
+        stream = Stream.HANDSHAKE_PENDING
+    } }
+
+    private fun prepareConnection() {
         engineReported = false; rpmSeen = false
         autoStop.reset()
-        if (connectedBefore) telemetry.newConnection(LiveTelemetry.Start.AUTOMATIC)   // a drop: the knock record is kept
+        if (connectedBefore) {
+            // The handshake can beat publication of a dropped link. An export must still
+            // distinguish the previous connection's readings until the next logged frame.
+            DiagnosticLogger.invalidateLastConnection()
+            CommandLog.resetAttribution()
+            telemetry.newConnection(LiveTelemetry.Start.AUTOMATIC)   // a drop: the knock record is kept
+        }
         connectedBefore = true
+    }
+
+    /** A direct connection without a separate handshake establishes its boundary here. */
+    fun onConnectionBack() { link.deliver(gen) {
+        when (stream) {
+            Stream.PHYSICAL, Stream.ENDED -> return@deliver // A delayed CONNECTED cannot reopen a stream the reader already closed.
+            Stream.HANDSHAKE_PENDING -> stream = Stream.DIRECT
+            Stream.DIRECT -> prepareConnection()
+        }
         recorder.onConnectionBack()
     } }
 
@@ -125,7 +176,9 @@ internal class LinkSession(
      * diagnostic frame log stay here, in the connection's frame path; [telemetry] receives the decoded change
      * (android/docs/adr/0001-live-telemetry-single-writer.md). The frame is logged once, after the update (#764).
      */
-    private fun processCanFrame(canId: Int, data: ByteArray, fps: Double, atRelMs: Long): PerfRunEntity? {
+    private fun processCanFrame(
+        canId: Int, data: ByteArray, fps: Double, atRelMs: Long, receivedMs: Long, receivedNanos: Long?, elapsedNanos: Long?,
+    ): PerfRunEntity? {
         if (DemoMode.isActive) return null   // late frame after demo took over
         onFrameCounted()
         // Set inside the update lambda, which can run again when another writer got in first: the event and the frame's
@@ -134,7 +187,15 @@ internal class LinkSession(
         var logAs: VehicleState? = null             // the state the frame is logged with; null = not a frame this app decodes
         var unchanged = false
         var controlChanges: List<CommandLog.Change> = emptyList()
-        val outcome = telemetry.onCanFrame(canId, fps) { current ->
+        var discarded = false
+        val admission = when (canId) {
+            CanDecoder.ID_ENGINE_RPM, CanDecoder.ID_SPEED -> recorder.motionAdmission()
+            else -> null
+        }
+        val outcome = telemetry.onCanFrame(canId, fps, receivedNanos, elapsedNanos) decode@{ current ->
+            // Rechecked on a CAS retry if Reset won the race with this frame.
+            discarded = receivedNanos != null && !current.acceptsReceipt(receivedNanos)
+            if (discarded) return@decode null
             modeChange = null
             controlChanges = emptyList()
             val decoded = CanDecoder.decode(canId, data, current)
@@ -147,9 +208,17 @@ internal class LinkSession(
                 }
                 decoded != null -> {
                     // #194 — stamp CAN-sourced fields (unchanged reports ≤1/s per ID, see stampFresh) so THERMAL availability works
-                    val now = clock()
-                    val updated = CanDecoder.stampFresh(canId, current, decoded, now)
-                    modeChange = DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, now)
+                    // A delayed collector cannot turn frames already read into post-command evidence.
+                    val stamped = CanDecoder.stampFresh(canId, current, decoded, receivedMs, receivedNanos, elapsedNanos)
+                    // No recorder call or side effect in the retryable decode. Only the winning
+                    // publication carries the decision, before observers, resets or the callback.
+                    val updated = admission?.stamp(canId, stamped) ?: stamped
+                    modeChange = when {
+                        current.driveMode == updated.driveMode -> null
+                        receivedNanos == null -> DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, receivedMs)
+                        CommandLog.modeRequested(receivedNanos, elapsedNanos) -> null
+                        else -> DriveModeRequests.unrequestedChange(current.driveMode, updated.driveMode, receivedMs, lastSent = 0L)
+                    }
                     controlChanges = CommandLog.changes(current, updated)
                     logAs = updated; unchanged = false
                     updated
@@ -158,7 +227,10 @@ internal class LinkSession(
             }
         }
 
+        if (discarded) return null
         val logged = logAs
+        // A collector of the latest state can miss a peak between two emissions.
+        if (canId == CanDecoder.ID_ENGINE_RPM && logged != null && !unchanged) recorder.onRpmFrame(logged)
         // The frame's bytes as the raw log holds them (masked where the log masks), for the event log's change lines (#252)
         var loggedData = ""
         when {
@@ -172,30 +244,24 @@ internal class LinkSession(
         modeChange?.let { DiagnosticLogger.event("DM_CHANGE", it) }
         // #252: every change the car reports on a control goes to the event log, asked for or not, with the frame's bytes
         // as the raw log holds them (an earlier session keeps its event log and no raw log)
-        for (change in controlChanges) CommandLog.changed(change, canId, loggedData)
+        for (change in controlChanges) CommandLog.changed(change, canId, loggedData, atRelMs, receivedNanos, elapsedNanos)
 
         // The engine, the speed or the start-stop switch was heard: one reading for the auto-stop watch
         if (logged != null && (canId == CanDecoder.ID_ENGINE_RPM || canId == CanDecoder.ID_SPEED || canId == CanDecoder.ID_START_STOP_2D8)) {
             val now = clock()
-            fun age(tag: String) = logged.fieldLastUpdateMs[tag]?.let { now - it }
-            autoStop.onSample(now, StartStop.reported(logged, now)?.not(), logged.speedKph, age(CanDecoder.SPEED_TAG),
-                logged.rpm, age(CanDecoder.RPM_TAG), logged.ignitionStatus).forEach(onAutoStopEvent)
+            if (!logged.isConnected) autoStop.reset()
+            else autoStop.onSample(
+                now, StartStop.reported(logged, now)?.not(), logged.speedKph, logged.speedAgeMs(now),
+                logged.rpm, logged.rpmAgeMs(now), logged.ignitionStatus,
+                pendingSpeed = !logged.recordSpeed, pendingRpm = !logged.recordRpm,
+            ).forEach(onAutoStopEvent)
         }
 
         // #316 F5: this connection's own RPM — a 0x090 that decoded (a short one is refused by the decoder and is no reading)
         if (canId == CanDecoder.ID_ENGINE_RPM && outcome.decoded) rpmSeen = true
 
         val run = outcome.finishedRun ?: return null
-        return PerfRunEntity(
-            driveId = recorder.activeDriveId,
-            timestamp = run.atMs,
-            zeroTo60Ms = run.result.zeroTo60Ms,
-            zeroTo100Ms = run.result.zeroTo100Ms,
-            peakRpm = run.result.peakRpm,
-            peakBoostPsi = 0.0,   // not stored: perf_runs has no source column (#207); exports omit it
-            launchRpm = run.result.launchRpm,
-            ambientTempC = run.ambientTempC,
-        )
+        return run.result.toPerfRun(recorder.activeDriveId, run.atMs, run.ambientTempC)
     }
 
     companion object {

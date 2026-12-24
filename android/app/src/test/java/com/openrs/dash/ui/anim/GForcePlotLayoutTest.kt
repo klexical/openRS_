@@ -38,6 +38,24 @@ class GForcePlotLayoutTest {
         assertEquals(1.25f, gForceScale(1.01f), 0f)
     }
 
+    @Test fun everyIndependentHalfAxisCanSetTheOuterRing() {
+        val prior = GReach().updatedFrom(0.5, 0.0, 0.0, 0.0)
+        for ((lat, lon) in listOf(-1.0 to 0.0, 1.0 to 0.0, 0.0 to -1.0, 0.0 to 1.0)) {
+            val reach = prior.updatedFrom(lat, lon, 0.0, 0.0, paired = false)
+            assertEquals(1f, gForceScale(reach), 0f)
+            assertEquals(0.5f, reach.peakCombined, 0f)
+            assertEquals(prior.sectors, reach.sectors)
+        }
+    }
+
+    @Test fun independentPeaksStepByQuartersWithoutCreatingADiagonal() {
+        assertEquals(0.5f, gForceScale(GReach()), 0f)
+        assertEquals(0.75f, gForceScale(GReach(peakLeft = 0.51f, peakBrake = 0.75f)), 0f)
+        assertEquals(1f, gForceScale(GReach(peakAccel = 0.76f)), 0f)
+        assertEquals(1.25f, gForceScale(GReach(peakRight = 1.01f)), 0f)
+        assertEquals(1.5f, gForceScale(GReach().updatedFrom(1.0, 1.0, 0.0, 0.0)), 0f)
+    }
+
     @Test fun `a wedge is centred on its direction`() {
         fun centre(sector: Int) = gSectorStartAngle(sector) + G_SECTOR_DEG / 2f
         // Canvas angles: 0 = right, 90 = down, 180 = left, -90 = up

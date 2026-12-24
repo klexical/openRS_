@@ -19,6 +19,8 @@ import com.openrs.dash.ui.anim.LAST_KNOWN_TYRE_ALPHA
 import com.openrs.dash.ui.anim.tyreArtColor
 import com.openrs.dash.ui.anim.tyreStateColor
 import com.openrs.dash.ui.tyreAgeText
+import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.tyreImbalanceText
 import com.openrs.dash.ui.tyrePanel
 import com.openrs.dash.ui.tyreStatusText
 import com.openrs.dash.ui.tyreView
@@ -85,7 +87,7 @@ class TyreFreshnessTest {
         assertEquals("STALE 2m", tyreStatusText(view(38.0, 125_000L), "+0.4"))
         assertEquals("WAS LOW 3m", tyreStatusText(view(25.0, 185_000L), "+0.4"))
         assertEquals("WAS HIGH 12h", tyreStatusText(view(47.0, 12 * 3_600_000L), ""))
-        assertEquals("the caution band has no word, live or held", "STALE 2m", tyreStatusText(view(31.0, 125_000L), ""))
+        assertEquals("a held caution is no longer a live warning", "STALE 2m", tyreStatusText(view(31.0, 125_000L), ""))
     }
 
     @Test fun `panel - only current readings alarm, tint the edge or count for the spread`() {
@@ -154,5 +156,36 @@ class TyreFreshnessTest {
     private fun contrast(a: Color, b: Color): Double {
         val (hi, lo) = listOf(a.luminance().toDouble(), b.luminance().toDouble()).sortedDescending()
         return (hi + 0.05) / (lo + 0.05)
+    }
+
+    @Test fun `a future pressure has no known age even in a mixed stale group`() {
+        val future = view(25.0, -5_000L)
+        assertFalse(future.current)
+        assertNull(future.ageMs)
+        assertEquals("WAS LOW", tyreStatusText(future, ""))
+        val panel = tyrePanel(listOf(future, view(28.0, 190_000L, name = "Rear Left")))
+        assertNull(panel.staleLowAgeMs)
+    }
+
+    @Test fun `a current coloured pressure has its own word before the delta`() {
+        assertEquals("LOW", tyreStatusText(view(29.95), ""))
+        assertEquals("CAUTION", tyreStatusText(view(30.0), ""))
+        assertEquals("CAUTION", tyreStatusText(view(31.95), "+0.4"))
+        assertEquals("HIGH", tyreStatusText(view(45.05), "+0.4"))
+        assertEquals("+0.4", tyreStatusText(view(32.0), "+0.4"))
+        assertEquals("", tyreStatusText(view(45.0), ""))
+    }
+
+    @Test fun `at exactly four psi all BCM tick pairs meet the threshold and adjacent steps stay distinct`() {
+        for (steps in 79..81) {
+            for (low in 100..(1400 - steps)) {
+                val wheels = listOf(view((low + steps) / 20.0), view(low / 20.0, name = "Rear Right"))
+                val spread = tyrePanel(wheels).currentSpreadPsi
+                assertEquals("raw $low and ${low + steps}", steps / 20.0, spread, 0.0)
+                assertEquals(steps >= 80, tyreImbalanceText(spread, UserPrefs()) != null)
+            }
+        }
+        val justUnder = tyrePanel(listOf(view(35.0), view(Math.nextDown(39.0), name = "Front Right")))
+        assertNull(tyreImbalanceText(justUnder.currentSpreadPsi, UserPrefs()))
     }
 }

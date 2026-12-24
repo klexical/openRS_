@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.OpenRSDashApp
+import com.openrs.dash.data.dutyLabel
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.BoostSweepStats
 import com.openrs.dash.data.DrivePointEntity
@@ -129,8 +130,8 @@ fun DriveSummarySheet(
             run {
                 val durationMs = if (drive.endTime > 0) drive.endTime - drive.startTime else 0L
                 val dist = prefs.distance(drive.distanceKm).text
-                val econ = (if (drive.distanceKm > 0.1 && drive.fuelUsedL > 0)
-                    prefs.economy(drive.fuelUsedL / drive.distanceKm * 100.0)?.value else null) ?: "—"
+                // The measured fuel span may begin after a clamp, pause or signal gap.
+                val econ = drive.recordedEconomy()?.let { prefs.economy(it)?.value } ?: "—"
                 // #207: the peak's own source; no reading → "—"; drives from before sources were stored → as recorded
                 val peak = com.openrs.dash.data.StoredBoost.drivePeak(drive)
                 val boostText = peak.psiOrNull?.let { psi -> prefs.boostPsi(psi).text } ?: "— ${prefs.boostUnitText}"
@@ -273,36 +274,36 @@ fun DriveSummarySheet(
                             Readout("WORST Δ", "${gaugeIn(boostStats.worstDeltaPsi)} $pUnit"),
                             Readout("@ RPM", boostStats.worstRpm?.toString() ?: "—"),   // none when that point had no current RPM (#722)
                             // WGDC ≥ 95 % = saturation (existing rule) — the only amber here
-                            Readout("WGDC MAX", "%.0f%%".format(boostStats.maxWgdc),
-                                color = if (boostStats.wgdcSaturated) Warn else androidx.compose.ui.graphics.Color.Unspecified),
+                            Readout("WGDC MAX", boostStats.maxWgdc?.let { dutyLabel(it) } ?: "—",
+                                color = if (boostStats.wgdcSaturated == true) Warn else androidx.compose.ui.graphics.Color.Unspecified),
                         )),
-                        level = if (boostStats.wgdcSaturated) Level.WARN else Level.NORMAL,
+                        level = if (boostStats.wgdcSaturated == true) Level.WARN else Level.NORMAL,
                         dense = true
                     )
                 }
-                if (boostStats.wgdcSaturated) {
+                if (boostStats.wgdcSaturated == true) {
                     Spacer(Modifier.height(2.dp))
-                    MonoText("WGDC ≥ 95% — wastegate saturation, target may be out of reach",
+                    MonoText("High wastegate command (WGDC ≥ 95%)",
                         10.sp, Warn)
                 }
                 boostStats.avgWgdcAtPeak?.let { w ->
                     Spacer(Modifier.height(4.dp))
                     // Two columns — at 360 dp "WGDC @ PEAK" ran into "LOADED" in a four-column row
                     ReadoutGrid(rows = listOf(listOf(
-                        Readout("WGDC @ PEAK", "%.0f%%".format(w)), Readout("LOADED SAMPLES", "${boostStats.sampleCount}"),
+                        Readout("WGDC @ PEAK", dutyLabel(w)), Readout("LOADED SAMPLES", "${boostStats.sampleCount}"),
                     )), dense = true)
                 }
                 // Boost by gear (#175) — peak TIP as gauge pressure against the recorded baro (#207), or standard
                 // atmosphere for drives that stored none (said in the label); Δ = actual − target
                 if (boostStats.byGear.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
-                    val ref = if (boostStats.byGear.all { it.baroMeasured }) "" else " · VS STD ATM"
+                    val ref = if (boostStats.byGear.all { it.baroMeasured }) "" else " · * STD ATM"
                     InstrumentLabel("BY GEAR · TIP PEAK / AVG Δ (${pUnit})$ref", Modifier.padding(bottom = 4.dp), color = Mid)
                     // Three per row so "12.3 / +0.4" fits at phone width
                     ReadoutGrid(rows = boostStats.byGear.chunked(3).map { row ->
                         row.map { g ->
                             val d = gaugeIn(g.avgDeltaPsi).let { if (g.avgDeltaPsi >= 0) "+$it" else it }
-                            Readout("G${g.gear}", "${gaugeIn(g.peakBoostPsi)} / $d")
+                            Readout("G${g.gear}${if (g.baroMeasured) "" else "*"}", "${gaugeIn(g.peakBoostPsi)} / $d")
                         } +
                             List(3 - row.size) { null }
                     }, dense = true)
@@ -478,6 +479,19 @@ private fun modeColor(mode: String) = when (mode.uppercase()) {
 // DRIVE TRENDS — sparklines across recent drives
 // ═══════════════════════════════════════════════════════════════════════════
 
+internal fun DriveEntity.oilTrendValue(prefs: UserPrefs): Float? =
+    peakOilTempC.takeIf { it > -90 }?.let { prefs.tempIn(it).toFloat() }
+
+internal fun DriveEntity.recordedEconomy(): Double? = when {
+    fuelUsedL <= 0 -> null
+    fuelSpanKm != null -> avgFuelL100km.takeIf { it > 0 }
+    distanceKm > 0.1 -> fuelUsedL / distanceKm * 100.0
+    else -> null
+}
+
+internal fun DriveEntity.fuelTrendValue(prefs: UserPrefs): Float? =
+    recordedEconomy()?.let { prefs.economyIn(it).toFloat() }
+
 @Composable
 private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPrefs) {
     val recentDrives by produceState<List<DriveEntity>>(emptyList(), sample) {
@@ -502,9 +516,7 @@ private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPre
     // #229: one mapping per line — the newest drive's (corrected, or recorded before the correction)
     val oilDrives = com.openrs.dash.data.OilPtuMapping.sameKindAsNewest(recentDrives)
     val oilMapped = com.openrs.dash.data.OilPtuMapping.isCurrent(oilDrives.lastOrNull()?.oilPtuMapping)
-    val oilPeaks = oilDrives.map { d ->
-        if (d.peakOilTempC > -90) prefs.tempIn(d.peakOilTempC).toFloat() else 0f
-    }
+    val oilPeaks = oilDrives.map { it.oilTrendValue(prefs) }
     val boostUnit = prefs.boostUnitText
     fun boostIn(psi: Double): Double = prefs.boostPsiIn(psi)
     // #207: one series per kind of reading (StoredBoost.peakTrend) — never TIP and CAN peaks on one line, never 0 for
@@ -512,22 +524,21 @@ private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPre
     val trend = com.openrs.dash.data.StoredBoost.peakTrend(recentDrives)
     val thisPeak = trend?.first
     val boostPeaks = trend?.second.orEmpty().map { boostIn(it).toFloat() }
-    val fuelEcon = recentDrives.map { d -> prefs.economyIn(d.avgFuelL100km).toFloat() }
+    val fuelEcon = recentDrives.map { it.fuelTrendValue(prefs) }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (oilPeaks.size >= 2 && oilPeaks.any { it > 0f }) {
+        if (oilPeaks.size >= 2 && oilPeaks.any { it != null }) {
             TrendRow(if (oilMapped) "PEAK OIL" else "PEAK OIL (MAP N/R)", oilPeaks, DataMarkMid,
-                "%.0f".format(oilPeaks.last()) + prefs.tempLabel)
+                oilPeaks.last()?.let { "%.0f".format(it) + prefs.tempLabel } ?: "—")
         }
         if (boostPeaks.size >= 2 && thisPeak != null) {
             val fmt = "%.${prefs.boostDecimals}f"
             val label = if (thisPeak is com.openrs.dash.data.StoredBoost.Legacy) "PEAK BOOST (SRC N/R)" else "PEAK ${thisPeak.label}"
             TrendRow(label, boostPeaks, DataMarkMid, "${fmt.format(boostPeaks.last())} $boostUnit")
         }
-        if (fuelEcon.any { it > 0f }) {
+        if (fuelEcon.any { it != null }) {
             TrendRow("ECONOMY", fuelEcon, DataMarkMid,
-                if (fuelEcon.last() > 0f) "%.1f ${prefs.economyUnitText}".format(fuelEcon.last())
-                else "— ${prefs.economyUnitText}")
+                fuelEcon.last()?.let { "%.1f ${prefs.economyUnitText}".format(it) } ?: "— ${prefs.economyUnitText}")
         }
     }
 }
@@ -535,7 +546,7 @@ private fun DriveTrendsSection(sample: List<DriveEntity>? = null, prefs: UserPre
 @Composable
 private fun TrendRow(
     label: String,
-    data: List<Float>,
+    data: List<Float?>,
     color: androidx.compose.ui.graphics.Color,
     latest: String,
 ) {

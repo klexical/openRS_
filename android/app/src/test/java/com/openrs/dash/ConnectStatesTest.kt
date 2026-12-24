@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -25,6 +26,7 @@ import com.openrs.dash.ui.FirstRun
 import com.openrs.dash.ui.GaragePage
 import com.openrs.dash.ui.LinkControl
 import com.openrs.dash.ui.LinkUi
+import com.openrs.dash.ui.LocalWallClock
 import com.openrs.dash.ui.PerfPage
 import com.openrs.dash.ui.PermissionAsk
 import com.openrs.dash.ui.PermissionReasons
@@ -90,6 +92,32 @@ class ConnectStatesTest {
         val action = n?.config?.getOrNull(SemanticsActions.OnClick)?.action ?: return false
         action.invoke()
         return true
+    }
+
+    @Test fun iat2ExpiresOnAnOtherwiseQuietConnection() {
+        val stamp = System.currentTimeMillis()
+        // Plain clock. Neither the vehicle nor observable Compose state changes after the first frame.
+        var now = stamp
+        val lone = VehicleState(isConnected = true, manifoldChargeTempC = 24.0)
+            .markFresh("manifoldChargeTempC", now = stamp)
+        composed({
+            CompositionLocalProvider(LocalWallClock provides { now }) { TempsPage(lone, UserPrefs()) }
+        }) { nodes ->
+            val root = nodes.first()
+            fun tree(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap { tree(it) }
+            fun labels() = texts(tree(root))
+            assertTrue("IAT2 starts fresh", "TRIAL" in labels() && "IAT2" in labels())
+            now = stamp + 60_001L
+            // The wall-clock ticker can use real time under Robolectric. Pump frames until it runs.
+            val deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos()
+            while ("TRIAL" in labels() && System.nanoTime() < deadline) {
+                Thread.sleep(40)
+                idleFrames(4)
+            }
+            val after = labels()
+            assertTrue("IAT2 must expire while state is fixed: $after",
+                "IAT2" in after && "STALE" in after && "TRIAL" !in after)
+        }
     }
 
     private class Taps { var connects = 0; var settings = 0 }

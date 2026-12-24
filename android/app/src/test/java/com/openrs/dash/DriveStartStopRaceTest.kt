@@ -11,9 +11,14 @@ import com.openrs.dash.data.VehicleState
 import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.service.DriveRecorder
 import com.openrs.dash.service.WeatherRepository
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -116,6 +121,112 @@ class DriveStartStopRaceTest {
     }
 
     private fun join(job: kotlinx.coroutines.Job) = runBlocking { withTimeout(10_000) { job.join() } }
+
+    @Test fun stoppingInlineFromStartingCannotLeaveAnUnfinishedRow() {
+        val rec = recorder(Hold("none", before = true))
+        var stopped: Job? = null
+        val observer = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined).launch {
+            rec.driveState.first { it.isStarting }
+            stopped = rec.stopDrive()
+        }
+        rec.startDrive()
+        join(observer)
+        join(checkNotNull(stopped))
+        // Join any worker that START launched after the inline STOP returned. A timed absence
+        // check could pass on a slow runner before that worker's insert.
+        val worker = DriveRecorder::class.java.getDeclaredField("recorderJob").apply { isAccessible = true }
+        (worker.get(rec) as? Job)?.let { join(it) }
+        assertEquals(0, dao.getDriveCount())
+        assertEquals(0, gps.opened.get())
+        assertFalse(rec.driveState.value.isRecording)
+        firstDrive(rec)
+        assertEquals(1, dao.getDriveCount())
+    }
+
+    private fun exportFix(rec: DriveRecorder, index: Int) {
+        val t = System.currentTimeMillis()
+        vs.value = VehicleState(isConnected = true, speedKph = if (index == 1) 30.0 else 90.0,
+            oilTempC = 80.0 + index).markFresh("speedKph", "oilTempC", now = t)
+        check(gps.current!!.trySend(Location("test").apply {
+            latitude = 51.0 + index * 0.001
+            time = t
+        }).isSuccess)
+        check(waitUntil { rec.driveState.value.totalPointCount == index })
+    }
+
+    @Test fun alreadyReadPointListCannotBeCombinedWithALaterClosingSummary() = runBlocking {
+        val hold = Hold("getPoints", before = false)
+        val rec = recorder(hold)
+        rec.startDrive()
+        check(waitUntil { gps.opened.get() == 1 })
+        val id = rec.driveState.value.driveId
+        exportFix(rec, 1)
+        join(checkNotNull(rec.durabilityBarrier()))
+        val export = async(Dispatchers.IO) { rec.snapshotActiveDrive() }
+        try {
+            check(hold.entered.await(5, TimeUnit.SECONDS))
+            exportFix(rec, 2)
+            join(rec.stopDrive())
+            rec.startDrive()
+            check(waitUntil { gps.opened.get() == 2 })
+        } finally { hold.release.countDown() }
+        val (summary, points) = checkNotNull(export.await())
+        join(rec.stopDrive())
+        val saved = dao.getDrive(id)!!
+        assertEquals(id, summary.id)
+        assertEquals(listOf(30.0, 90.0), points.map { it.speedKph })
+        assertEquals(90.0, summary.maxSpeedKph, 0.0)
+        assertEquals(60.0, summary.avgSpeedKph, 0.0)
+        assertTrue(summary.distanceKm > 0.1)
+        assertEquals(saved.distanceKm, summary.distanceKm, 0.0)
+        assertEquals(saved.thermalPeaksJson, summary.thermalPeaksJson)
+        assertEquals(0L, summary.endTime)
+    }
+
+    @Test fun activeExportKeepsOpenMetadataWhenStopFinishesBeforeTheRowRead() = runBlocking {
+        val hold = Hold("getDrive", before = true)
+        val rec = recorder(hold)
+        rec.startDrive()
+        check(waitUntil { gps.opened.get() == 1 })
+        val id = rec.driveState.value.driveId
+        val export = async(Dispatchers.IO) { rec.snapshotActiveDrive() }
+        try {
+            check(hold.entered.await(5, TimeUnit.SECONDS))
+            exportFix(rec, 1)
+            join(rec.stopDrive())
+            rec.startDrive()
+            check(waitUntil { gps.opened.get() == 2 })
+        } finally { hold.release.countDown() }
+        val (summary, points) = checkNotNull(export.await())
+        join(rec.stopDrive())
+        assertTrue(dao.getDrive(id)!!.endTime > 0L)
+        assertEquals(id, summary.id)
+        assertEquals(listOf(30.0), points.map { it.speedKph })
+        assertEquals(0L, summary.endTime)
+        assertEquals(null, summary.name)
+    }
+
+    @Test fun activeExportIncludesTheFixAlreadyBeingInsertedByTheLoop() = runBlocking(Dispatchers.IO) {
+        val hold = Hold("insertPoints", before = true, nth = 2)
+        val rec = recorder(hold)
+        rec.startDrive()
+        check(waitUntil { gps.opened.get() == 1 })
+        exportFix(rec, 1)
+        exportFix(rec, 2)
+        check(hold.entered.await(5, TimeUnit.SECONDS))
+        // Same IO dispatcher. Run the read up to its first real suspension before allowing
+        // the writer to proceed, without guessing how long either operation takes.
+        val export = try {
+            async(start = CoroutineStart.UNDISPATCHED) { rec.snapshotActiveDrive() }
+        } finally { hold.release.countDown() }
+        val (summary, points) = checkNotNull(withTimeout(5_000) { export.await() })
+        join(rec.stopDrive())
+        assertEquals(listOf(30.0, 90.0), points.map { it.speedKph })
+        assertEquals(points.maxOf { it.speedKph }, summary.maxSpeedKph, 0.0)
+        assertEquals(60.0, summary.avgSpeedKph, 0.0)
+        assertTrue(summary.distanceKm > 0.1)
+        assertEquals(dao.getDrive(summary.id)!!.thermalPeaksJson, summary.thermalPeaksJson)
+    }
 
     /** Whatever the recorder does on its own after the race: given time to go wrong (a drive that keeps going would). */
     private fun settled(rec: DriveRecorder) { waitUntil(1_000) { rec.driveState.value.isRecording }; Thread.sleep(200) }
@@ -222,8 +333,14 @@ class DriveStartStopRaceTest {
         val rec = recorder(Hold("none", before = true))
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val held = java.util.concurrent.atomic.AtomicBoolean()
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean()
         val watcher = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
-            rec.driveState.collect { if (it.isRecording && held.compareAndSet(false, true)) { entered.countDown(); release.await(10, TimeUnit.SECONDS) } }
+            rec.driveState.collect {
+                if (it.isRecording && held.compareAndSet(false, true)) {
+                    entered.countDown()
+                    timedOut.set(!release.await(10, TimeUnit.SECONDS))
+                }
+            }
         }
         try {
             rec.startDrive()
@@ -231,13 +348,14 @@ class DriveStartStopRaceTest {
             val stop = rec.stopDrive()
             release.countDown()
             join(stop)
+            assertFalse("STOP must return while the recording observer is held", timedOut.get())
             settled(rec)
             assertFalse("not recording after STOP", rec.driveState.value.isRecording)
             assertEquals("no loop, no GPS listener", 0, gps.opened.get())
             assertEquals("the drive that showed as recording is finalized as an ordinary STOP", 1, closedRows().size)
             rec.startDrive()
             assertTrue("a later START is accepted", waitUntil { rec.driveState.value.isRecording && gps.opened.get() == 1 })
-        } finally { watcher.cancel() }
+        } finally { release.countDown(); watcher.cancel() }
     }
 
     // L4 (QA): drive 1 finished; drive 2's insert held; STOP; release

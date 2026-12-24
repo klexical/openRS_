@@ -43,16 +43,20 @@ object FirmwareFailure {
      * True for the one failure after which the request may still be carried out and the car can still be watched
      * (#694): no answer in time after the write went out ([NO_REPLY]). The drive-mode and ESC flows then watch the car
      * and send nothing again. A Bluetooth write whose delivery is unknown ([MAYBE_NOT_DELIVERED]) is not one: that
-     * write closes the link, and a confirmation counts only on the link the request went out on, so it fails at
-     * once as before (`BleCommandSendFailureTest`). Every other failure is a refusal or never left the phone.
+     * write fails without confirming the vehicle. If the link remains open, its possible reply is quarantined
+     * before another write (`BleCommandSendFailureTest`). A command failure never triggers an automatic resend.
      */
     fun mayBeCarriedOut(text: String): Boolean = text == NO_REPLY
 
     /** A reply whose status was not 200: the code's three digits only, or [UNEXPECTED_REPLY] for a line with none. */
     fun http(code: Int?): String = code?.let { "The adapter refused the command (HTTP $it)" } ?: UNEXPECTED_REPLY
 
+    fun uncertain(reason: String) = reason.startsWith(MAYBE_NOT_DELIVERED) || reason == UNEXPECTED_REPLY
+
     /** The drive mode dock's line for a failed request. */
-    fun driveModeFailed(reason: String): String = "Mode change failed — $reason"
+    fun driveModeFailed(reason: String): String =
+        if (uncertain(reason)) "Mode change unconfirmed — $reason"
+        else "Mode change failed — $reason"
 
     /**
      * The text for a failed command's exception: a [FirmwareCommandException]'s fixed text, any other [FAILED] with its
@@ -120,8 +124,22 @@ class BleFirmwareApi(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : FirmwareCommandSender {
     private val oneAtATime = Mutex()
-    /** When the last command whose answer has not come was written ([clock]); null once its answer came or its window passed. */
-    private var unansweredWriteAt: Long? = null
+    /** A reply belongs only to this connection's submitted command, never merely to a wait on its channel. */
+    private data class PendingReply(val transport: SlcanTransport, val attempt: Int, val submittedNanos: Long, val writtenAt: Long)
+    private var unanswered: PendingReply? = null
+
+    private fun current(pending: PendingReply) =
+        connection.transport === pending.transport && connection.isCurrentAttempt(pending.attempt)
+
+    private suspend fun nextReply(pending: PendingReply): SlcanConnection.FirmwareReply? {
+        while (current(pending)) {
+            val reply = connection.commandResponseChannel.receive()
+            if (!current(pending)) return null
+            if (reply.transport === pending.transport && reply.attempt == pending.attempt &&
+                reply.receivedNanos - pending.submittedNanos > 0L) return reply
+        }
+        return null
+    }
 
     override suspend fun setDriveMode(mode: Int): Result<Unit> =
         sendCommand("driveMode", mode.toString())
@@ -136,17 +154,20 @@ class BleFirmwareApi(
 
     /** An earlier command's answer may still be on its way: wait for it or for the end of its window, and discard it. */
     private suspend fun awaitLateAnswer() {
-        val writtenAt = unansweredWriteAt ?: return
-        val left = LATE_ANSWER_MS - (clock() - writtenAt)
-        if (left > 0) withTimeoutOrNull(left) { connection.commandResponseChannel.receive() }
-        unansweredWriteAt = null
+        val pending = unanswered ?: return
+        val left = LATE_ANSWER_MS - (clock() - pending.writtenAt)
+        if (left > 0 && current(pending)) withTimeoutOrNull(left) { nextReply(pending) }
+        unanswered = null
     }
 
     private suspend fun sendCommand(key: String, value: String): Result<Unit> = oneAtATime.withLock {
         val transport = connection.transport
             ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NOT_CONNECTED))
 
+        val attempt = connection.frameAttempt
         awaitLateAnswer()   // a caller did this in readyToSend(); here for one that did not, or another command got in between
+
+        if (connection.transport !== transport || !connection.isCurrentAttempt(attempt)) return CommandPermit.refused()
 
         // Drain any stale responses
         while (connection.commandResponseChannel.tryReceive().isSuccess) { }
@@ -154,10 +175,26 @@ class BleFirmwareApi(
         // A failed send is a failed command, never an exception out of the Result contract: the UI launches have no
         // catch. BleGattCore throws IOException when a write is refused, fails or isn't acknowledged (#218 closes the
         // link then). Cancellation isn't an IOException — it still ends the caller.
-        val writtenAt = clock()
+        val sender = kotlin.coroutines.coroutineContext
+        var pending: PendingReply? = null
         try {
-            transport.writeLine("AT+FRS=$key,$value\r")
+            transport.writeDiagnostic("AT+FRS=$key,$value\r") {
+                // A previous GATT operation may have held the writer while a stale answer arrived.
+                while (connection.commandResponseChannel.tryReceive().isSuccess) { }
+                // GATT invokes this after preparing the characteristic, immediately before writeCharacteristic.
+                // Recheck the caller and car after clock bookkeeping, before opening the reply window.
+                val writtenAt = clock()
+                if (!CommandPermit.eligible(sender) || connection.transport !== transport ||
+                    !connection.isCurrentAttempt(attempt)) throw WriteFailure.notSent("Command no longer eligible")
+                pending = PendingReply(transport, attempt, System.nanoTime(), writtenAt)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // If a non-BLE transport cancels after submission, retain the same unanswered-request hold.
+            unanswered = pending
+            throw e
         } catch (e: java.io.IOException) {
+            // A failure after submission may still produce an unlabelled answer. Quarantine it on this attempt only.
+            if (!WriteFailure.isNotSent(e)) unanswered = pending
             return Result.failure(FirmwareCommandException(
                 (if (WriteFailure.isNotSent(e)) FirmwareFailure.NOT_SENT else FirmwareFailure.MAYBE_NOT_DELIVERED) +
                     FirmwareFailure.gattTail(e)))
@@ -165,12 +202,12 @@ class BleFirmwareApi(
 
         // Outstanding from the write on, not from the end of the wait (#747): a caller cancelled while it waits (the
         // Mode stage closing) leaves the mark set, as an unanswered command does, and the next command is held for it
-        unansweredWriteAt = writtenAt
-        val response = withTimeoutOrNull(REPLY_WAIT_MS) {
-            connection.commandResponseChannel.receive()
-        } ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
-        unansweredWriteAt = null
-        return classifyReply(response)
+        val sent = pending ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NOT_SENT))
+        unanswered = sent
+        val response = withTimeoutOrNull(REPLY_WAIT_MS) { nextReply(sent) }
+            ?: return Result.failure(FirmwareCommandException(FirmwareFailure.NO_REPLY))
+        unanswered = null
+        return classifyReply(response.text).onSuccess { FirmwareAnswer.accepted(response.elapsedNanos) }
     }
 
     companion object {
@@ -275,17 +312,20 @@ object FirmwareApi {
         return null
     }
 
-    private suspend fun post(
-        ctx: Context, host: String, json: String, checkBusy: Boolean = false
+    internal suspend fun post(
+        ctx: Context, host: String, json: String, checkBusy: Boolean = false,
+        createSocket: (Context) -> Socket = { findWifiNetwork(it)?.socketFactory?.createSocket() ?: Socket() }
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        var writing = false
+        var flushed = false
         try {
-            val port = if (':' in host) host.substringAfter(':').toInt() else 80
-            val hostname = host.substringBefore(':')
+            // Commands on a verified network use the peer's numeric address, including an IPv6 literal.
+            val hasPort = host.count { it == ':' } == 1
+            val port = if (hasPort) host.substringAfter(':').toInt() else 80
+            val hostname = if (hasPort) host.substringBefore(':') else host
 
-            val wifi = findWifiNetwork(ctx)
-            val socket = wifi?.socketFactory?.createSocket() ?: Socket()
-
-            socket.use { s ->
+            val s = createSocket(ctx)
+            try {
                 // A connection never made is "not reached", not "no answer": NO_REPLY means the request was written,
                 // and the drive-mode flow watches the car on it (#694).
                 try { s.connect(InetSocketAddress(hostname, port), 3_000) }
@@ -293,17 +333,23 @@ object FirmwareApi {
                 s.soTimeout = 5_000
 
                 val request = "POST /api/frs HTTP/1.1\r\n" +
-                    "Host: $host\r\n" +
+                    "Host: ${if (!hasPort && ':' in host) "[$host]" else host}\r\n" +
                     "Content-Type: application/json\r\n" +
                     "Content-Length: ${json.toByteArray(Charsets.ISO_8859_1).size}\r\n" +
                     "Connection: close\r\n" +
                     "\r\n" +
                     json
 
-                s.getOutputStream().apply {
-                    write(request.toByteArray(Charsets.ISO_8859_1))
-                    flush()
+                val output = s.getOutputStream()
+                val bytes = request.toByteArray(Charsets.ISO_8859_1)
+                val accepted = CommandPermit.submit {
+                    writing = true
+                    output.write(bytes)
+                    true
                 }
+                if (!accepted) return@withContext CommandPermit.refused()
+                output.flush()
+                flushed = true
 
                 val reader = BufferedReader(InputStreamReader(s.getInputStream()))
                 val head = WicanApi.HeadReader(reader)   // status line + headers: at most MAX_HEAD_CHARS, else it throws
@@ -335,11 +381,23 @@ object FirmwareApi {
                     }
                 }
 
+                // Capture the accepted response before closing the socket or resuming the caller.
+                FirmwareAnswer.accepted()
                 Result.success(Unit)
+            } finally {
+                // Closing a completed exchange cannot change its answer, receipt or original failure.
+                try { s.close() } catch (_: java.io.IOException) { }
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            Result.failure(FirmwareCommandException(failureText(e)))
+            // A reset while reading says nothing about whether the adapter carried out the POST.
+            val reason = when {
+                e is WicanApi.ReplyHeadTooLongException -> FirmwareFailure.UNEXPECTED_REPLY
+                e is java.io.IOException && flushed -> FirmwareFailure.NO_REPLY
+                e is java.io.IOException && writing -> FirmwareFailure.MAYBE_NOT_DELIVERED
+                else -> failureText(e)
+            }
+            Result.failure(FirmwareCommandException(reason))
         }
     }
 }

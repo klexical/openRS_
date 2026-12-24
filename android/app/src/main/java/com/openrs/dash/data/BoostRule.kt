@@ -49,8 +49,8 @@ data class BoostReading(val source: BoostSource, val gaugeKpa: Double?) {
  *     reading ("—"; recorded as source NONE);
  *  2. byte 5 above 0 → that value (boost);
  *  3. byte 5 at 0 (the byte has no vacuum) → MAP 0xF40B − measured baro when MAP was decoded ≤ [MAP_FRESH_MS] ago, baro
- *     was measured (0x090, 60–115 kPa) and the result is below 0 (vacuum); otherwise 0.
- * The live gauge and the recording read the same rule ([gauge] = [read]); TIP is never shown as boost. Freshness is judged
+ *     was received within [LINK_FRESH_MS] (0x090, 60–115 kPa) and the result is below 0 (vacuum); otherwise 0.
+ * Only recordings and peaks require a repeated extreme CAN reading (#251). TIP is never shown as boost. Freshness is judged
  * against a wall clock [nowMs] that keeps running when CAN stalls, never against `lastUpdate`. Never received = not
  * available: the 0x0F8 default (101.325) never reaches a gauge or a peak.
  */
@@ -79,48 +79,80 @@ object BoostRule {
     const val LINK_FRESH_MS = 2_000L
     const val ENGINE_RUNNING_RPM = 400.0
 
-    /** Measured baro (0x090 byte 2 × 0.5) when it has been received and is plausible; null otherwise. */
-    fun baroKpa(vs: VehicleState): Double? = vs.barometricPressure.takeIf { it in 60.0..115.0 }
+    // 0x090 always decodes RPM and baro together. Use that frame's receipt, never the last
+    // unrelated traffic or a change in pressure (a constant pressure may still be current).
+    fun baroKpa(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Double? =
+        vs.barometricPressure.takeIf { kpa ->
+            vs.isConnected && kpa in 60.0..115.0 && vs.rpmAgeMs(nowMs, elapsedNow)?.let { it in 0L..LINK_FRESH_MS } == true
+        }
 
     /** Fresh CAN 0x0F8 gauge kPa (byte 5), or null (never received / stale). */
-    fun canGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
-        val at = vs.fieldLastUpdateMs[CAN_TAG] ?: return null
-        if (nowMs - at !in 0L..CAN_FRESH_MS) return null
+    fun canGaugeKpa(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Double? {
+        if (!vs.isConnected) return null
+        val age = vs.fieldAgeMs(CAN_TAG, nowMs, elapsedNow) ?: return null
+        if (age !in 0L..CAN_FRESH_MS) return null
         return vs.boostKpa - BoostReading.STD_ATM_KPA
     }
 
     /** Fresh MAP 0xF40B − measured baro (kPa, negative = vacuum), or null (no MAP decode ≤ [MAP_FRESH_MS] old, no baro). */
-    fun mapGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
-        val at = vs.fieldLastUpdateMs[MapF40b.TAG] ?: return null
-        if (nowMs - at !in 0L..MAP_FRESH_MS) return null
+    fun mapGaugeKpa(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Double? {
+        val age = vs.fieldAgeMs(MapF40b.TAG, nowMs, elapsedNow) ?: return null
+        if (age !in 0L..MAP_FRESH_MS) return null
         val map = MapF40b.kpa(vs) ?: return null
-        val baro = baroKpa(vs) ?: return null
+        val baro = baroKpa(vs, nowMs, elapsedNow) ?: return null
         return map - baro
     }
 
     /** Boost as a boost / vacuum gauge reads it (the rule above), kPa; null when CAN 0x0F8 isn't fresh. */
-    fun manifoldGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
-        val can = canGaugeKpa(vs, nowMs) ?: return null
+    fun manifoldGaugeKpa(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Double? {
+        val can = canGaugeKpa(vs, nowMs, elapsedNow) ?: return null
         if (can > 0.0) return can
-        return mapGaugeKpa(vs, nowMs)?.takeIf { it < -VACUUM_DEADBAND_KPA } ?: 0.0
+        return mapGaugeKpa(vs, nowMs, elapsedNow)?.takeIf { it < -VACUUM_DEADBAND_KPA } ?: 0.0
+    }
+
+    /**
+     * A queued TIP is eligible for a sweep or peak only with a matching 0x090 at receipt.
+     * Use the reply's clock for the pair and the consumer's clock only for the reply age.
+     * Simulated feeds have wall stamps only.
+     */
+    internal fun tipSampleTime(vs: VehicleState, nowMs: Long, elapsedNow: Long?): Long? {
+        val at = vs.fieldLastUpdateMs[TIP_TAG] ?: return null
+        if (nowMs - at !in 0L..TIP_FRESH_MS) return null
+        val r = vs.controlReceipts
+        val received = r.obdElapsedNanos
+        if (received != null && (elapsedNow == null || elapsedNow - received !in 0L..TIP_FRESH_MS * 1_000_000L)) return null
+        if (r.rpmElapsedNanos != null && received == null) return null
+        if (r.rpmReceiptNanos != null && r.obdNanos != null &&
+            r.obdNanos - r.rpmReceiptNanos !in 0L..LINK_FRESH_MS * 1_000_000L) return null
+        return at.takeIf { vs.rpmForHistory(at, received) != null }
     }
 
     /** Fresh TIP − measured baro (pressure before the throttle; diagnostics only), or null (stale, engine off, no baro). */
-    fun tipGaugeKpa(vs: VehicleState, nowMs: Long): Double? {
-        val at = vs.fieldLastUpdateMs[TIP_TAG] ?: return null
-        if (nowMs - at !in 0L..TIP_FRESH_MS) return null
-        if (nowMs - vs.lastUpdate !in 0L..LINK_FRESH_MS || vs.rpm <= ENGINE_RUNNING_RPM) return null
-        if (vs.tipActualKpa <= 50.0) return null
-        val baro = baroKpa(vs) ?: return null
+    fun tipGaugeKpa(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Double? {
+        val age = vs.fieldAgeMs(TIP_TAG, nowMs, elapsedNow) ?: return null
+        if (age !in 0L..TIP_FRESH_MS) return null
+        return tipRelativeToBaro(vs, nowMs, elapsedNow)
+    }
+
+    /** A queued reply carries this TIP in the parser snapshot and the previous TIP in the merged field clock. */
+    internal fun tipAtReceipt(vs: VehicleState, nowMs: Long, elapsedNow: Long?): Double? {
+        val at = tipSampleTime(vs, nowMs, elapsedNow) ?: return null
+        return tipRelativeToBaro(vs, at, vs.controlReceipts.obdElapsedNanos)
+    }
+
+    private fun tipRelativeToBaro(vs: VehicleState, nowMs: Long, elapsedNow: Long?): Double? {
+        if (vs.rpm <= ENGINE_RUNNING_RPM || vs.tipActualKpa <= 50.0) return null
+        val baro = baroKpa(vs, nowMs, elapsedNow) ?: return null
         return vs.tipActualKpa - baro
     }
 
-    /** The live boost gauge (DRIVE, HUD, TRIP live readout, Custom Dashboard): the same reading as [read]. */
-    fun gauge(vs: VehicleState, nowMs: Long): BoostReading = read(vs, nowMs)
+    /** The live gauge always shows a current frame, including an unconfirmed extreme. */
+    fun gauge(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): BoostReading =
+        manifoldGaugeKpa(vs, nowMs, elapsedNow)?.let { BoostReading(BoostSource.MANIFOLD, it) } ?: BoostReading.NONE
 
-    /** The boost reading (live and recorded: DriveRecorder points, knock events, perf runs) with its source, or none. */
-    fun read(vs: VehicleState, nowMs: Long): BoostReading =
-        manifoldGaugeKpa(vs, nowMs)?.let { BoostReading(BoostSource.MANIFOLD, it) } ?: BoostReading.NONE
+    /** History, knock events and performance timing use a gap until the second extreme frame. */
+    fun read(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): BoostReading =
+        if (vs.boostSupported) gauge(vs, nowMs, elapsedNow) else BoostReading.NONE
 
     /**
      * A recorded drive's boost peak after reading [r] (DriveRecorder): the new (psi, source), or null when [r] doesn't
@@ -132,7 +164,7 @@ object BoostRule {
     }
 
     /** Any absolute pressure (e.g. TIP desired) relative to measured baro; null without baro. */
-    fun gaugeVsBaro(vs: VehicleState, absKpa: Double): Double? = baroKpa(vs)?.let { absKpa - it }
+    fun gaugeVsBaro(vs: VehicleState, absKpa: Double, nowMs: Long): Double? = baroKpa(vs, nowMs)?.let { absKpa - it }
 
     const val CAN_TAG = "boostKpa"
     const val TIP_TAG = "tipActualKpa"
@@ -159,23 +191,30 @@ object BoostSession {
     /** Event sink (DiagnosticLogger.event in the app; tests capture). */
     @Volatile var log: (String) -> Unit = {}
 
-    fun read(vs: VehicleState, nowMs: Long): BoostReading = BoostRule.read(vs, nowMs)
+    fun read(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): BoostReading = BoostRule.read(vs, nowMs, elapsedNow)
 
-    /** The live gauge ([BoostRule.gauge], the same reading as [read]). */
+    /** The live gauge before the #251 history check. */
     fun gauge(vs: VehicleState, nowMs: Long): BoostReading = BoostRule.gauge(vs, nowMs)
 
     /** Peak gauge kPa for [source] this session, or null. */
     fun peakKpa(source: BoostSource): Double? = _peaks.value[source]
 
-    /** Feed every live state (CAN frame side effects, OBD merges, demo ticks). Returns the reading shown now. */
-    @Synchronized fun onState(vs: VehicleState, nowMs: Long): BoostReading {
+    /** Feed every live state (CAN frame side effects, OBD merges, demo ticks). Returns the recordable reading for performance timing. */
+    @Synchronized fun onState(
+        vs: VehicleState, nowMs: Long, canPeak: Boolean = true, tipPeak: Boolean = true,
+        mapPeak: Boolean = false, tipContext: VehicleState = vs, elapsedNow: Long? = null
+    ): BoostReading {
         // Each measurement's own peak, whenever it is fresh — whichever one the gauge shows
-        val can = BoostRule.canGaugeKpa(vs, nowMs)
-        val tip = BoostRule.tipGaugeKpa(vs, nowMs)
-        peak(BoostSource.CAN_0F8, can)
-        peak(BoostSource.TIP_033E, tip)
-        val r = read(vs, nowMs)
-        peak(BoostSource.MANIFOLD, r.gaugeKpa)
+        val can = BoostRule.canGaugeKpa(vs, nowMs, elapsedNow)
+        val tip = BoostRule.tipGaugeKpa(vs, nowMs, elapsedNow)
+        if (canPeak && vs.boostSupported) peak(BoostSource.CAN_0F8, can)
+        if (tipPeak) peak(BoostSource.TIP_033E, BoostRule.tipAtReceipt(tipContext, nowMs, elapsedNow))
+        val r = read(vs, nowMs, elapsedNow)
+        // A new MAP can change vacuum only while a current zero CAN reading supports it.
+        // Clearing peaks also clears the evidence of a post-reset 0x0F8.
+        if (canPeak || (mapPeak && can == 0.0 && peakKpa(BoostSource.CAN_0F8) != null)) {
+            peak(BoostSource.MANIFOLD, r.gaugeKpa)
+        }
         noteSource(r.source, can, tip, nowMs)
         return r
     }

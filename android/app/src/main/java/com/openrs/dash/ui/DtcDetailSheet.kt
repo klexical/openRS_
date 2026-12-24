@@ -145,7 +145,7 @@ fun DtcDetailSheet(
 
             // ── Freeze Frame Data ──
             val ff = dtc.freezeFrame
-            if (ff != null && ff.entries.isNotEmpty()) {
+            if (ff != null) {
                 Spacer(Modifier.height(12.dp))
                 MonoLabel("FREEZE FRAME — Snapshot #${ff.recordNumber}", 9.sp, accent, letterSpacing = 1.sp)
                 Spacer(Modifier.height(4.dp))
@@ -156,15 +156,8 @@ fun DtcDetailSheet(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    for (entry in ff.entries) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            MonoLabel(entry.label, 9.sp, Dim, modifier = Modifier.weight(1f))
-                            MonoLabel(entry.value, 9.sp, Frost)
-                        }
-                    }
+                    MonoText("Reported DIDs ${ff.identifierCount} · ${ff.dataLength} bytes", 9.sp, Frost)
+                    MonoText("Readings unavailable. The data format for this module is unverified.", 9.sp, Mid)
                 }
             }
 

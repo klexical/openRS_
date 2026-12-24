@@ -7,12 +7,18 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.FileProvider
 import com.openrs.dash.BuildConfig
+import com.openrs.dash.OpenRSDashApp
+import com.openrs.dash.data.CarPosition
 import com.openrs.dash.data.DriveBookmarkEntity
+import com.openrs.dash.data.DriveDao
 import com.openrs.dash.data.DriveDatabase
+import com.openrs.dash.data.KnockEventEntity
 import com.openrs.dash.data.DriveEntity
 import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.DtcResult
+import com.openrs.dash.data.KnockSessionLog
 import com.openrs.dash.ui.units.distance
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +28,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -53,6 +60,53 @@ enum class ExportComponent(val label: String) {
     DTC_REPORT("DTC Report"),
     RACECHRONO_CSV("RaceChrono CSV"),
     TRACKADDICT_CSV("TrackAddict CSV")
+}
+
+/** An active summary leaves endTime unset even when STOP won the race with the read. */
+data class DriveSnapshot(
+    val drive: DriveEntity,
+    val points: List<DrivePointEntity>,
+    val positionEndMs: Long = drive.endTime,
+    val cutoff: LogCutoff? = null,
+    val room: RoomCutoff? = null,
+) {
+    /** Room assigns increasing row IDs. An open drive without a recorder boundary cannot
+     * prove which rows existed at capture. Saved drives still require route membership. */
+    class RoomCutoff internal constructor(val research: Long, val bookmarks: Long)
+    private val fallback get() = if (drive.endTime > 0L) Long.MAX_VALUE else 0L
+
+    internal fun bookmarks(dao: DriveDao): List<DriveBookmarkEntity> =
+        dao.getBookmarks(drive.id, room?.bookmarks ?: fallback)
+
+    internal fun research(dao: DriveDao): List<KnockEventEntity> {
+        val rows = dao.getKnockEvents(drive.id, room?.research ?: fallback)
+        if (rows.isEmpty()) return rows
+        // A failed point write or process death can leave research in a saved drive
+        // without its fix. Keep the observation but never export that position.
+        val fixes = if (DriveExportBuilder.hasRoute(drive, points)) points.asSequence()
+            .filter { it.driveId == drive.id }.map { Triple(it.timestamp, it.lat, it.lng) }.toHashSet() else emptySet()
+        return rows.map { row ->
+            if (row.lat != null && row.lng != null && Triple(row.timestamp, row.lat, row.lng) in fixes) row
+            else row.copy(lat = null, lng = null)
+        }
+    }
+
+    // Keep the pair accessors used by readers of the active summary and points.
+    val first get() = drive
+    val second get() = points
+
+    /** START excludes everything already queued, even at an identical wall timestamp. */
+    internal class LogStart {
+        val events = EventLog.positionStart()
+        val lastResearch = KnockSessionLog.positionStart()
+    }
+
+    /** Capture the other edge with the active summary or final STOP, before either log advances again. */
+    class LogCutoff internal constructor(start: LogStart) {
+        val events = EventLog.positionCutoff(start.events)
+        val previousResearch = start.lastResearch
+        val lastResearch = KnockSessionLog.lastAdmitted
+    }
 }
 
 object DiagnosticExporter {
@@ -116,7 +170,7 @@ object DiagnosticExporter {
      */
     fun export(
         ctx: Context,
-        driveSnapshot: Pair<DriveEntity, List<DrivePointEntity>>? = null,
+        driveSnapshot: DriveSnapshot? = null,
         driveKind: String? = null,
     ): android.net.Uri? {
         var partial: File? = null
@@ -160,7 +214,9 @@ object DiagnosticExporter {
 
                 // Event log (#252): this session's and the kept earlier ones. A position stays only on a line written
                 // during the drive whose route this ZIP holds
-                entries += addEventLog(dir, zip, ts, keepPositionMs = driveSnapshot?.first?.let(::driveSpanMs), exported)
+                val positions = driveSnapshot?.let(::positionScope)
+                val cutoff = driveSnapshot?.cutoff
+                entries += addEventLog(dir, zip, ts, positions, exported)
 
                 // Active drive (when a drive is being recorded at export time).
                 // Sapphire's import expects drive_*.csv / drive_*.gpx filenames.
@@ -174,11 +230,22 @@ object DiagnosticExporter {
 
                 // Session knock log (#174) — captured while connected, recording or not.
                 // "drive_knock_*" name → knock_csv; Sapphire skips it as a drive.
-                val sessionKnocks = com.openrs.dash.data.KnockSessionLog.events.value
+                val sessionKnocks = KnockSessionLog.observations
                 // Demo knock events are simulated — never exported as vehicle data.
                 if (sessionKnocks.isNotEmpty() && !com.openrs.dash.demo.DemoMode.isActive) {
-                    addEntry("drive_knock_session_$ts.csv",
-                        DriveExportBuilder.buildKnockCsv(sessionKnocks).toByteArray(Charsets.UTF_8))
+                    // The research log spans drives too. Keep the observations, with the same position rule.
+                    // Rows append and roll off the front. An evicted lower marker precedes every retained
+                    // row. An evicted upper marker leaves no owned rows. Compare identity even for equal values.
+                    val before = sessionKnocks.indexOfLast { it.event === cutoff?.previousResearch }
+                    val last = if (cutoff == null) sessionKnocks.lastIndex else sessionKnocks.indexOfLast { it.event === cutoff.lastResearch }
+                    val events = sessionKnocks.mapIndexed { i, row ->
+                        val event = row.event
+                        if (i > before && i <= last && positions != null && row.positionOwner == positions.owner &&
+                            event.timestamp in positions.span && positions.includes(event.lat, event.lng)) event else event.copy(lat = null, lng = null)
+                    }
+                    DriveExportBuilder.buildKnockCsv(events).takeIf { it.isNotEmpty() }?.let { csv ->
+                        addEntry("drive_knock_session_$ts.csv", csv.toByteArray(Charsets.UTF_8))
+                    }
                 }
 
                 // Crash telemetry files
@@ -214,10 +281,60 @@ object DiagnosticExporter {
     // Unified Drive Export (Room-backed DriveEntity + DrivePointEntity)
     // ═══════════════════════════════════════════════════════════════════════════
 
-    /**
-     * Exports a drive from Room as a unified ZIP containing drive data + diagnostics.
-     * Called from MAP tab history or DIAG tab.
-     */
+    /** Resolve the sheet's selection on EXPORT. A car check needs no drive data. Called on IO. */
+    internal suspend fun shareHistoryDrive(
+        ctx: Context, selected: DriveEntity, components: Set<ExportComponent> = ExportComponent.entries.toSet(),
+    ) {
+        if (!holdsDrive(components)) {
+            shareDrive(ctx, selected, emptyList(), components = components)
+            return
+        }
+        val snapshot = historyDrive(selected.id) ?: return
+        shareDrive(ctx, snapshot, components = components)
+    }
+
+    /** Resolve every selection before opening the ZIP so a failed member never makes a partial batch. */
+    internal suspend fun shareHistoryDrives(ctx: Context, selectedIds: List<Long>) {
+        val drives = selectedIds.map { id -> historyDrive(id) ?: return }
+        shareSnapshots(ctx, drives, ExportComponent.entries.toSet())
+    }
+
+    /** An open Room row is a periodic checkpoint. Only the recorder can pair its current summary with its points. */
+    private suspend fun historyDrive(id: Long): DriveSnapshot? {
+        _exportProgress.value = ExportProgress.Packaging()
+        try {
+            val app = OpenRSDashApp.instance
+            val recorder = app.driveRecorder
+            // Sample between commands so a STOP that clears recording has also registered its pending save.
+            fun recording() = synchronized(recorder) {
+                recorder.driveState.value.let { it.isRecording && it.driveId == id }
+            }
+            // STOP and another START can win either side of the suspending snapshot call.
+            val snapshot = if (recording()) recorder.snapshotActiveDrive()?.takeIf { it.drive.id == id } else null
+            if (recording()) return checkNotNull(snapshot)
+
+            val db = app.driveDb
+            val dao = db.driveDao()
+            if (recorder.isFinalizing && dao.getDrive(id)?.endTime == 0L) {
+                recorder.durabilityBarrier()?.join()
+            }
+            // Read the selected row again after STOP. A deleted or still-open row cannot supply a saved drive.
+            return db.runInTransaction(Callable {
+                val drive = checkNotNull(dao.getDrive(id)?.takeIf { it.endTime > 0L })
+                // Keep the original log boundary if STOP overtook the snapshot, even in the same millisecond.
+                DriveSnapshot(drive, dao.getPoints(id), cutoff = snapshot?.cutoff)
+            })
+        } catch (e: CancellationException) {
+            _exportProgress.value = ExportProgress.Idle
+            throw e
+        } catch (e: Exception) {
+            DiagnosticLogger.event("DRIVE_EXPORT_ERROR", LogText.sanitizeReason(e))
+            _exportProgress.value = ExportProgress.Error
+            return null
+        }
+    }
+
+    /** Exports a drive and its matching points as a unified ZIP containing drive data + diagnostics. */
     fun shareDrive(
         ctx: Context,
         drive: DriveEntity,
@@ -226,7 +343,17 @@ object DiagnosticExporter {
         includeDiagnostics: Boolean = true,
         bookmarks: List<DriveBookmarkEntity>? = null,
         components: Set<ExportComponent> = ExportComponent.entries.toSet()
+    ) = shareDrive(ctx, DriveSnapshot(drive, points), dtcResults, includeDiagnostics, bookmarks, components)
+
+    internal fun shareDrive(
+        ctx: Context,
+        snapshot: DriveSnapshot,
+        dtcResults: List<DtcResult>? = null,
+        includeDiagnostics: Boolean = true,
+        bookmarks: List<DriveBookmarkEntity>? = null,
+        components: Set<ExportComponent> = ExportComponent.entries.toSet()
     ) {
+        val (drive, points) = snapshot
         _exportProgress.value = ExportProgress.Packaging()
         var partial: File? = null
         try {
@@ -270,7 +397,8 @@ object DiagnosticExporter {
                 // Sapphire profile JSON (structured import for web dashboard)
                 if (ExportComponent.PROFILE_JSON in components && points.isNotEmpty()) {
                     val dao = DriveDatabase.getInstance(ctx).driveDao()
-                    val bm = bookmarks ?: try { dao.getBookmarks(drive.id) } catch (_: Exception) { emptyList() }
+                    val bm = bookmarks?.takeIf { snapshot.room == null && drive.endTime > 0L }
+                        ?: try { snapshot.bookmarks(dao) } catch (_: Exception) { emptyList() }
                     val lapSessions = try { dao.getLapSessionsForDrive(drive.id) } catch (_: Exception) { emptyList() }
                     val laps = lapSessions.flatMap { try { dao.getLaps(it.id) } catch (_: Exception) { emptyList() } }
                     val runs = try { dao.getRecentPerfRuns(50).filter { it.driveId == drive.id } } catch (_: Exception) { emptyList() }
@@ -281,10 +409,9 @@ object DiagnosticExporter {
                 // Knock events CSV (rc.4)
                 if (ExportComponent.DRIVE_CSV in components) {
                     val dao = DriveDatabase.getInstance(ctx).driveDao()
-                    val knockEvents = try { dao.getKnockEvents(drive.id) } catch (_: Exception) { emptyList() }
-                    if (knockEvents.isNotEmpty()) {
-                        addEntry("drive_knock_$ts.csv",
-                            DriveExportBuilder.buildKnockCsv(knockEvents).toByteArray(Charsets.UTF_8))
+                    val knockEvents = try { snapshot.research(dao) } catch (_: Exception) { emptyList() }
+                    DriveExportBuilder.buildKnockCsv(knockEvents).takeIf { it.isNotEmpty() }?.let { csv ->
+                        addEntry("drive_knock_$ts.csv", csv.toByteArray(Charsets.UTF_8))
                     }
                 }
 
@@ -321,7 +448,8 @@ object DiagnosticExporter {
                     addProbeFiles(zip)
                     // Event log (#252): positions only in a ZIP that holds this drive's route too, and only this drive's
                     val route = ExportComponent.DRIVE_GPX in components || ExportComponent.DRIVE_CSV in components
-                    entries += addEventLog(dir, zip, ts, keepPositionMs = if (route) driveSpanMs(drive) else null, exported)
+                    val positions = if (route) positionScope(snapshot) else null
+                    entries += addEventLog(dir, zip, ts, positions, exported)
                 }
 
                 // SLCAN log (separate toggle from diagnostics — can be large)
@@ -379,7 +507,9 @@ object DiagnosticExporter {
         ctx: Context,
         drives: List<Pair<DriveEntity, List<DrivePointEntity>>>,
         components: Set<ExportComponent> = ExportComponent.entries.toSet()
-    ) {
+    ) = shareSnapshots(ctx, drives.map { (drive, points) -> DriveSnapshot(drive, points) }, components)
+
+    private fun shareSnapshots(ctx: Context, drives: List<DriveSnapshot>, components: Set<ExportComponent>) {
         _exportProgress.value = ExportProgress.Packaging("Packaging ${drives.size} drives...")
         var partial: File? = null
         try {
@@ -397,7 +527,8 @@ object DiagnosticExporter {
                     entries += name to inferType(name)
                 }
 
-                drives.forEach { (drive, points) ->
+                drives.forEach { snapshot ->
+                    val (drive, points) = snapshot
                     val driveTs = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
                         .format(Date(drive.startTime))
                     val prefix = "drive_${drive.id}_$driveTs"
@@ -412,7 +543,7 @@ object DiagnosticExporter {
                     }
                     if (ExportComponent.PROFILE_JSON in components && points.isNotEmpty()) {
                         val dao = DriveDatabase.getInstance(ctx).driveDao()
-                        val bm = try { dao.getBookmarks(drive.id) } catch (_: Exception) { emptyList() }
+                        val bm = try { snapshot.bookmarks(dao) } catch (_: Exception) { emptyList() }
                         val lapSessions = try { dao.getLapSessionsForDrive(drive.id) } catch (_: Exception) { emptyList() }
                         val laps = lapSessions.flatMap { try { dao.getLaps(it.id) } catch (_: Exception) { emptyList() } }
                         val runs = try { dao.getRecentPerfRuns(50).filter { it.driveId == drive.id } } catch (_: Exception) { emptyList() }
@@ -422,10 +553,9 @@ object DiagnosticExporter {
                     // Knock events (rc.4)
                     if (ExportComponent.DRIVE_CSV in components) {
                         val dao = DriveDatabase.getInstance(ctx).driveDao()
-                        val knockEvents = try { dao.getKnockEvents(drive.id) } catch (_: Exception) { emptyList() }
-                        if (knockEvents.isNotEmpty()) {
-                            addEntry("${prefix}_knock.csv",
-                                DriveExportBuilder.buildKnockCsv(knockEvents).toByteArray(Charsets.UTF_8))
+                        val knockEvents = try { snapshot.research(dao) } catch (_: Exception) { emptyList() }
+                        DriveExportBuilder.buildKnockCsv(knockEvents).takeIf { it.isNotEmpty() }?.let { csv ->
+                            addEntry("${prefix}_knock.csv", csv.toByteArray(Charsets.UTF_8))
                         }
                     }
                 }
@@ -498,7 +628,7 @@ object DiagnosticExporter {
                 active = { app.driveRecorder.snapshotActiveDrive() },
                 latestSaved = {
                     val dao = app.driveDb.driveDao()
-                    dao.latestFinishedDrive()?.let { it to dao.getPoints(it.id) }
+                    dao.latestFinishedDrive()?.let { DriveSnapshot(it, dao.getPoints(it.id)) }
                 },
             )
         } catch (_: Exception) { null }
@@ -531,9 +661,9 @@ object DiagnosticExporter {
     internal suspend fun driveForExport(
         recording: Boolean,
         demo: Boolean,
-        active: suspend () -> Pair<DriveEntity, List<DrivePointEntity>>?,
-        latestSaved: suspend () -> Pair<DriveEntity, List<DrivePointEntity>>?,
-    ): Pair<DriveEntity, List<DrivePointEntity>>? = when {
+        active: suspend () -> DriveSnapshot?,
+        latestSaved: suspend () -> DriveSnapshot?,
+    ): DriveSnapshot? = when {
         recording -> active()
         demo -> null
         else -> latestSaved()
@@ -643,11 +773,10 @@ object DiagnosticExporter {
      * The event log's kept sessions (#252), oldest first, as `events_<ts>_s<n>.jsonl`, and `events_index_<ts>.json`, which
      * says for each its start, length and the gap since the one before. Each file is streamed ([EventLog.copy]). Nothing is
      * added in demo mode: the kept sessions are a real car's, and a demo export holds simulated data only. Returns the
-     * manifest's entries. [keepPositionMs]: the clock span of the drive whose route the ZIP holds; a line outside it,
-     * in any session, loses its position (null = every line does).
+     * manifest's entries. [positions] limits coordinates to the drive whose route the ZIP holds.
      */
     private fun addEventLog(
-        diagnosticsDir: File, zip: ZipOutputStream, ts: String, keepPositionMs: LongRange?, exported: MutableMap<File, Long>,
+        diagnosticsDir: File, zip: ZipOutputStream, ts: String, positions: EventLog.PositionScope?, exported: MutableMap<File, Long>,
     ): List<Pair<String, String>> {
         if (com.openrs.dash.demo.DemoMode.isActive) return emptyList()
         val listed = EventLog.sessionsForExport(diagnosticsDir)
@@ -661,7 +790,7 @@ object DiagnosticExporter {
             exported[s.file] = LogStorage.lastWriteMs(s.file)
             input.use {
                 zip.putNextEntry(ZipEntry(nameOf(s)))
-                EventLog.copy(s, it, zip, keepPositionMs)
+                EventLog.copy(s, it, zip, positions)
                 zip.closeEntry()
             }
             sessions += s
@@ -676,9 +805,14 @@ object DiagnosticExporter {
         return added
     }
 
-    /** A drive's span on the clock, start to end; a drive still being recorded has no end yet. */
-    internal fun driveSpanMs(drive: DriveEntity): LongRange =
-        drive.startTime..(drive.endTime.takeIf { it > 0L } ?: Long.MAX_VALUE)
+    private fun positionScope(snapshot: DriveSnapshot): EventLog.PositionScope? {
+        val (drive, points, endMs) = snapshot
+        if (drive.id <= 0 || endMs <= 0 || !DriveExportBuilder.hasRoute(drive, points)) return null
+        val start = drive.startTime
+        // Saved routes still exclude shared endpoints. Active routes also require the ordered log cutoffs.
+        val span = if (snapshot.cutoff != null) start..endMs else if (start < endMs) (start + 1) until endMs else return null
+        return EventLog.PositionScope(CarPosition.Owner(drive.id, start), span, snapshot.cutoff?.events, points)
+    }
 
     /** The manifest's `drive` values: the drive in a GARAGE export is the one being recorded, or the latest saved one. */
     const val DRIVE_RECORDING = "recording"
@@ -705,6 +839,8 @@ object DiagnosticExporter {
             arr.put(JSONObject().apply {
                 put("name", name)
                 put("type", type)
+                // #824: preserve the v2 table and filenames for research, without claiming ECU events.
+                if (type == "knock_csv") put("researchOnly", true)
             })
         }
         root.put("files", arr)

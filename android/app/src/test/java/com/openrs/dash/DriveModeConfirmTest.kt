@@ -86,11 +86,11 @@ class DriveModeConfirmTest {
         assertTrue(events().toString(), events().none { it.startsWith("FAILED") || it.startsWith("ACCEPTED") })
     }
 
-    @Test fun `no answer from the adapter and no report of the target - the same failure as before (#694)`() = runTest {
+    @Test fun `no answer from the adapter and no report of the target - unconfirmed with no retry (#252)`() = runTest {
         val car = Car(VehicleState(isConnected = true, driveMode = DriveMode.NORMAL))
         val sender = SilentSender()
         val r = runSilent(car, sender, DriveMode.SPORT, DriveMode.NORMAL)
-        assertEquals(DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(FirmwareFailure.NO_REPLY)), r)
+        assertEquals(DriveCommandResult.NoConfirmation, r)
         assertEquals(1, sender.calls)
         assertTrue(events().toString(), events().any { it.startsWith("NOT CONFIRMED — adapter gave no answer") })
     }
@@ -104,7 +104,7 @@ class DriveModeConfirmTest {
 
     @Test fun `a write that was not sent, or whose delivery is unknown, still fails at once (#694)`() = runTest {
         // Only "no answer" is watched: an unknown delivery closes the Bluetooth link, and no other link can confirm.
-        for (text in listOf(FirmwareFailure.NOT_SENT, FirmwareFailure.MAYBE_NOT_DELIVERED + " (GATT 133)")) {
+        for (text in listOf(FirmwareFailure.NOT_SENT, FirmwareFailure.MAYBE_NOT_DELIVERED + " (GATT 133)", FirmwareFailure.UNEXPECTED_REPLY)) {
             val car = Car(VehicleState(isConnected = true, driveMode = DriveMode.NORMAL))
             report(car, DriveMode.SPORT, testScheduler.currentTime + 4_100)   // a hand-picked mode must not read as this request's success
             val sender = object : FirmwareCommandSender {
@@ -114,7 +114,7 @@ class DriveModeConfirmTest {
             val at = testScheduler.currentTime
             val r = executeDriveModeChange(sender, DriveMode.SPORT, DriveMode.NORMAL, state = { car.vs }, connectionId = { car.link },
                 clock = { testScheduler.currentTime }, firmwareLabel = { "openRS_ test" })
-            assertEquals(DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(text)), r)
+            assertEquals(DriveCommandResult.Failed(FirmwareFailure.driveModeFailed(text), uncertain = text != FirmwareFailure.NOT_SENT), r)
             assertEquals("ended at once", at, testScheduler.currentTime)
         }
     }

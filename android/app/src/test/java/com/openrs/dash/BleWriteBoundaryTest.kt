@@ -116,7 +116,7 @@ class BleWriteBoundaryTest {
             val part = Part(attempts.size, text, partial.toString() + text, characteristic, writeType)
             attempts += part
             val action = act(part)
-            if (action == Act.Refuse) { partial.clear(); return false }
+            if (action == Act.Refuse) return false
             partial.append(text)
             if (part.line.endsWith("\r")) { partial.clear(); onLine(part.line) }
             if (action is Act.Status) scope.launch { delay(10); core.onWrite(action.gatt) }
@@ -352,7 +352,7 @@ class BleWriteBoundaryTest {
         assertEquals(listOf(l21.substring(0, 20), l21.substring(20)), g.parts)
     }
 
-    @Test fun `a cancelled writer between parts stays a cancellation - the tail isn't written, the next line goes whole`() = runTest {
+    @Test fun `a cancelled writer between parts stays a cancellation and retires the link`() = runTest {
         val g = rig(mtu = 23) { p -> if (p.index == 0) Act.Silent else ok }
         var thrown: Throwable? = null
         val job = launch { try { g.core.write(l21) } catch (e: Throwable) { thrown = e; throw e } }
@@ -361,11 +361,12 @@ class BleWriteBoundaryTest {
         assertTrue("$thrown", thrown is CancellationException)
         assertEquals(listOf(l21.substring(0, 20)), g.parts)
         g.core.onWrite(BleSetupPolicy.GATT_SUCCESS)               // its callback, after the writer left
-        assertEquals(WriteOutcome.SENT, g.core.write(l19))
-        assertEquals(listOf(l21.substring(0, 20), l19), g.parts)
+        assertNotSent("partial line retired", runCatching { g.core.write(l19) }.exceptionOrNull())
+        assertTrue(g.closed)
+        assertEquals(listOf(l21.substring(0, 20)), g.parts)
     }
 
-    @Test fun `a failed line leaves no state behind - the next line starts at its own first byte`() = runTest {
+    @Test fun `a refused head permits the next line but a refused tail retires the link`() = runTest {
         val refusedHead = rig(mtu = 23) { p -> if (p.index == 0) Act.Refuse else ok }
         runCatching { refusedHead.core.write(l21) }
         assertEquals(WriteOutcome.SENT, refusedHead.core.write(l22))
@@ -373,8 +374,9 @@ class BleWriteBoundaryTest {
 
         val refusedTail = rig(mtu = 23) { p -> if (p.index == 1) Act.Refuse else ok }
         runCatching { refusedTail.core.write(l21) }
-        assertEquals(WriteOutcome.SENT, refusedTail.core.write(l22))
-        assertEquals(listOf(l21.substring(0, 20), l21.substring(20), l22.substring(0, 20), l22.substring(20)), refusedTail.parts)
+        assertNotSent("partial line retired", runCatching { refusedTail.core.write(l22) }.exceptionOrNull())
+        assertTrue(refusedTail.closed)
+        assertEquals(listOf(l21.substring(0, 20), l21.substring(20)), refusedTail.parts)
     }
 
     // ── USB FEE1: 64 bytes, and what 65 would do ──────────────────────────────────────────────────────────────────────
@@ -467,6 +469,8 @@ class BleWriteBoundaryTest {
                     }
                 }
                 override suspend fun readLine() = core.readLine()
+                override suspend fun readReceivedLine() = core.readReceivedLine()
+                override suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit) = core.write(frame, beforeSubmit)
                 override suspend fun writeLine(frame: String) = core.writeLine(frame)
                 override suspend fun write(frame: String) = core.write(frame)          // as BleSlcanTransport does
                 override fun close() = core.close()
@@ -626,8 +630,8 @@ class BleWriteBoundaryTest {
         assertEquals(0, counted(DiagnosticLogger.WRITE_UNCERTAIN))
     }
 
-    @Test fun `MTU 23 poll - the second part refused is kept - later NRCs are charged to nobody`() = runTest {
-        // The head may have reached the adapter: a request whose delivery is unknown is never withdrawn (#248)
+    @Test fun `MTU 23 poll - the second part refused is uncertain and retires the incomplete link`() = runTest {
+        // The head may have reached the adapter: never withdraw or resend this uncertain command on the old link.
         val kr1 = lineOf(0x03EC)
         val link = connected(mtu = 23) { g ->
             g.answerPolls(kr23)
@@ -639,9 +643,10 @@ class BleWriteBoundaryTest {
         assertTrue("KR1 tried", heads > 0)
         assertEquals("each head gets one tail attempt, no retransmit", heads, tails)
         assertFalse(suppressed().toString(), 0x03ED in suppressed())
-        assertTrue(unattributed().toString(), unattributed().any { it.contains("still unanswered") && it.contains("03EC") })
+        assertTrue("the incomplete parser line is on a retired connection", link.first.closed)
+        assertEquals("nothing follows the refused tail on that connection", kr1, link.first.attempts.last().line)
+        assertEquals("no retry on the retired connection", 1, heads)
         assertTrue(counted(DiagnosticLogger.WRITE_UNCERTAIN) > 0)
-        assertEquals(0, counted(DiagnosticLogger.WRITE_NOT_SENT))
     }
 
     @Test fun `MTU 23 prober - GATT 13 on the first part of every probe completes DID by DID, each line once`() = runTest {
@@ -659,5 +664,66 @@ class BleWriteBoundaryTest {
             assertEquals(1, link.first.attempts.count { it.line == lineOf(did).substring(0, 20) })
             assertEquals(1, link.first.attempts.count { it.line == lineOf(did) })
         }
+    }
+
+    @Test fun cancelledIncompleteLineCannotPrefixTheNextCommand() = runTest {
+        val g = rig(mtu = 23) { p -> if (p.index == 0) Act.Silent else ok }
+        val lines = mutableListOf<String>()
+        g.onLine = { lines += it }
+        val job = launch { g.core.write(l22) }
+        runCurrent()
+        job.cancelAndJoin()
+        g.core.onWrite(BleSetupPolicy.GATT_SUCCESS)
+        val next = runCatching { g.core.write(at19) }
+        assertTrue("the old link must retire", g.closed)
+        assertTrue("no command may be submitted on that link", next.isFailure)
+        assertEquals(listOf(l22.take(20)), g.parts)
+        assertTrue("no concatenated parser line", lines.isEmpty())
+    }
+
+    @Test fun cancelledProbeCallbackCannotAnswerTheNextWrite() = runTest {
+        val g = rig(mtu = 247) { if (it.index == 0) Act.Silent else e133 }
+        val job = launch { g.core.write(l22) }
+        runCurrent()
+        job.cancelAndJoin()
+        backgroundScope.launch { delay(5); g.core.onWrite(BleSetupPolicy.GATT_SUCCESS) }
+        assertUncertain("second write has its own error", runCatching { g.core.write(l19) }.exceptionOrNull())
+        assertEquals(listOf(l22, l19), g.parts)
+    }
+
+    @Test fun missingCallbackAfterCancellationDoesNotAllowAnotherSubmission() = runTest {
+        val g = rig(mtu = 247) { if (it.index == 0) Act.Silent else ok }
+        val job = launch { g.core.write(l22) }
+        runCurrent()
+        job.cancelAndJoin()
+        assertNotSent("missing callback", runCatching { g.core.write(l19) }.exceptionOrNull())
+        assertTrue(g.closed)
+        assertEquals(listOf(l22), g.parts)
+    }
+
+    @Test fun repliesBetweenAttChunksCannotFinishARead() = runTest {
+        val link = connected(23) { g ->
+            g.act = { part ->
+                val early = when (part.line) {
+                    "t7E08031902FF0000000" -> "t7E88035902FF00000000"
+                    lineOf(0xABCD).take(20) -> "t7E880462ABCD11000000"
+                    else -> null
+                }
+                if (early != null) g.core.onNotify(pro.notify, "$early\r".toByteArray())
+                ok
+            }
+            g.onLine = { line ->
+                val reply = when (line) {
+                    "t7E08031902FF00000000\r" -> "t7E88075902FF01231C09"
+                    lineOf(0xABCD) -> "t7E880462ABCD22000000"
+                    else -> null
+                }
+                if (reply != null) g.core.onNotify(pro.notify, "$reply\r".toByteArray())
+            }
+        }
+        val scan = link.conn.performDtcScan(DtcScanner.MODULES.take(1))
+        val probe = link.conn.sendRawQuery(0x7E8, lineOf(0xABCD)) as com.openrs.dash.can.RawReply.Frame
+        assertEquals(7, scan.payloads.getValue("PCM").size)
+        assertEquals(0x22, probe.data[4].toInt())
     }
 }

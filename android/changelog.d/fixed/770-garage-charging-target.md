@@ -1,0 +1,1 @@
+- **GARAGE charging target** — The CAR card and Car detail now show a dash for CHG (PCM) until the PCM reports a valid charging target. A reported 0.00 V still appears, and only a previously reported value can be marked STALE. ([#770](https://github.com/klexical/openRS_/issues/770))

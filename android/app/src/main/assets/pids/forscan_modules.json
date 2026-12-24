@@ -2,7 +2,7 @@
   "version": 1,
   "source": "FORScan Extended PID List — Focus RS MK3",
   "total_pids": 1148,
-  "monitored_pids": 33,
+  "monitored_pids": 29,
   "modules": [
     {
       "id": "ABS",
@@ -3602,12 +3602,7 @@
           "name": "CAC_T",
           "description": "Charge Air Cooler Temperature",
           "unit": "°C",
-          "status": "monitored",
-          "did": "0x0461",
-          "bytes": 2,
-          "formula": "signed(A*256+B)/64.0",
-          "field": "chargeAirTempC",
-          "poll_group": "pcm_standard"
+          "status": "available"
         },
         {
           "name": "CAC_UR",
@@ -4348,7 +4343,12 @@
           "name": "IAT2",
           "description": "Intake Air Temperature 2",
           "unit": "°C",
-          "status": "available"
+          "status": "monitored",
+          "did": "0x03CA",
+          "bytes": 1,
+          "formula": "A-40",
+          "field": "manifoldChargeTempC",
+          "poll_group": "pcm_standard"
         },
         {
           "name": "IAT2_V",
@@ -4430,42 +4430,22 @@
         {
           "name": "KNK_CNTR_CYL1",
           "description": "Cylinder 1 Knock/Combustion Performance Counter",
-          "status": "monitored",
-          "did": "0x03EC",
-          "bytes": 2,
-          "formula": "signed(A*256+B)/-512.0",
-          "field": "ignCorrCyl1",
-          "poll_group": "pcm_standard"
+          "status": "available"
         },
         {
           "name": "KNK_CNTR_CYL2",
           "description": "Cylinder 2 Knock/Combustion Performance Counter",
-          "status": "monitored",
-          "did": "0x03ED",
-          "bytes": 2,
-          "formula": "signed(A*256+B)/-512.0",
-          "field": "ignCorrCyl2",
-          "poll_group": "pcm_standard"
+          "status": "available"
         },
         {
           "name": "KNK_CNTR_CYL3",
           "description": "Cylinder 3 Knock/Combustion Performance Counter",
-          "status": "monitored",
-          "did": "0x03EE",
-          "bytes": 2,
-          "formula": "signed(A*256+B)/-512.0",
-          "field": "ignCorrCyl3",
-          "poll_group": "pcm_standard"
+          "status": "available"
         },
         {
           "name": "KNK_CNTR_CYL4",
           "description": "Cylinder 4 Knock/Combustion Performance Counter",
-          "status": "monitored",
-          "did": "0x03EF",
-          "bytes": 2,
-          "formula": "signed(A*256+B)/-512.0",
-          "field": "ignCorrCyl4",
-          "poll_group": "pcm_standard"
+          "status": "available"
         },
         {
           "name": "KNK_RATE_LRND",
@@ -5725,8 +5705,8 @@
           "unit": "%",
           "status": "monitored",
           "did": "0x0462",
-          "bytes": 1,
-          "formula": "A*100.0/128.0",
+          "bytes": 2,
+          "formula": "(A*256+B)*100.0/32768.0",
           "field": "wgdcDesired",
           "poll_group": "pcm_standard"
         },

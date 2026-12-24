@@ -167,4 +167,16 @@ class FirmwareProbeLogTest {
         assertTrue(ev.toString(), ev.none { it.startsWith("Reply recognized") || it.startsWith("Not detected") })
         assertTrue("never claimed openRS_", seen.none { it.openRs })
     }
+
+    @Test fun `failed recovery is sanitized, still bounded, with no optimistic detection`() = runTest {
+        val adapter = Adapter(backgroundScope, answerProbe = 5, failProbe = 4)
+        val seen = run(adapter, 140)
+        val events = probeEvents()
+        assertEquals(5, adapter.probes)
+        assertTrue(events.toString(), events.any { it.contains("Recovery probe 1 of 3 write FAILED (Bluetooth") })
+        assertTrue(events.toString(), events.any { it.contains("Recovery probe 2 of 3 written") })
+        assertTrue(events.any { it.contains("late reply after the verdict") })
+        assertFalse(events.any { it.contains("secretid0001") || it.contains("AA:BB") })
+        assertEquals(1, seen.count { it.openRs })
+    }
 }

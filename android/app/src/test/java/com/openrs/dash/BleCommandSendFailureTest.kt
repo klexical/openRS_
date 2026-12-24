@@ -50,6 +50,10 @@ class BleCommandSendFailureTest {
 
     /** Fake GATT: poll / init writes succeed; `AT+FRS` writes behave per [frs]; OK answers `+FRS:OK`. */
     private inner class FakeGatt(val core: BleGattCore, val scope: CoroutineScope) : GattLink {
+        var beforeStackSubmission: () -> Unit = {}
+        var duringSubmission: () -> Unit = {}
+        var queueOnceMs = 0L
+        var periodicCan = true
         var frs = FrsWrite.OK
         var reply = "+FRS:OK"                                   // the adapter's answer to an acknowledged AT+FRS
         var replyAfterMs: Long? = 50L                            // how long after the write's acknowledgement; null = never
@@ -61,13 +65,20 @@ class BleCommandSendFailureTest {
         override fun writeCccd(service: UUID, characteristic: UUID, value: ByteArray): Boolean {
             scope.launch { delay(30); core.onDescriptorWrite(true, BleSetupPolicy.GATT_SUCCESS) }; return true
         }
-        override fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean {
+        override fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean =
+            writeWithBoundary(service, characteristic, value, writeType) {}
+        override fun writeWithBoundary(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int,
+                                       beforeSubmit: () -> Unit): Boolean {
             val text = String(value, Charsets.ISO_8859_1)
             if (!text.startsWith("AT+FRS")) {
+                beforeSubmit()
                 val status = slcanWriteStatus(text)
                 scope.launch { delay(10); core.onWrite(status) }
                 return true
             }
+            beforeStackSubmission()
+            beforeSubmit()
+            duringSubmission()
             frsWrites += text
             when (frs) {
                 FrsWrite.OK -> { val answer = reply; val after = replyAfterMs; scope.launch {
@@ -93,7 +104,7 @@ class BleCommandSendFailureTest {
     }
 
     /** A connected SlcanConnection (handshake done, transport published) over the fake BLE core. */
-    private fun TestScope.connected(frs: FrsWrite): Link {
+    private fun TestScope.connected(frs: FrsWrite, received: (com.openrs.dash.can.ReceivedFrame) -> Unit = {}): Link {
         val gatts = mutableListOf<FakeGatt>()
         val factory = {
             object : SlcanTransport {
@@ -108,11 +119,23 @@ class BleCommandSendFailureTest {
                     }
                     core.setup()
                     backgroundScope.launch {                            // CAN traffic while the link is open
-                        while (isActive && !g.closed) { core.onNotify(pro.notify, "t09080000C1FF617D0000\r".toByteArray()); delay(20) }
+                        while (isActive && !g.closed) {
+                            if (g.periodicCan) core.onNotify(pro.notify, "t09080000C1FF617D0000\r".toByteArray())
+                            delay(20)
+                        }
                     }
                 }
                 override suspend fun readLine() = core.readLine()
+                override suspend fun readReceivedLine() = core.readReceivedLine()
                 override suspend fun writeLine(frame: String) = core.writeLine(frame)
+                override suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit): com.openrs.dash.can.WriteOutcome {
+                    if (frame.startsWith("AT+FRS=")) {
+                        val queued = g.queueOnceMs
+                        g.queueOnceMs = 0L
+                        delay(queued)
+                    }
+                    return core.write(frame, beforeSubmit)
+                }
                 override fun close() = core.close()
                 override val label = "BLE fake"
                 override val stockFirmwareLabel = "fake"
@@ -122,7 +145,7 @@ class BleCommandSendFailureTest {
             transportFactory = factory, maxRetries = 3, rpmProvider = { 1_500.0 },
             ioDispatcher = StandardTestDispatcher(testScheduler), debugSink = {}, clock = { testScheduler.currentTime },
         )
-        backgroundScope.launch { conn.connectHybrid({}, { VehicleState() }).collect {} }
+        backgroundScope.launch { conn.connectHybrid({}, { VehicleState() }).collect { received(it) } }
         var waited = 0L
         while (conn.transport == null && waited < 10_000L) { advanceTimeBy(100L); waited += 100L }
         assertTrue("connected", conn.transport != null)
@@ -227,7 +250,7 @@ class BleCommandSendFailureTest {
         assertEquals("one AT+FRS, no correction", 1, link.frsWrites)
         assertTrue("link closed (#218)", link.first.closed)
         assertFalse(dmEvents().any { it.startsWith("ACCEPTED") || it.startsWith("CONFIRMED") || it.startsWith("Overshoot") })
-        assertTrue(dmEvents().any { it.startsWith("FAILED:") })
+        assertTrue(dmEvents().any { it.startsWith("NOT CONFIRMED:") })
     }
 
     @Test fun `drive mode - a refused or failed AT+FRS write is Failed`() = runTest {
@@ -433,5 +456,362 @@ class BleCommandSendFailureTest {
             clock = { testScheduler.currentTime }, supported = { true })
         assertTrue("$outcome", outcome is com.openrs.dash.can.StartStopCommand.Outcome.Confirmed)
         assertTrue("timed from its own write: $outcome", (outcome as com.openrs.dash.can.StartStopCommand.Outcome.Confirmed).afterMs < 2_500L)
+    }
+
+    @Test fun `control permission is checked again inside the BLE write lock`() = runTest {
+        val link = connected(FrsWrite.OK)
+        var checks = 0
+        val api = com.openrs.dash.can.LoggedCommandSender(BleFirmwareApi(link.conn),
+            com.openrs.dash.can.CommandPermit { ++checks == 1 })
+        assertTrue(api.setDriveMode(1).isFailure)
+        assertEquals(0, link.frsWrites)
+        assertEquals(2, checks)
+    }
+
+    private fun guarded(link: Link, valid: () -> Boolean = { true }) =
+        com.openrs.dash.can.LoggedCommandSender(BleFirmwareApi(link.conn), com.openrs.dash.can.CommandPermit(valid = valid))
+
+    @Test fun `a report during another GATT write cannot confirm a queued mode request`() = runTest {
+        val link = connected(FrsWrite.OK)
+        // The poll holds the actual GATT write mutex for 10 ms, outside the command queue.
+        backgroundScope.launch { link.conn.transport!!.writeLine("OPENRS?\r") }
+        advanceTimeBy(1)
+        backgroundScope.launch {
+            delay(2)
+            val d = com.openrs.dash.can.CanDecoder
+            car = car.copy(driveMode = DriveMode.DRIFT).markFresh("driveMode", d.MODE_RUN_PREV_TAG,
+                d.modeRunTag(DriveMode.DRIFT), now = testScheduler.currentTime)
+        }
+        val outcome = executeDriveModeChange(guarded(link), DriveMode.DRIFT, DriveMode.NORMAL, state = { car },
+            connectionId = { 1 }, clock = { testScheduler.currentTime }, firmwareLabel = { "test" })
+        assertEquals(1, link.frsWrites)
+        assertEquals(DriveCommandResult.NoConfirmation, outcome)
+    }
+
+    @Test fun `permission lost behind a GATT poll prevents the control write`() = runTest {
+        val link = connected(FrsWrite.OK)
+        var current = true
+        backgroundScope.launch { link.conn.transport!!.writeLine("OPENRS?\r") }
+        advanceTimeBy(1)
+        backgroundScope.launch { delay(2); current = false }
+        val result = guarded(link) { current }.setDriveMode(2)
+        assertEquals(0, link.frsWrites)
+        assertTrue(result.isFailure)
+    }
+
+    @Test fun `a GATT stack refusal does not open a mode attribution window`() = runTest {
+        val link = connected(FrsWrite.REFUSED)
+        val before = com.openrs.dash.can.DriveModeRequests.lastSentAtMs
+        val outcome = executeDriveModeChange(guarded(link), DriveMode.DRIFT, DriveMode.NORMAL, state = { car },
+            connectionId = { 1 }, clock = { testScheduler.currentTime }, firmwareLabel = { "test" })
+        assertTrue(outcome is DriveCommandResult.Failed)
+        assertEquals(before, com.openrs.dash.can.DriveModeRequests.lastSentAtMs)
+    }
+
+    @Test fun `losing the ESC state behind a poll prevents the queued write`() = runTest {
+        val link = connected(FrsWrite.OK)
+        backgroundScope.launch { link.conn.transport!!.writeLine("OPENRS?\r") }
+        advanceTimeBy(1)
+        backgroundScope.launch { delay(2); car = car.copy(escStatus = EscStatus.UNKNOWN) }
+        val result = EscCommand.execute(guarded(link), EscStatus.PARTIAL, { car },
+            connectionId = { 1 }, clock = { testScheduler.currentTime })
+        assertEquals(0, link.frsWrites)
+        assertEquals(EscCommand.Outcome.Refused, result)
+    }
+
+    @Test fun `dismissal between GATT submission and callback cannot feed the next command an old OK`() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.replyAfterMs = 3_000
+        val pending = launch { api.setDriveMode(1) }
+        advanceTimeBy(5)
+        assertEquals(1, link.frsWrites)
+        pending.cancel(); runCurrent()
+        advanceTimeBy(95)
+        link.first.reply = "+FRS:BUSY"
+        val result = api.setEscMode(1)
+        assertTrue(result.isFailure)
+        assertTrue(link.first.closed || result.exceptionOrNull() is com.openrs.dash.can.BusyException)
+    }
+
+    @Test fun `two mode reports buffered in BLE before the write cannot confirm that write`() = runTest {
+        val before = DiagnosticLogger.sessionClock
+        try {
+            var wall = 1_000_000L
+            DiagnosticLogger.sessionClock = { wall }
+            DiagnosticLogger.sessionStart("test", 0, prefs = null)
+            val times = mutableListOf<Long>()
+            val link = connected(FrsWrite.OK) { frame ->
+                if (frame.id == 0x1B0) {
+                    times += frame.atRelMs
+                    val decoder = com.openrs.dash.can.CanDecoder
+                    val decoded = requireNotNull(decoder.decode(frame.id, frame.data, car))
+                    car = decoder.stampFresh(frame.id, car, decoded, frame.receivedMs, frame.receivedNanos)
+                }
+            }
+            car = car.copy(driveMode = DriveMode.SPORT)
+            wall += 100
+            link.first.core.onNotify(pro.notify, "t1B080000000000000000\r".toByteArray())
+            wall += 50
+            link.first.core.onNotify(pro.notify, "t1B080000000000000000\r".toByteArray())
+            wall += 50
+            val submitted = wall
+            wall += 100 // the queued notifications will drain while the request is awaiting its ACK
+            val result = executeDriveModeChange(guarded(link), DriveMode.NORMAL, DriveMode.SPORT, state = { car },
+                connectionId = { 1 }, clock = { submitted }, firmwareLabel = { "test" })
+            assertEquals(1, link.frsWrites)
+            assertEquals(DriveMode.NORMAL, car.driveMode)
+            assertEquals(listOf(100L, 150L), times)
+            assertEquals(DriveCommandResult.NoConfirmation, result)
+        } finally { DiagnosticLogger.sessionClock = before }
+    }
+
+    @Test fun bufferedFrsReplyBeforeSubmissionCannotAnswerNewCommand() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.reply = "+FRS:BUSY"
+        // The callback enqueues the old response without giving the reader a turn.
+        link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray())
+        val result = api.setEscMode(1)
+        assertTrue("new command must receive its own BUSY: $result", result.exceptionOrNull() is com.openrs.dash.can.BusyException)
+        assertEquals(1, link.frsWrites)
+    }
+
+    @Test fun uncertainFrsWriteCannotAnswerNextRequest() = runTest {
+        val link = connected(FrsWrite.CALLBACK_FAILS)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        assertTrue(api.setDriveMode(1).isFailure)
+        link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray())
+        link.first.frs = FrsWrite.OK
+        link.first.reply = "+FRS:BUSY"
+        val next = api.setEscMode(1)
+        assertTrue("uncertain old request must not acknowledge the next: $next", next.isFailure)
+    }
+
+    @Test fun oldAttemptFrsReplyCannotAnswerNewCommand() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn)
+        link.first.reply = "+FRS:BUSY"
+        // A delayed dispatch belonging to a different attempt, even with a newer timestamp.
+        link.first.duringSubmission = {
+            link.conn.commandResponseChannel.trySend(SlcanConnection.FirmwareReply(
+                "+FRS:OK", System.nanoTime(), requireNotNull(link.conn.transport), link.conn.frameAttempt - 1,
+                android.os.SystemClock.elapsedRealtimeNanos()))
+        }
+        val result = api.setDriveMode(1)
+        assertTrue("the old attempt must not answer this command: $result", result.exceptionOrNull() is com.openrs.dash.can.BusyException)
+    }
+
+    @Test fun queuedFirmwareCommandGetsItsFullLateReplyWindow() = runTest {
+        val link = connected(FrsWrite.OK)
+        val api = BleFirmwareApi(link.conn, clock = { testScheduler.currentTime })
+        link.first.queueOnceMs = 1_500L
+        link.first.replyAfterMs = null
+        val expectedSubmission = testScheduler.currentTime + 1_500L
+        assertEquals(com.openrs.dash.can.FirmwareFailure.NO_REPLY, api.setDriveMode(1).exceptionOrNull()?.message)
+        link.first.replyAfterMs = 50L
+        assertTrue(api.setEscMode(1).isSuccess)
+        assertTrue(testScheduler.currentTime - expectedSubmission >= BleFirmwareApi.LATE_ANSWER_MS)
+    }
+
+    @Test fun switchFlipBufferedInsideGattBeforeAcceptanceCannotConfirm() = runTest {
+        val before = DiagnosticLogger.sessionClock
+        try {
+            DiagnosticLogger.sessionClock = { 1_000_000L + testScheduler.currentTime }
+            val link = connected(FrsWrite.OK) { frame ->
+                if (frame.id == 0x2D8) {
+                    val decoder = com.openrs.dash.can.CanDecoder
+                    val decoded = requireNotNull(decoder.decode(frame.id, frame.data, car))
+                    car = decoder.stampFresh(frame.id, car, decoded, frame.receivedMs, frame.receivedNanos)
+                }
+            }
+            car = car.copy(startStop = com.openrs.dash.data.StartStop(latched = false),
+                fieldLastUpdateMs = mapOf(com.openrs.dash.data.StartStop.TAG to DiagnosticLogger.sessionClock()))
+            link.first.duringSubmission = {
+                link.first.core.onNotify(pro.notify, "t2D888000000000000000\r".toByteArray())
+            }
+            val result = com.openrs.dash.can.StartStopCommand.execute(guarded(link), false, { car },
+                connectionId = { 1 }, clock = { DiagnosticLogger.sessionClock() }, supported = { true })
+            assertEquals(1, link.frsWrites)
+            assertEquals(true, car.startStop.latched)
+            assertTrue("$result", result is com.openrs.dash.can.StartStopCommand.Outcome.NotConfirmed)
+        } finally { DiagnosticLogger.sessionClock = before }
+    }
+    @Test fun preStackReplyCannotOwnFirmwareCommand() = runTest {
+        val link = connected(FrsWrite.OK)
+        link.first.reply = "+FRS:BUSY"
+        link.first.beforeStackSubmission = {
+            link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray())
+        }
+        val reply = BleFirmwareApi(link.conn).setEscMode(1)
+        assertTrue("$reply", reply.exceptionOrNull() is com.openrs.dash.can.BusyException)
+        assertEquals(1, link.frsWrites)
+    }
+
+    @Test fun bookkeepingClockCannotMoveReplyOwnershipAheadOfSubmission() = runTest {
+        val link = connected(FrsWrite.OK)
+        link.first.reply = "+FRS:BUSY"
+        var injected = false
+        val reply = BleFirmwareApi(link.conn, clock = {
+            if (!injected) {
+                injected = true
+                link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray())
+            }
+            testScheduler.currentTime
+        }).setEscMode(1)
+        assertTrue("$reply", reply.exceptionOrNull() is com.openrs.dash.can.BusyException)
+        assertEquals(1, link.frsWrites)
+    }
+
+    @Test fun genuineReplyInsideStackSubmissionBeforeAcknowledgmentIsAccepted() = runTest {
+        val link = connected(FrsWrite.OK)
+        link.first.replyAfterMs = null
+        link.first.duringSubmission = {
+            link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray())
+        }
+        assertTrue(BleFirmwareApi(link.conn).setEscMode(1).isSuccess)
+        assertEquals(1, link.frsWrites)
+    }
+
+    @Test fun incompleteOldReplyCannotOwnNewCommand() = runTest {
+        val link = connected(FrsWrite.OK)
+        link.first.reply = "+FRS:BUSY"
+        link.first.periodicCan = false // Do not interleave another CAN line between two fragments of this one.
+        link.first.core.onNotify(pro.notify, "+FRS:OK".toByteArray())
+        link.first.duringSubmission = { link.first.core.onNotify(pro.notify, "\r".toByteArray()) }
+        val reply = BleFirmwareApi(link.conn).setEscMode(1)
+        assertTrue("$reply", reply.exceptionOrNull() is com.openrs.dash.can.BusyException)
+        assertEquals(1, link.frsWrites)
+    }
+
+    @Test fun splitSwitchFrameBeginningBeforeCommandCannotConfirm() = runTest {
+        val before = DiagnosticLogger.sessionClock
+        try {
+            DiagnosticLogger.sessionClock = { 1_000_000L + testScheduler.currentTime }
+            val link = connected(FrsWrite.OK) { frame ->
+                if (frame.id == 0x2D8) {
+                    val decoder = com.openrs.dash.can.CanDecoder
+                    val decoded = requireNotNull(decoder.decode(frame.id, frame.data, car))
+                    car = decoder.stampFresh(frame.id, car, decoded, frame.receivedMs, frame.receivedNanos)
+                }
+            }
+            car = car.copy(startStop = com.openrs.dash.data.StartStop(latched = false),
+                fieldLastUpdateMs = mapOf(com.openrs.dash.data.StartStop.TAG to DiagnosticLogger.sessionClock()))
+            link.first.periodicCan = false
+            val frame = "t2D888000000000000000\r"
+            link.first.core.onNotify(pro.notify, frame.take(20).toByteArray())
+            link.first.duringSubmission = {
+                // Finish after the stack returned accepted, but before the command ACK.
+                backgroundScope.launch { delay(1); link.first.core.onNotify(pro.notify, frame.drop(20).toByteArray()) }
+            }
+            val result = com.openrs.dash.can.StartStopCommand.execute(guarded(link), false, { car },
+                connectionId = { 1 }, clock = { DiagnosticLogger.sessionClock() }, supported = { true })
+            assertEquals(1, link.frsWrites)
+            assertEquals(true, car.startStop.latched)
+            assertTrue("$result", result is com.openrs.dash.can.StartStopCommand.Outcome.NotConfirmed)
+        } finally { DiagnosticLogger.sessionClock = before }
+    }
+
+
+    @Test fun losingEscDuringCharacteristicPreparationRefusesTheWrite() = runTest {
+        val link = connected(FrsWrite.OK)
+        assertEquals(EscStatus.ON, car.escStatus)
+        link.first.beforeStackSubmission = { car = car.copy(escStatus = EscStatus.UNKNOWN) }
+        val outcome = EscCommand.execute(guarded(link), EscStatus.PARTIAL, { car },
+            connectionId = { 1 }, clock = { testScheduler.currentTime })
+        assertEquals(EscStatus.UNKNOWN, car.escStatus)
+        assertEquals(0, link.frsWrites)
+        assertEquals(EscCommand.Outcome.Refused, outcome)
+    }
+
+    @Test fun cancellationDuringCharacteristicPreparationPreventsSubmission() = runTest {
+        val link = connected(FrsWrite.OK)
+        lateinit var request: kotlinx.coroutines.Job
+        request = launch { guarded(link).setDriveMode(1) }
+        link.first.beforeStackSubmission = { request.cancel() }
+        request.join()
+        assertTrue(request.isCancelled)
+        assertEquals(0, link.frsWrites)
+    }
+
+    @Test fun validThroughPreparationStillAcceptsOneSynchronousReply() = runTest {
+        val link = connected(FrsWrite.OK)
+        link.first.replyAfterMs = null
+        link.first.duringSubmission = { link.first.core.onNotify(pro.notify, "+FRS:OK\r".toByteArray()) }
+        assertTrue(guarded(link).setDriveMode(1).isSuccess)
+        assertEquals(1, link.frsWrites)
+    }
+
+    /** Invoked with the tile's controlled Android elapsed clock and this fake GATT writer. */
+    internal fun expireQueuedSwitch(
+        beforeQueue: VehicleState, wall: () -> Long, atStack: Boolean = false, expire: () -> Unit,
+    ) = runTest {
+        session()
+        val link = connected(FrsWrite.OK)
+        if (atStack) {
+            link.first.beforeStackSubmission = expire
+        } else {
+            backgroundScope.launch { link.conn.transport!!.writeLine("OPENRS?\r") }
+            advanceTimeBy(1)
+            backgroundScope.launch { delay(2); expire() }
+        }
+        val requestAt = testScheduler.currentTime
+        val outcome = com.openrs.dash.can.StartStopCommand.execute(guarded(link), false, { beforeQueue },
+            connectionId = { 1 }, clock = { wall() + (testScheduler.currentTime - requestAt) }, supported = { true })
+        assertEquals(0, link.frsWrites)
+        assertEquals(com.openrs.dash.can.StartStopCommand.Outcome.Refused, outcome)
+    }
+
+    /** A real notification and a later GATT completion. Only the fake stack and the two clocks are controlled. */
+    internal fun watchDelayedAnswer(
+        mode: Boolean, sleepBeforeOk: Boolean, sleepMs: Long, shouldConfirm: Boolean,
+        matchAfterMs: Long = 0, logged: Boolean = true, fragmented: Boolean = false,
+    ) = runTest {
+        session()
+        val link = connected(FrsWrite.OK)
+        link.first.replyAfterMs = null
+        val at = testScheduler.currentTime
+        val start = android.os.SystemClock.elapsedRealtimeNanos()
+        var delivered = false
+        fun suspendPhone() = org.robolectric.shadows.ShadowSystemClock.simulateDeepSleep(java.time.Duration.ofMillis(sleepMs))
+        link.first.duringSubmission = {
+            // The core's write callback is scheduled for +10 ms. Both actions precede that callback.
+            backgroundScope.launch {
+                delay(1)
+                if (sleepBeforeOk) suspendPhone()
+                fun notify(text: String) = link.first.core.onNotify(pro.notify, text.toByteArray())
+                notify(if (fragmented) "+FR" else "+FRS:OK\r")
+                delay(1)
+                if (!sleepBeforeOk) suspendPhone()
+                if (fragmented) notify("S:OK\r")
+                delivered = true
+            }
+        }
+        val api: com.openrs.dash.can.FirmwareCommandSender = if (logged) guarded(link) else BleFirmwareApi(link.conn)
+        val decoder = com.openrs.dash.can.CanDecoder
+        fun wall() = 100_000L + testScheduler.currentTime - at
+        fun current(): VehicleState {
+            val match = delivered && testScheduler.currentTime - at >= 10L + matchAfterMs
+            val frame = checkNotNull(decoder.decode(0x2D8, byteArrayOf(if (match) 0x80.toByte() else 0, 0), car))
+            val live = decoder.stampFresh(0x2D8, car, frame, wall(), System.nanoTime(),
+                android.os.SystemClock.elapsedRealtimeNanos())
+            if (!mode || !match) return live
+            val pair = System.nanoTime()
+            return live.copy(driveMode = DriveMode.SPORT, controlReceipts = live.controlReceipts.copy(
+                mode = pair + 2, previousMode = pair + 1, resolvedPair = pair))
+                .markFresh(decoder.modeRunTag(DriveMode.SPORT), "driveMode", decoder.MODE_RUN_PREV_TAG,
+                    decoder.MODE_RESOLVED_PAIR_TAG, now = wall())
+        }
+        val outcome: Any = if (mode) executeDriveModeChange(api, DriveMode.SPORT, DriveMode.NORMAL,
+            ::current, { 1 }, ::wall, { "test" })
+        else com.openrs.dash.can.StartStopCommand.execute(api, false, ::current, { 1 }, ::wall, supported = { true })
+        assertTrue(delivered)
+        assertEquals(1, link.frsWrites)
+        assertTrue(android.os.SystemClock.elapsedRealtimeNanos() - start >= sleepMs * 1_000_000L)
+        if (mode && !sleepBeforeOk && shouldConfirm)
+            assertTrue("the settle period has already elapsed", testScheduler.currentTime - at < 500L)
+        if (mode) assertEquals(if (shouldConfirm) DriveCommandResult.Success else DriveCommandResult.NoConfirmation, outcome)
+        else if (shouldConfirm) assertTrue("$outcome", outcome is com.openrs.dash.can.StartStopCommand.Outcome.Confirmed)
+        else assertTrue("$outcome", outcome is com.openrs.dash.can.StartStopCommand.Outcome.NotConfirmed)
     }
 }

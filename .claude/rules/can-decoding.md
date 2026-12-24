@@ -14,7 +14,7 @@ paths:
 ---
 # openRS_ Known Gotchas — CAN decoding and VehicleState
 
-- `0x340` is PCMmsg17 (PCM ambient temp), **NOT** a TPMS broadcast — TPMS only via BCM Mode 22 DIDs 0x2813/14/15/16
+- `0x340` is PCMmsg17 (PCM ambient temp), **NOT** a TPMS broadcast — TPMS comes from BCM Mode 22. See [the wheel, ID and last-sensor DIDs](../../android/docs/pid-reference.md#tpms--bcm-mode-22-current-method-v116).
 - Drive mode needs **both** `0x1B0` (nibble) **AND** `0x420` (bytes 6-7) — `0x1B0` alone cannot distinguish Sport from Track. **Polarity: bit0=0→Sport (0xCC), bit0=1→Track (0xCD).** Button cycle order: Normal→Sport→Track→Drift
 - Skip `0x1B0` frames where byte4 ≠ 0 (button-event transition frames; steady-state has byte4 == 0)
 - `0x230` (gear) and `0x3C0` (battery voltage) do **NOT** broadcast on this car — the PCM's polled DID 0x0304 is the charging system's target, not the battery's voltage (#365). Gear is estimated from RPM/speed in `VehicleState.derivedGear`
@@ -43,7 +43,7 @@ paths:
   "unidentified"; it is cleared at every new connection. Byte 0 is in no field: the decode trace prints it raw from the
   frame. Byte 7's other bits and byte 0's bit 2 are not identified (#328)
 - **Fuel level 0.0 or below is not yet received (#523)** — `VehicleState.fuelLevelPct` defaults to 0.0, not a sentinel,
-  so a stored point taken before the first 0x380 frame holds 0.0 (and `DrivePointEntity`'s own default is −1.0). A level
+  older points may hold 0.0. New points without a current 0x380 use −1.0. A level
   at or below 0 is no reading everywhere: DRIVE's and TRIP's FUEL cells (`fuelLevelPct > 0`), `FuelUsed.measurable` /
   `litres`, and the drive exports, which write it as an empty field or leave the GPX element out
   (`DriveExportBuilder`, `DriveExportBuilderTest`). This is the area rule `CODING_STANDARDS.md`'s "a decoded 0 is a

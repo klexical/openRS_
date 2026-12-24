@@ -82,6 +82,8 @@ class LapRecreationTest {
 
     private fun deliver(f: LapReplay.Fix, timeBase: Long): String {
         val logged = lapLines().size
+        // Keep the replayed age, with acquisition after the current recording interval opened.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(f.ageMs + 1L))
         val loc = Location("fused").apply {
             latitude = f.lat; longitude = f.lng
             f.bearing?.let { bearing = it }
@@ -89,6 +91,7 @@ class LapRecreationTest {
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos() - f.ageMs * 1_000_000L
         }
         val points = rec.driveState.value.totalPointCount
+        vs.value = vs.value.markFresh("speedKph")
         gps.current!!.trySend(loc)
         // A timer without a line answers NO_LINE, which the recorder doesn't log — wait for the recorded point instead
         check(waitUntil { rec.driveState.value.totalPointCount == points + 1 }) { "fix ${f.n} not handled" }

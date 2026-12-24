@@ -19,12 +19,6 @@ import com.openrs.dash.data.VehicleState
  */
 object ObdResponseParser {
 
-    /**
-     * PCM DID 0x0462, wastegate duty cycle: data byte 4 × 100 / 128 %. The PCM answers two data bytes (#528); only the
-     * first is read. The one decode for the live poll and the DTC freeze frame (FreezeFrameParser), WgdcDecodeTest.
-     */
-    fun wgdcPercent(b4: Int): Double = b4 * 100.0 / 128.0
-
     private const val TAG = "OBD"
 
     private fun logMalformed(module: String, reason: String) {
@@ -53,7 +47,7 @@ object ObdResponseParser {
     /** The stoichiometric ratio both AFR readings are scaled on (0xF434 measured, 0xF444 commanded). */
     const val STOICH_AFR = 14.7
 
-    /** A tyre pressure the app takes as a reading, on every TPMS reply path: 5 to 70 psi. */
+    /** The pressure plausibility check for both types of TPMS report (5 to 70 psi). */
     internal fun plausibleTyrePsi(psi: Double): Boolean = psi in 5.0..70.0
 
     /** A decoder read a data byte its reply doesn't carry — nothing is updated (no value, no freshness stamp). */
@@ -63,6 +57,10 @@ object ObdResponseParser {
         data: ByteArray,
         currentState: VehicleState,
         onObdUpdate: (VehicleState) -> Unit
+    ) = parseBcmResponseAt(data, currentState, System.currentTimeMillis(), onObdUpdate)
+
+    internal fun parseBcmResponseAt(
+        data: ByteArray, currentState: VehicleState, nowMs: Long, onObdUpdate: (VehicleState) -> Unit,
     ) {
         if (data.size < 5) { logShort("BCM", data); return }
         if ((data[1].toInt() and 0xFF) != 0x62) return
@@ -75,13 +73,13 @@ object ObdResponseParser {
                 val km = ((b4 shl 16) or
                          ((data[5].toInt() and 0xFF) shl 8) or
                           (data[6].toInt() and 0xFF)).toLong()
-                onObdUpdate(currentState.copy(odometerKm = km).markFresh("odometerKm"))
+                onObdUpdate(currentState.copy(odometerKm = km).markFresh("odometerKm", now = nowMs))
             }
-            0x4028 -> onObdUpdate(currentState.copy(batterySoc = b4.toDouble()).markFresh("batterySoc"))
-            0x4029 -> onObdUpdate(currentState.copy(batteryTempC = (b4 - 40).toDouble()).markFresh("batteryTempC"))
+            0x4028 -> onObdUpdate(currentState.copy(batterySoc = b4.toDouble()).markFresh("batterySoc", now = nowMs))
+            0x4029 -> onObdUpdate(currentState.copy(batteryTempC = (b4 - 40).toDouble()).markFresh("batteryTempC", now = nowMs))
             // Cabin temp: A − 40 °C. Evidence: documentation, not yet checked on the car (#830)
-            0xDD04 -> onObdUpdate(currentState.copy(cabinTempC = (b4 - 40).toDouble()).markFresh("cabinTempC"))
-            0x411D -> onObdUpdate(currentState.copy(batteryChargingVoltageDesired = b4 * 0.1).markFresh("batteryChargingVoltageDesired"))
+            0xDD04 -> onObdUpdate(currentState.copy(cabinTempC = (b4 - 40).toDouble()).markFresh("cabinTempC", now = nowMs))
+            0x411D -> onObdUpdate(currentState.copy(batteryChargingVoltageDesired = b4 * 0.1).markFresh("batteryChargingVoltageDesired", now = nowMs))
             // Battery current: ((A*256+B)/16) − 512 amps; signed (+ charging, − discharging). Evidence: documentation, not yet
             // checked on the car (#830)
             0x4090 -> {
@@ -89,37 +87,37 @@ object ObdResponseParser {
                 val b5 = data[5].toInt() and 0xFF
                 onObdUpdate(currentState.copy(
                     batteryCurrentA = ((b4 * 256 + b5) / 16.0) - 512.0
-                ).markFresh("batteryCurrentA"))
+                ).markFresh("batteryCurrentA", now = nowMs))
             }
-            // TPMS: PSI = ((256*A)+B) / 20 — the same formula as the 0x280B last-sensor reply. The old
-            // ((raw / 3) + 22/3) × 0.145 had no source in the repository; at 25–40 psi it differs from /20 by under 0.3 psi.
-            // The two replies' raw bytes can still differ for the same tyre (captured, #525), so both writing tirePress*
-            // still steps the value; which source to keep waits on a gauge reading (#525). Evidence for /20: documentation
+            // Only the four wheel DIDs set pressure and its receipt time. The 0x280B raw word can
+            // disagree at the same scale (#525). See android/docs/pid-reference.md for the /20 psi scale.
             0x2813, 0x2814, 0x2816, 0x2815 -> {
-                if (avail < 2) return
+                if (avail != 2) {
+                    logMalformed("BCM", "unexpected wheel pressure length ($avail)")
+                    return
+                }
                 val b5 = data[5].toInt() and 0xFF
                 val psi = (b4 * 256 + b5) / 20.0
                 if (!plausibleTyrePsi(psi)) return
-                val now = System.currentTimeMillis()
                 onObdUpdate(when (did) {
-                    0x2813 -> currentState.copy(tirePressLF = psi, tpmsLastUpdate = now).markFresh("tirePressLF")
-                    0x2814 -> currentState.copy(tirePressRF = psi, tpmsLastUpdate = now).markFresh("tirePressRF")
-                    0x2816 -> currentState.copy(tirePressLR = psi, tpmsLastUpdate = now).markFresh("tirePressLR")
-                    else   -> currentState.copy(tirePressRR = psi, tpmsLastUpdate = now).markFresh("tirePressRR")
+                    0x2813 -> currentState.copy(tirePressLF = psi, tpmsLastUpdate = nowMs).markFresh("tirePressLF", "tpmsLastUpdate", now = nowMs)
+                    0x2814 -> currentState.copy(tirePressRF = psi, tpmsLastUpdate = nowMs).markFresh("tirePressRF", "tpmsLastUpdate", now = nowMs)
+                    0x2816 -> currentState.copy(tirePressLR = psi, tpmsLastUpdate = nowMs).markFresh("tirePressLR", "tpmsLastUpdate", now = nowMs)
+                    else   -> currentState.copy(tirePressRR = psi, tpmsLastUpdate = nowMs).markFresh("tirePressRR", "tpmsLastUpdate", now = nowMs)
                 })
             }
             // TPMS sensor IDs — 4-byte ID per tire position; re-read while a position is unmapped (#518, TpmsIdReads)
             0x280F, 0x2810, 0x2811, 0x2812 -> {
-                if (avail < 4) return
+                if (avail != 4) return
                 val sensorId = ((b4.toLong() shl 24) or
                     ((data[5].toInt() and 0xFF).toLong() shl 16) or
                     ((data[6].toInt() and 0xFF).toLong() shl 8) or
                     (data[7].toInt() and 0xFF).toLong())
                 onObdUpdate(when (did) {
-                    0x280F -> currentState.copy(tpmsSensorIdLF = sensorId)
-                    0x2810 -> currentState.copy(tpmsSensorIdRF = sensorId)
-                    0x2811 -> currentState.copy(tpmsSensorIdRR = sensorId)
-                    else   -> currentState.copy(tpmsSensorIdLR = sensorId)
+                    0x280F -> currentState.copy(tpmsSensorIdLF = sensorId).markFresh("tpmsSensorIdLF", now = nowMs)
+                    0x2810 -> currentState.copy(tpmsSensorIdRF = sensorId).markFresh("tpmsSensorIdRF", now = nowMs)
+                    0x2811 -> currentState.copy(tpmsSensorIdRR = sensorId).markFresh("tpmsSensorIdRR", now = nowMs)
+                    else   -> currentState.copy(tpmsSensorIdLR = sensorId).markFresh("tpmsSensorIdLR", now = nowMs)
                 })
             }
         }
@@ -133,29 +131,35 @@ object ObdResponseParser {
      *
      * The 4-byte sensor ID is matched against the stored per-tire IDs from
      * 0x280F-0x2812 to determine which tire position the data belongs to.
-     * Pressure formula: (A*256+B) / 20  PSI
+     * The pressure word still qualifies the report and remains in masked diagnostic captures.
+     * Only the matched temperature is published. A sensor report cannot refresh pressure (#525).
      * Temperature formula: raw - 40  °C
      *
-     * Status byte: values < 6 indicate cached/stale data (discarded).
-     * Live readings have status >= 6. See github.com/klexical/openRS_/issues/119.
+     * Keep the status filter from #119. A passing status does not date the radio sample.
+     * The RS captures declare 12 bytes. TPM_L_SR_CS names a checksum with no verified algorithm.
+     * See the TPMS section of android/docs/pid-reference.md.
      */
     fun parseBcmReassembled(
         payload: ByteArray,
         currentState: VehicleState,
         onObdUpdate: (VehicleState) -> Unit
+    ) = parseBcmReassembledAt(payload, currentState, System.currentTimeMillis(), onObdUpdate)
+
+    internal fun parseBcmReassembledAt(
+        payload: ByteArray, currentState: VehicleState, nowMs: Long, onObdUpdate: (VehicleState) -> Unit,
     ) {
         if (payload.size < 4) return
         if ((payload[0].toInt() and 0xFF) != 0x62) return
         val did = ((payload[1].toInt() and 0xFF) shl 8) or (payload[2].toInt() and 0xFF)
         when (did) {
             0x280B -> {
-                if (payload.size < 11) {
-                    logMalformed("BCM-MF", "0x280B too short (${payload.size} < 11)")
+                if (payload.size != 12) {
+                    logMalformed("BCM-MF", "unexpected 0x280B length (${payload.size})")
                     return
                 }
                 val status = payload[10].toInt() and 0xFF
                 if (status < 6) {
-                    Log.d(TAG, "0x280B status=$status (stale/cached), discarding")
+                    Log.d(TAG, "0x280B status=$status below cutoff, discarding")
                     return
                 }
                 val sensorId = ((payload[3].toInt() and 0xFF).toLong() shl 24) or
@@ -172,23 +176,19 @@ object ObdResponseParser {
                 if (tempC > 120) return
 
                 val s = currentState
-                val now = System.currentTimeMillis()
-                val updated = when (sensorId) {
-                    s.tpmsSensorIdLF -> s.copy(tireTempLF = tempC, tirePressLF = psi, tpmsLastUpdate = now)
-                        .markFresh("tireTempLF", "tirePressLF")
-                    s.tpmsSensorIdRF -> s.copy(tireTempRF = tempC, tirePressRF = psi, tpmsLastUpdate = now)
-                        .markFresh("tireTempRF", "tirePressRF")
-                    s.tpmsSensorIdRR -> s.copy(tireTempRR = tempC, tirePressRR = psi, tpmsLastUpdate = now)
-                        .markFresh("tireTempRR", "tirePressRR")
-                    s.tpmsSensorIdLR -> s.copy(tireTempLR = tempC, tirePressLR = psi, tpmsLastUpdate = now)
-                        .markFresh("tireTempLR", "tirePressLR")
-                    else -> {
-                        // The ID is a vehicle identifier: never printed to logcat (#518, TpmsSensorIdLogRedactionTest)
-                        Log.d(TAG, "0x280B report from an unmapped sensor, dropped")
-                        null
-                    }
+                if (!s.hasUniqueTpmsSensor(sensorId)) {
+                    // Never print the ID, even in a rejected reply (#518).
+                    Log.d(TAG, "0x280B report without a unique wheel, dropped")
+                    return
                 }
-                if (updated != null) onObdUpdate(updated)
+                val updated = when (sensorId) {
+                    s.tpmsSensorIdLF -> s.copy(tireTempLF = tempC).markFresh("tireTempLF", now = nowMs)
+                    s.tpmsSensorIdRF -> s.copy(tireTempRF = tempC).markFresh("tireTempRF", now = nowMs)
+                    s.tpmsSensorIdRR -> s.copy(tireTempRR = tempC).markFresh("tireTempRR", now = nowMs)
+                    s.tpmsSensorIdLR -> s.copy(tireTempLR = tempC).markFresh("tireTempLR", now = nowMs)
+                    else -> return
+                }
+                onObdUpdate(updated)
             }
         }
     }
@@ -202,6 +202,10 @@ object ObdResponseParser {
         data: ByteArray,
         currentState: VehicleState,
         onObdUpdate: (VehicleState) -> Unit
+    ) = parseAwdResponseAt(data, currentState, System.currentTimeMillis(), onObdUpdate)
+
+    internal fun parseAwdResponseAt(
+        data: ByteArray, currentState: VehicleState, nowMs: Long, onObdUpdate: (VehicleState) -> Unit,
     ) {
         if (data.size < 5) { logShort("AWD", data); return }
         if ((data[1].toInt() and 0xFF) != 0x62) return
@@ -213,33 +217,33 @@ object ObdResponseParser {
         val b5 by lazy(LazyThreadSafetyMode.NONE) { b5OrNull ?: throw ShortReply() }
         try {
             when (did) {
-                0x1E8A -> onObdUpdate(currentState.copy(rduTempC = (b4 - 40).toDouble()).markFresh("rduTempC"))
-                0x1E8B -> onObdUpdate(currentState.copy(awdClutchTempL = (b4 - 40).toDouble()).markFresh("awdClutchTempL"))
-                0x1E8C -> onObdUpdate(currentState.copy(awdClutchTempR = (b4 - 40).toDouble()).markFresh("awdClutchTempR"))
-                0x1E90 -> onObdUpdate(currentState.copy(awdReqTorqueL = ((b4 shl 8) or b5).toDouble()).markFresh("awdReqTorqueL"))
-                0x1E91 -> onObdUpdate(currentState.copy(awdReqTorqueR = ((b4 shl 8) or b5).toDouble()).markFresh("awdReqTorqueR"))
-                0x1E92 -> onObdUpdate(currentState.copy(awdDmdPressure = ((b4 shl 8) or b5).toDouble()).markFresh("awdDmdPressure"))
-                0x1E93 -> onObdUpdate(currentState.copy(awdPumpCurrent = b4 * 0.1).markFresh("awdPumpCurrent"))
-                0x1E80 -> onObdUpdate(currentState.copy(transOilTempC = (b4 - 40).toDouble()).markFresh("transOilTempC"))
+                0x1E8A -> onObdUpdate(currentState.copy(rduTempC = (b4 - 40).toDouble()).markFresh("rduTempC", now = nowMs))
+                0x1E8B -> onObdUpdate(currentState.copy(awdClutchTempL = (b4 - 40).toDouble()).markFresh("awdClutchTempL", now = nowMs))
+                0x1E8C -> onObdUpdate(currentState.copy(awdClutchTempR = (b4 - 40).toDouble()).markFresh("awdClutchTempR", now = nowMs))
+                0x1E90 -> onObdUpdate(currentState.copy(awdReqTorqueL = ((b4 shl 8) or b5).toDouble()).markFresh("awdReqTorqueL", now = nowMs))
+                0x1E91 -> onObdUpdate(currentState.copy(awdReqTorqueR = ((b4 shl 8) or b5).toDouble()).markFresh("awdReqTorqueR", now = nowMs))
+                0x1E92 -> onObdUpdate(currentState.copy(awdDmdPressure = ((b4 shl 8) or b5).toDouble()).markFresh("awdDmdPressure", now = nowMs))
+                0x1E93 -> onObdUpdate(currentState.copy(awdPumpCurrent = b4 * 0.1).markFresh("awdPumpCurrent", now = nowMs))
+                0x1E80 -> onObdUpdate(currentState.copy(transOilTempC = (b4 - 40).toDouble()).markFresh("transOilTempC", now = nowMs))
                 // Per-clutch hydraulic actuator currents/pressures (focusrs.org RDU thread)
                 0x1E9E -> onObdUpdate(currentState.copy(
                     awdClutchCurL = ((b4s.toByte().toInt() shl 8) or b5) / 128.0
-                ).markFresh("awdClutchCurL"))
+                ).markFresh("awdClutchCurL", now = nowMs))
                 0x1E9F -> onObdUpdate(currentState.copy(
                     awdClutchCurR = ((b4s.toByte().toInt() shl 8) or b5) / 128.0
-                ).markFresh("awdClutchCurR"))
+                ).markFresh("awdClutchCurR", now = nowMs))
                 0x1ED1 -> onObdUpdate(currentState.copy(
                     awdClutchPressureL = (((b4s.toByte().toInt() shl 8) or b5) * 2).toDouble()
-                ).markFresh("awdClutchPressureL"))
+                ).markFresh("awdClutchPressureL", now = nowMs))
                 0x1ED2 -> onObdUpdate(currentState.copy(
                     awdClutchPressureR = (((b4s.toByte().toInt() shl 8) or b5) * 2).toDouble()
-                ).markFresh("awdClutchPressureR"))
-                0xEE0B -> onObdUpdate(currentState.copy(rduEnabled = b4 == 0x01).markFresh("rduEnabled"))
+                ).markFresh("awdClutchPressureR", now = nowMs))
+                0xEE0B -> onObdUpdate(currentState.copy(rduEnabled = b4 == 0x01).markFresh("rduEnabled", now = nowMs))
                 else -> {
                     val decoded = PidRegistry.decode(ObdConstants.AWD_RESPONSE_ID, did, b4, b5OrNull)
                     if (decoded != null) {
                         val (field, value) = decoded
-                        onObdUpdate(currentState.putGeneric(field, value))
+                        onObdUpdate(currentState.putGeneric(field, value, now = nowMs))
                     }
                 }
             }
@@ -256,115 +260,150 @@ object ObdResponseParser {
         data: ByteArray,
         currentState: VehicleState,
         onObdUpdate: (VehicleState) -> Unit
+    ) = parsePcmResponseAt(data, currentState, System.currentTimeMillis(), onObdUpdate = onObdUpdate)
+
+    internal fun parsePcmResponseAt(
+        data: ByteArray, currentState: VehicleState, nowMs: Long,
+        runningAtReceipt: Boolean? = null, onObdUpdate: (VehicleState) -> Unit,
     ) {
         if (data.size < 5) { logShort("PCM", data); return }
         if ((data[1].toInt() and 0xFF) != 0x62) return
         val avail = singleFrameDataBytes(data) ?: run { logMalformed("PCM", "PCI and frame length disagree"); return }
         val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
+        // #270: IAT2 and the separate legacy cooler reply have different widths.
+        if ((did == 0x03CA && avail != 1) || (did == 0x0461 && avail != 2)) {
+            logMalformed("PCM", "DID 0x%04X: unexpected air temperature width ($avail)".format(did))
+            return
+        }
+        // The Focus RS PCM returns one MAP byte and two TIP bytes. Padding is outside the PCI.
+        if ((did == 0xF40B && avail != 1) || ((did == 0x033E || did == 0x0466) && avail != 2)) {
+            logMalformed("PCM", "DID 0x%04X: unexpected pressure width ($avail)".format(did))
+            return
+        }
         val b4  = data[4].toInt() and 0xFF
         val b4s = data[4].toInt()
         val b5OrNull = if (avail >= 2) data[5].toInt() and 0xFF else null
         val b5 by lazy(LazyThreadSafetyMode.NONE) { b5OrNull ?: throw ShortReply() }
         try {
             when (did) {
-                // ETC throttle plate angle, unsigned 16-bit / 512 = degrees (#206 — DigiCluster on-car verified "1.71°
-                // matched AP"; the FORScan-catalog ×100/8192 read 6.25× high: 111° desired). Not pedal / throttle %.
-                0x093C -> onObdUpdate(currentState.copy(
-                    etcAngleActual = ((b4 shl 8) or b5) / 512.0
-                ).markFresh("etcAngleActual"))
-                0x091A -> onObdUpdate(currentState.copy(
-                    etcAngleDesired = ((b4 shl 8) or b5) / 512.0
-                ).markFresh("etcAngleDesired"))
-                0x0462 -> onObdUpdate(currentState.copy(
-                    wgdcDesired = wgdcPercent(b4)
-                ).markFresh("wgdcDesired"))
+                // ETC_ACT / ETC_DSD (#206). Both are unsigned two-byte angles in degrees, 0–100.
+                0x093C, 0x091A -> {
+                    if (avail != 2 || ((b4 shl 8) or b5) > 100 * 512) {
+                        logMalformed("PCM", "DID 0x%04X: invalid throttle angle width or range".format(did))
+                        return
+                    }
+                    val degrees = ((b4 shl 8) or b5) / 512.0
+                    onObdUpdate(if (did == 0x093C)
+                        currentState.copy(etcAngleActual = degrees).markFresh("etcAngleActual", now = nowMs)
+                    else currentState.copy(etcAngleDesired = degrees).markFresh("etcAngleDesired", now = nowMs))
+                }
+                // #528, telemetry-register.md. Full unsigned command, 0x8000 = 100%. Never use padding.
+                0x0462 -> {
+                    if (avail != 2) {
+                        logMalformed("PCM", "DID 0x0462: expected two duty bytes ($avail)")
+                        return
+                    }
+                    val command = (b4 shl 8) or b5
+                    if (command > 0x8000) {
+                        logMalformed("PCM", "DID 0x0462: duty above 100%")
+                        return
+                    }
+                    onObdUpdate(currentState.copy(
+                        wgdcDesired = command * 100.0 / 32768.0
+                    ).markFresh("wgdcDesired", now = nowMs))
+                }
                 0x03EC -> onObdUpdate(currentState.copy(
                     ignCorrCyl1 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
-                ).markFresh("ignCorrCyl1"))
+                ).markFresh("ignCorrCyl1", now = nowMs))
                 0x03ED -> onObdUpdate(currentState.copy(
                     ignCorrCyl2 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
-                ).markFresh("ignCorrCyl2"))
+                ).markFresh("ignCorrCyl2", now = nowMs))
                 0x03EE -> onObdUpdate(currentState.copy(
                     ignCorrCyl3 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
-                ).markFresh("ignCorrCyl3"))
+                ).markFresh("ignCorrCyl3", now = nowMs))
+                // Not identified (#222): kept raw, never decoded as knock retard (Pcm03EfUnidentifiedTest)
                 0x03EF -> onObdUpdate(currentState.copy(
-                    ignCorrCyl4 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
-                ).markFresh("ignCorrCyl4"))
+                    pcm03EfRaw = ((b4 shl 8) or b5).toDouble()
+                ).markFresh("pcm03EfRaw", now = nowMs))
                 0x03E8 -> onObdUpdate(currentState.copy(
                     octaneAdjustRatio = ((b4s.toByte().toInt() shl 8) or b5) / 16384.0
-                ).markFresh("octaneAdjustRatio"))
+                ).markFresh("octaneAdjustRatio", now = nowMs))
+                // #270: IAT2. A−40 matches the warm recording. Sensor location under load is unverified.
+                0x03CA -> onObdUpdate(currentState.copy(
+                    manifoldChargeTempC = b4 - 40.0
+                ).markFresh("manifoldChargeTempC", now = nowMs))
                 // Charge air temp: signed /64 °C. Raw 0x0000 = no data — two RS PCMs answered 0x0000 for a whole
                 // warming drive (ambient 3.5 °C, Discussion #182 + 2026-10-22 log); leave −99 rather than show 0.0 °C.
                 0x0461 -> if (b4 != 0 || b5 != 0) onObdUpdate(currentState.copy(
                     chargeAirTempC = ((b4s.toByte().toInt() shl 8) or b5) / 64.0
-                ).markFresh("chargeAirTempC"))
+                ).markFresh("chargeAirTempC", now = nowMs))
                 0xF43C -> onObdUpdate(currentState.copy(
                     catalyticTempC = ((b4 shl 8) or b5) / 10.0 - 40.0
-                ).markFresh("catalyticTempC"))
+                ).markFresh("catalyticTempC", now = nowMs))
                 0xF434 -> {
                     val afr = ((b4 shl 8) or b5) * 0.0004486      // λ = raw / 32768, × STOICH_AFR
                     onObdUpdate(currentState.copy(afrActual = afr, lambdaActual = afr / STOICH_AFR, afrSensor1 = afr)
-                        .markFresh("afrActual", "lambdaActual", "afrSensor1"))
+                        .markFresh("afrActual", "lambdaActual", "afrSensor1", now = nowMs))
                 }
                 // Commanded equivalence ratio (Mode 01 PID 0x44): 2 bytes, λ = raw / 32768
                 // The commanded AFR is that λ on the stoichiometric ratio the measured AFR (0xF434) uses, from both
                 // bytes (#721): the high byte alone moved in steps of 0.11 and read 14.64 at λ 1 beside a measured 14.70
                 0xF444 -> (((b4 shl 8) or b5) / 32768.0).let { lambda ->
                     onObdUpdate(currentState.copy(afrDesired = lambda * STOICH_AFR, commandedAfr = lambda)
-                        .markFresh("afrDesired", "commandedAfr"))
+                        .markFresh("afrDesired", "commandedAfr", now = nowMs))
                 }
                 // Calculated load (PID 0x04): A × 100/255 %
-                0xF404 -> onObdUpdate(currentState.copy(calcLoad = b4 * 100.0 / 255.0).markFresh("calcLoad"))
+                0xF404 -> onObdUpdate(currentState.copy(calcLoad = b4 * 100.0 / 255.0).markFresh("calcLoad", now = nowMs))
                 // Timing advance (PID 0x0E): A/2 − 64 °BTDC
-                0xF40E -> onObdUpdate(currentState.copy(timingAdvance = b4 / 2.0 - 64.0).markFresh("timingAdvance"))
+                0xF40E -> onObdUpdate(currentState.copy(timingAdvance = b4 / 2.0 - 64.0).markFresh("timingAdvance", now = nowMs))
                 // O2 bank 1 sensor 2 voltage (PID 0x15): A/200 V
-                0xF415 -> onObdUpdate(currentState.copy(o2Voltage = b4 / 200.0).markFresh("o2Voltage"))
-                // TIP absolute: raw / 128 kPa — FORScan TCBP / DigiCluster catalogs; replies on the owner's car read ≈ baro at
+                0xF415 -> onObdUpdate(currentState.copy(o2Voltage = b4 / 200.0).markFresh("o2Voltage", now = nowMs))
+                // TIP absolute: retain raw / 128 kPa pending calibration evidence. Earlier reports read near baro at
                 // rest, not checked against an independent gauge (#198 / #207; rc.4–rc.5 used /903.81, a Ford DID-sheet psi formula)
-                0x033E -> onObdUpdate(currentState.copy(tipActualKpa  = ((b4 shl 8) or b5) / 128.0).markFresh("tipActualKpa"))
-                0x0466 -> onObdUpdate(currentState.copy(tipDesiredKpa = ((b4 shl 8) or b5) / 128.0).markFresh("tipDesiredKpa"))
+                0x033E -> onObdUpdate(currentState.copy(tipActualKpa  = ((b4 shl 8) or b5) / 128.0).markFresh("tipActualKpa", now = nowMs))
+                0x0466 -> onObdUpdate(currentState.copy(tipDesiredKpa = ((b4 shl 8) or b5) / 128.0).markFresh("tipDesiredKpa", now = nowMs))
                 // Standard MAP (OBD PID 0x0B): A = kPa absolute, 0–255 (#271). Every byte is a reading, 0 included — no
                 // "no data" value is established; 255 is the byte's ceiling (MapF40b.isSaturated). Stored off-state
                 // (VehicleState has no free slot, #199). Unverified on a car.
-                0xF40B -> onObdUpdate(currentState.putGeneric(com.openrs.dash.data.MapF40b.TAG, b4.toDouble()))
+                0xF40B -> onObdUpdate(currentState.putGeneric(com.openrs.dash.data.MapF40b.TAG, b4.toDouble(), now = nowMs))
                 // Low-side fuel pressure: raw × 0.5 kPa (DigiCluster dc_frs_0548, verified)
                 0x0548 -> onObdUpdate(currentState.copy(
                     fuelRailPressure = ((b4 shl 8) or b5) * 0.5
-                ).markFresh("fuelRailPressure"))
+                ).markFresh("fuelRailPressure", now = nowMs))
                 0x0318 -> onObdUpdate(currentState.copy(
                     vctIntakeAngle = ((b4s.toByte().toInt() shl 8) or b5) / 16.0
-                ).markFresh("vctIntakeAngle"))
+                ).markFresh("vctIntakeAngle", now = nowMs))
                 0x0319 -> onObdUpdate(currentState.copy(
                     vctExhaustAngle = ((b4s.toByte().toInt() shl 8) or b5) / 16.0
-                ).markFresh("vctExhaustAngle"))
-                0x054B -> onObdUpdate(currentState.copy(oilLifePct = b4.toDouble().coerceIn(0.0, 100.0)).markFresh("oilLifePct"))
+                ).markFresh("vctExhaustAngle", now = nowMs))
+                0x054B -> onObdUpdate(currentState.copy(oilLifePct = b4.toDouble().coerceIn(0.0, 100.0)).markFresh("oilLifePct", now = nowMs))
                 // HP fuel rail gauge pressure (PID 0x23, direct injection): raw × 10 kPa → psi.
                 // 0xF422 (PID 0x22) is the port-injection relative pressure — NRC 0x31 on DI PCMs (#198).
                 0xF423 -> onObdUpdate(currentState.copy(
                     hpFuelRailPsi = ((b4 shl 8) or b5) * 1.45038
-                ).markFresh("hpFuelRailPsi"))
+                ).markFresh("hpFuelRailPsi", now = nowMs))
                 0xF42F -> onObdUpdate(currentState.putGeneric(
-                    "FuelLevel_OBD", (b4 * 100.0 / 255.0).coerceIn(0.0, 100.0)
+                    "FuelLevel_OBD", (b4 * 100.0 / 255.0).coerceIn(0.0, 100.0), now = nowMs
                 ))
                 // The charging target (#365): a reply decoded while the engine runs also stamps ChargeTarget.RUNNING_TAG
                 0x0304 -> onObdUpdate(currentState.copy(
                     batteryVoltage = ((b4 shl 8) or b5) / 2048.0
-                ).markFresh(*ChargeTarget.replyTags(currentState)))
+                ).markFresh(*ChargeTarget.replyTags(currentState, nowMs, runningAtReceipt), now = nowMs))
                 // Spark advance: B4 × 0.25 deg
                 // TODO: verify single-byte vs two-byte on real car
                 // Spark advance, signed 16-bit / 4 = degrees (#205): the high byte alone read 0.00 for every positive
                 // reply and 63.75 for −5.5°. Negative advance is valid.
                 0x116B -> onObdUpdate(currentState.copy(
                     sparkAdvance = ((b4 shl 8) or b5).toShort() / 4.0
-                ).markFresh("sparkAdvance"))
+                ).markFresh("sparkAdvance", now = nowMs))
                 // Fuel trims via Ford fast-path 22F4xx: A * 100/128 - 100 (%)
-                0xF406 -> onObdUpdate(currentState.copy(shortFuelTrim = b4 * 100.0 / 128.0 - 100.0).markFresh("shortFuelTrim"))
-                0xF407 -> onObdUpdate(currentState.copy(longFuelTrim  = b4 * 100.0 / 128.0 - 100.0).markFresh("longFuelTrim"))
+                0xF406 -> onObdUpdate(currentState.copy(shortFuelTrim = b4 * 100.0 / 128.0 - 100.0).markFresh("shortFuelTrim", now = nowMs))
+                0xF407 -> onObdUpdate(currentState.copy(longFuelTrim  = b4 * 100.0 / 128.0 - 100.0).markFresh("longFuelTrim", now = nowMs))
                 else -> {
                     val decoded = PidRegistry.decode(ObdConstants.PCM_RESPONSE_ID, did, b4, b5OrNull)
                     if (decoded != null) {
                         val (field, value) = decoded
-                        onObdUpdate(currentState.putGeneric(field, value))
+                        onObdUpdate(currentState.putGeneric(field, value, now = nowMs))
                     }
                 }
             }

@@ -1,6 +1,9 @@
 package com.openrs.dash
 
 import com.openrs.dash.ui.trip.TimeSeriesMath
+import com.openrs.dash.data.DrivePointEntity
+import com.openrs.dash.data.hasWgdcSeries
+import com.openrs.dash.data.wgdcReading
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -10,6 +13,65 @@ import org.junit.Test
  * short gaps are bridged, long gaps break the line, and overlaid channels share a range.
  */
 class TimeSeriesMathTest {
+    @Test fun legacyDutySeriesRequiresEvidenceBeyondMigrationDefaultsAndOneValidReading() {
+        val zero = DrivePointEntity(driveId = 1, timestamp = 0, lat = 0.0, lng = 0.0)
+        val missing = zero.copy(timestamp = 1, wgdcPct = -1.0)
+        val invalid = zero.copy(timestamp = 2, wgdcPct = 199.21875)
+        val legacy = listOf(zero, missing, invalid).map { it.copy(boostSource = "CAN_0F8") }
+        assertEquals(true, legacy.hasWgdcSeries())
+        assertEquals(listOf(0.0, null, null), legacy.map { it.wgdcReading() })
+        assertEquals(true, listOf(zero, missing).hasWgdcSeries())
+        assertEquals(true, listOf(zero.copy(boostSource = "NONE")).hasWgdcSeries())
+        assertEquals(true, listOf(zero.copy(noReading = 0)).hasWgdcSeries())
+        assertEquals(true, listOf(zero.copy(tipActualKpa = 101.0)).hasWgdcSeries())
+        assertEquals(true, listOf(zero.copy(boostTargetKpa = 100.0)).hasWgdcSeries())
+        assertEquals(true, listOf(zero.copy(wgdcPct = 100.0)).hasWgdcSeries())
+        assertEquals(false, listOf(zero, zero.copy(timestamp = 1)).hasWgdcSeries())
+        assertEquals(false, listOf(missing, invalid.copy(noReading = 0)).hasWgdcSeries())
+        assertEquals(false, emptyList<DrivePointEntity>().hasWgdcSeries())
+    }
+
+    @Test fun sparseDutyKeepsMeasuredZerosAtTheirRecordedTimes() {
+        val times = List(720) { it * 1000L }
+        val axis = TimeSeriesMath.timeAxis(times, 360)
+        val values = listOf(-1.0, 0.0, 199.21875, 0.0)
+        val points = times.mapIndexed { i, at ->
+            DrivePointEntity(driveId = 1, timestamp = at, lat = 0.0, lng = 0.0, noReading = 0, wgdcPct = values[i % 4])
+        }
+        val valid = points.map { it.wgdcReading() != null }
+        val sampled = TimeSeriesMath.pressureSamples(axis, times, valid)
+        assertEquals((1 until 720 step 2).toList(), sampled.indices)
+        assertEquals(360, sampled.runs.size)
+        assertEquals(1f / 719, sampled.xFrac.first(), 1e-6f)
+        assertEquals(1f, sampled.xFrac.last(), 0f)
+    }
+
+    @Test fun `unpolled TIP seconds split runs without hiding every target on long drives`() {
+        val times = List(1080) { it * 1000L }
+        val axis = TimeSeriesMath.timeAxis(times, 360)
+        for (missing in 0..2) {
+            val series = TimeSeriesMath.pressureSamples(axis, times, times.indices.map { it % 3 != missing })
+            assertEquals(360, series.indices.size)
+            assertEquals(360, series.runs.size)
+            val first = if (missing == 0) 1 else 0
+            assertEquals(first, series.indices.first())
+            assertEquals(first / 1079f, series.xFrac.first(), 1e-6f)
+        }
+    }
+
+    @Test fun `a recording gap between selected pressure points always splits the line`() {
+        val times = listOf(0L, 1000L, 2000L, 20000L, 21000L, 22000L)
+        val axis = TimeSeriesMath.timeAxis(times, 3)
+        val series = TimeSeriesMath.pressureSamples(axis, times, List(times.size) { true })
+        assertEquals(listOf(listOf(0, 1), listOf(2)), series.runs)
+    }
+
+    @Test fun `current manifold points are visible and historical pressure sources never share their line`() {
+        val sources = listOf("MANIFOLD", "CAN_0F8", "TIP_033E", null, "NONE", "unknown")
+        assertEquals(listOf("BOOST", "BOOST CAN", "TIP", "BOOST LEGACY", null, null),
+            sources.map { com.openrs.dash.ui.trip.pressureSeries(it) })
+    }
+
 
     @Test
     fun `invalid samples are skipped and short gaps bridged`() {

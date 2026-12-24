@@ -46,6 +46,7 @@ class BleSlcanTransport(
 
     override val label: String get() = "BLE $deviceName ($macAddress)${core.profile?.let { " · ${it.name}" } ?: ""}"
     override val kind: String get() = "Bluetooth"
+    override val lifetime: TransportAttempt get() = core.lifetime
     override val bleMtu: BleMtuTrace get() = core.mtuTrace
     override val bleDelivery: BleDeliveryCounts get() = core.delivery
     override val readEnd: String? get() = core.readEnd
@@ -62,11 +63,15 @@ class BleSlcanTransport(
             d.value = value
             return g.writeDescriptor(d)
         }
+        override fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean =
+            writeWithBoundary(service, characteristic, value, writeType) {}
         @Suppress("DEPRECATION")
-        override fun write(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int): Boolean {
+        override fun writeWithBoundary(service: UUID, characteristic: UUID, value: ByteArray, writeType: Int,
+                                       beforeSubmit: () -> Unit): Boolean {
             val c = char(service, characteristic) ?: return false
             c.value = value
             c.writeType = writeType
+            beforeSubmit()
             return g.writeCharacteristic(c)
         }
         override fun requestMtu(mtu: Int) = g.requestMtu(mtu)
@@ -126,10 +131,13 @@ class BleSlcanTransport(
     }
 
     override suspend fun readLine(): String? = core.readLine()
+    override suspend fun readReceivedLine() = core.readReceivedLine()
 
     override suspend fun writeLine(frame: String) = core.writeLine(frame)
 
     override suspend fun write(frame: String): WriteOutcome = core.write(frame)
+    override suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit): WriteOutcome =
+        core.write(frame, beforeSubmit)
 
     override fun close() {
         core.close()                                            // closes the GATT once connected (via the link)

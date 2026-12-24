@@ -1,6 +1,8 @@
 package com.openrs.dash.data
 
+import com.openrs.dash.ui.TempAvail
 import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.tempAvail
 import com.openrs.dash.ui.units.mixtureFromAfr
 import com.openrs.dash.ui.units.temp
 import com.openrs.dash.ui.units.torque
@@ -37,15 +39,12 @@ val AVAILABLE_FIELDS = listOf(
     DashCell("ambientTempC", "number", "AMBIENT"),
     DashCell("lateralG", "number", "LAT G"),
     DashCell("longitudinalG", "number", "LON G"),
-    DashCell("ignCorrCyl1", "number", "KR C1"),
-    DashCell("ignCorrCyl2", "number", "KR C2"),
-    DashCell("ignCorrCyl3", "number", "KR C3"),
-    DashCell("ignCorrCyl4", "number", "KR C4"),
     DashCell("afrActual", "number", "AFR"),
     DashCell("shortFuelTrim", "number", "SHORT FT"),
     DashCell("longFuelTrim", "number", "LONG FT"),
     DashCell("oilLifePct", "number", "OIL LIFE"),
     DashCell("torqueAtTrans", "number", "TORQUE"),
+    DashCell("manifoldChargeTempC", "number", "IAT2 TRIAL"),
     DashCell("chargeAirTempC", "number", "CHARGE AIR"),
     DashCell("steeringAngle", "number", "STEER"),
     DashCell("yawRate", "number", "YAW RATE"),
@@ -62,6 +61,10 @@ private val fieldIndex = AVAILABLE_FIELDS.associateBy { it.fieldKey }
  */
 val WITHDRAWN_FIELDS: Map<String, String> = mapOf(
     "rearTorquePct" to "WITHDRAWN · rear ÷ engine torque isn't a physical split (#226)",
+    "ignCorrCyl1" to "WITHDRAWN · knock signal unverified (#824)",
+    "ignCorrCyl2" to "WITHDRAWN · knock signal unverified (#824)",
+    "ignCorrCyl3" to "WITHDRAWN · knock signal unverified (#824)",
+    "ignCorrCyl4" to "WITHDRAWN · PCM 0x03EF is not identified as cylinder-4 knock (#222)",
 )
 
 /** Look up the default DashCell definition for a field key. */
@@ -75,59 +78,59 @@ fun resolveValue(vs: VehicleState, prefs: UserPrefs, cell: DashCell, nowMs: Long
     // PCM-polled fields show only while current (#217): a held reading is "— —", never a value that looks live
     fun polled(tag: String, value: Double, fmt: (Double) -> String): Pair<String, Double> =
         if (PolledFreshness.isFresh(vs, tag, nowMs)) fmt(value) to value else "\u2014 \u2014" to 0.0
+    fun temperature(value: Double) =
+        if (vs.tempAvail(value, cell.fieldKey, nowMs) == TempAvail.AVAILABLE) tempOrPlaceholder(value, prefs)
+        else "— —" to 0.0
     return when (cell.fieldKey) {
-        "rpm" -> "%.0f".format(vs.rpm) to vs.rpm
-        // The live gauge, TIP only (#207): no fresh TIP → "— —", never a held value or CAN 0x0F8 in its place
+        "rpm" -> PointGap.liveRpm(vs, nowMs)?.let { "%.0f".format(it) to it } ?: ("— —" to 0.0)
+        // Live manifold boost (#207). TIP has its own cells below.
         "boostKpa" -> BoostSession.gauge(vs, nowMs).gaugeKpa
             ?.let { g -> prefs.displayGauge(g).first to g + BoostReading.STD_ATM_KPA } ?: ("\u2014 \u2014" to 0.0)
-        "speedKph" -> prefs.displaySpeed(vs.speedKph) to vs.speedKph
-        "oilTempC" -> tempOrPlaceholder(vs.oilTempC, prefs)
-        "coolantTempC" -> tempOrPlaceholder(vs.coolantTempC, prefs)
-        "intakeTempC" -> tempOrPlaceholder(vs.intakeTempC, prefs)
-        "ambientTempC" -> tempOrPlaceholder(vs.ambientTempC, prefs)
-        "rduTempC" -> tempOrPlaceholder(vs.rduTempC, prefs)
-        "ptuTempC" -> tempOrPlaceholder(vs.ptuTempC, prefs)
-        "chargeAirTempC" -> tempOrPlaceholder(vs.chargeAirTempC, prefs)
-        "throttlePct" -> {
-            val t = vs.throttleOrPedalPct
-            "%.0f%%".format(t) to t
-        }
-        "brakePressure" -> "%.0f".format(vs.brakePressure.coerceIn(0.0, 100.0)) to vs.brakePressure
-        "fuelLevelPct" -> "%.0f%%".format(vs.fuelLevelPct) to vs.fuelLevelPct
+        "speedKph" -> PointGap.liveSpeed(vs, nowMs)?.let { prefs.displaySpeed(it) to it } ?: ("— —" to 0.0)
+        "oilTempC" -> temperature(vs.oilTempC)
+        "coolantTempC" -> temperature(vs.coolantTempC)
+        "intakeTempC" -> temperature(vs.intakeTempC)
+        "ambientTempC" -> temperature(vs.ambientTempC)
+        "rduTempC" -> temperature(vs.rduTempC)
+        "ptuTempC" -> temperature(vs.ptuTempC)
+        "manifoldChargeTempC" -> temperature(vs.manifoldChargeTempC)
+        "chargeAirTempC" -> temperature(vs.chargeAirTempC)
+        "throttlePct" -> PointGap.liveThrottle(vs, nowMs)?.let { "%.0f%%".format(it) to it } ?: ("— —" to 0.0)
+        "brakePressure" -> PointGap.liveBrake(vs, nowMs)?.let {
+            "%.0f".format(it.coerceIn(0.0, 100.0)) to it
+        } ?: ("— —" to 0.0)
+        "fuelLevelPct" -> PointGap.liveFuel(vs, nowMs)?.let { "%.0f%%".format(it) to it } ?: ("— —" to 0.0)
         "batteryVoltage" -> {
             // 2 decimals so variation is visible — a voltage that sits at
             // 14.9X vs 15.00 tells you the alternator is still modulating.
             // Polled (PCM 0x0304): shown only while current, like the other polled cells (#217, #223), and only a reply
             // received with the engine running, while it runs: with it off 0x0304 is the charging target's fixed floor (#365)
-            if (ChargeTarget.showable(vs))
+            if (ChargeTarget.showable(vs) && PointGap.liveRpm(vs, nowMs) != null)
                 polled(ChargeTarget.TAG, vs.batteryVoltage) { "%.2fV".format(it) }
             else "\u2014 \u2014" to 0.0
         }
         "lateralG" -> "%.2f".format(vs.lateralG) to vs.lateralG
         "longitudinalG" -> "%.2f".format(vs.longitudinalG) to vs.longitudinalG
-        "ignCorrCyl1" -> polled("ignCorrCyl1", vs.ignCorrCyl1) { "%.1f\u00B0".format(it) }
-        "ignCorrCyl2" -> polled("ignCorrCyl2", vs.ignCorrCyl2) { "%.1f\u00B0".format(it) }
-        "ignCorrCyl3" -> polled("ignCorrCyl3", vs.ignCorrCyl3) { "%.1f\u00B0".format(it) }
-        "ignCorrCyl4" -> polled("ignCorrCyl4", vs.ignCorrCyl4) { "%.1f\u00B0".format(it) }
+        "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "ignCorrCyl4" -> "\u2014 \u2014" to 0.0            // withdrawn (#222) — see WITHDRAWN_FIELDS
         "afrActual" -> {
-            if (vs.afrActual > 0) prefs.mixtureFromAfr(vs.afrActual).text to vs.afrActual
+            if (vs.afrActual >= 0 && PolledFreshness.isLive(vs, cell.fieldKey, nowMs)) prefs.mixtureFromAfr(vs.afrActual).text to vs.afrActual
             else "\u2014 \u2014" to 0.0
         }
         "shortFuelTrim" -> polled("shortFuelTrim", vs.shortFuelTrim) { "%.1f%%".format(it) }
         "longFuelTrim" -> polled("longFuelTrim", vs.longFuelTrim) { "%.1f%%".format(it) }
         "oilLifePct" -> {
-            if (vs.oilLifePct >= 0) "%.0f%%".format(vs.oilLifePct) to vs.oilLifePct
+            if (vs.oilLifePct >= 0 && PolledFreshness.isLive(vs, cell.fieldKey, nowMs)) "%.0f%%".format(vs.oilLifePct) to vs.oilLifePct
             else "\u2014 \u2014" to 0.0
         }
         "rearTorquePct" -> "\u2014 \u2014" to 0.0          // withdrawn (#226) — see WITHDRAWN_FIELDS
         "torqueAtTrans" -> prefs.torque(vs.torqueAtTrans).text to vs.torqueAtTrans
         "steeringAngle" -> "%.1f\u00B0".format(vs.steeringAngle) to vs.steeringAngle
         "yawRate" -> "%.1f".format(vs.yawRate) to vs.yawRate
-        "wgdcDesired" -> polled("wgdcDesired", vs.wgdcDesired) { "%.0f%%".format(it) }
-        // Same reference as POWER and the TIP gauge (#207): against measured baro in the boost unit; absolute kPa
+        "wgdcDesired" -> polled("wgdcDesired", vs.wgdcDesired) { dutyLabel(it) }
+        // Same reference as POWER (#207): against current baro in the boost unit, absolute pressure
         // (labelled) only when baro isn't known — never a bare absolute number next to gauge readings
-        "tipActualKpa" -> polled("tipActualKpa", vs.tipActualKpa) { tipText(vs, prefs, it) }
-        "tipDesiredKpa" -> polled("tipDesiredKpa", vs.tipDesiredKpa) { tipText(vs, prefs, it) }
+        "tipActualKpa" -> polled("tipActualKpa", vs.tipActualKpa) { com.openrs.dash.ui.tipText(vs, prefs, it, nowMs) }
+        "tipDesiredKpa" -> polled("tipDesiredKpa", vs.tipDesiredKpa) { com.openrs.dash.ui.tipText(vs, prefs, it, nowMs) }
         else -> "\u2014" to 0.0
     }
 }
@@ -158,6 +161,3 @@ fun barFraction(cell: DashCell, rawValue: Double): Float {
     }
     return (rawValue / max).coerceIn(0.0, 1.0).toFloat()
 }
-
-private fun tipText(vs: VehicleState, prefs: UserPrefs, absKpa: Double): String =
-    com.openrs.dash.ui.tipText(vs, prefs, absKpa)

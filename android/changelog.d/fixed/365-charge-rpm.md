@@ -1,0 +1,1 @@
+- **Charging target** — DRIVE and the Custom Dashboard require a recent engine speed reading from before the target arrived before showing a live charging target. (addresses [#365](https://github.com/klexical/openRS_/issues/365))

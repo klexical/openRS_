@@ -18,14 +18,18 @@ object ChargeTarget {
     const val RUNNING_TAG = "batteryVoltageRunning"
 
     /** The tags a 0x0304 reply decoded against [snapshot] stamps. */
-    fun replyTags(snapshot: VehicleState): Array<String> =
-        if (snapshot.rpm > ObdConstants.FAST_POLL_MIN_RPM) arrayOf(TAG, RUNNING_TAG) else arrayOf(TAG)
+    fun replyTags(snapshot: VehicleState, nowMs: Long, runningAtReceipt: Boolean? = null): Array<String> {
+        val running = runningAtReceipt ?: ((PointGap.liveRpm(snapshot, nowMs) ?: 0.0) > ObdConstants.FAST_POLL_MIN_RPM)
+        return if (running) arrayOf(TAG, RUNNING_TAG) else arrayOf(TAG)
+    }
 
     /** The engine runs now, and the value came from a reply received while it ran (no newer engine-off reply). */
     fun showable(vs: VehicleState): Boolean {
         if (vs.batteryVoltage <= 0 || vs.rpm <= ObdConstants.FAST_POLL_MIN_RPM) return false
         val valueAt = vs.fieldLastUpdateMs[TAG] ?: return false
         val runningAt = vs.fieldLastUpdateMs[RUNNING_TAG] ?: return false
-        return runningAt >= valueAt
+        // A running reply stamps both tags in one decode. Earlier replies can have the same or
+        // even a later wall time after a clock adjustment. Demo frames omit both decode numbers.
+        return runningAt == valueAt && vs.decodeSeq[RUNNING_TAG] == vs.decodeSeq[TAG]
     }
 }

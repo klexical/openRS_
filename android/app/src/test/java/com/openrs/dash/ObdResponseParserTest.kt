@@ -1,6 +1,8 @@
 package com.openrs.dash
 
 import com.openrs.dash.can.ObdResponseParser
+import com.openrs.dash.data.ObdMerge
+import com.openrs.dash.data.PointGap
 import com.openrs.dash.data.VehicleState
 import org.junit.Assert.*
 import org.junit.Test
@@ -38,7 +40,8 @@ class ObdResponseParserTest {
             val did = com.openrs.dash.can.ObdConstants.extractDid(q) ?: return@mapNotNull q
             var result: VehicleState? = null
             ObdResponseParser.parsePcmResponse(
-                makeResponse(did shr 8, did and 0xFF, 0x40, 0x00), blank
+                if (did == 0xF40B || did == 0x03CA) makeResponse(did shr 8, did and 0xFF, 0x40)
+                else makeResponse(did shr 8, did and 0xFF, 0x40, 0x00), blank
             ) { result = it }
             if (result?.fieldLastUpdateMs.isNullOrEmpty()) "0x%04X".format(did) else null
         }
@@ -52,12 +55,15 @@ class ObdResponseParserTest {
                 val did = com.openrs.dash.can.ObdConstants.extractDid(q) ?: return@mapNotNull q
                 var result: VehicleState? = null
                 // 0x0100 payload stays inside every plausibility guard (e.g. TPMS 5–70 psi)
-                parse(makeResponse(did shr 8, did and 0xFF, 0x01, 0x00, 0x00, 0x00), blank) { result = it }
+                val reply = if (did in 0x2813..0x2816) makeResponse(0x28, did and 0xFF, 0x01, 0x00)
+                    else makeResponse(did shr 8, did and 0xFF, 0x01, 0x00, 0x00, 0x00)
+                parse(reply, blank) { result = it }
                 if (result?.fieldLastUpdateMs.isNullOrEmpty()) "0x%04X".format(did) else null
             }
         // 0x280B is multi-frame ISO-TP — decoded by the reassembled-payload parser, not here
         val bcm = undecoded(com.openrs.dash.can.ObdConstants.BCM_QUERIES
-            .filter { com.openrs.dash.can.ObdConstants.extractDid(it) != 0x280B }, ObdResponseParser::parseBcmResponse)
+            .filter { com.openrs.dash.can.ObdConstants.extractDid(it) != 0x280B } +
+            com.openrs.dash.can.ObdConstants.BCM_TPMS_ID_QUERIES, ObdResponseParser::parseBcmResponse)
         val awd = undecoded(com.openrs.dash.can.ObdConstants.AWD_QUERIES, ObdResponseParser::parseAwdResponse)
         assertTrue("BCM DIDs without a stamping decoder: $bcm", bcm.isEmpty())
         assertTrue("AWD DIDs without a stamping decoder: $awd", awd.isEmpty())
@@ -94,11 +100,10 @@ class ObdResponseParserTest {
 
     @Test
     fun `PCM - wastegate duty cycle`() {
-        // DID 0x0462: B4 * 100/128
-        // 128 -> 100%
+        // DID 0x0462, full scale at 0x8000.
         var result: VehicleState? = null
         ObdResponseParser.parsePcmResponse(
-            makeResponse(0x04, 0x62, 128),
+            makeResponse(0x04, 0x62, 128, 0),
             blank
         ) { result = it }
         assertNotNull(result)
@@ -480,19 +485,45 @@ class ObdResponseParserTest {
         assertEquals(34.95, result!!.tirePressLF, 1e-9)
     }
 
-    @Test
-    fun `BCM - TPMS per-wheel and last-sensor replies give one value for the same raw bytes`() {
-        // #525: 0x2813–0x2816 and 0x280B both write tirePress*. With two formulas the shown value stepped between them
-        // each BCM cycle. Same raw pressure bytes in both replies must give the same psi.
-        val raw = 0x02BB
-        var perWheel: VehicleState? = null
-        ObdResponseParser.parseBcmResponse(makeResponse(0x28, 0x13, raw shr 8, raw and 0xFF), blank) { perWheel = it }
-        val mapped = blank.copy(tpmsSensorIdLF = 0x11223344L)
-        // 0x280B payload: 62 28 0B, sensor ID (4), pressure (2), temp (1), status (1, live when >= 6)
-        val payload = byteArrayOf(0x62, 0x28, 0x0B, 0x11, 0x22, 0x33, 0x44, (raw shr 8).toByte(), raw.toByte(), 65, 6)
-        var lastSensor: VehicleState? = null
-        ObdResponseParser.parseBcmReassembled(payload, mapped) { lastSensor = it }
-        assertEquals(lastSensor!!.tirePressLF, perWheel!!.tirePressLF, 1e-9)
+    @Test fun `a last-sensor report updates only temperature at its matched wheel`() {
+        // #525. Deliberately different pressures. The reported 29.95 psi must never replace 35.0 psi.
+        val mapped = blank.copy(isConnected = true, tpmsSensorIdLF = 1, tpmsSensorIdRF = 2,
+            tpmsSensorIdRR = 3, tpmsSensorIdLR = 4)
+        for ((index, corner) in listOf("LF", "RF", "RR", "LR").withIndex()) {
+            val pressure = "tirePress$corner"
+            val temp = "tireTemp$corner"
+            var live = mapped
+            ObdResponseParser.parseBcmResponseAt(makeResponse(0x28, 0x13 + index, 0x02, 0xBC), live, 1_000L) {
+                live = ObdMerge.merge(live, it)
+            }
+            val before = live
+            val report = make280BPayload(index + 1L, 40, pressHi = 0x02, pressLo = 0x57)
+            ObdResponseParser.parseBcmReassembledAt(report, live, 61_001L) { live = ObdMerge.merge(live, it) }
+            assertEquals(35.0, listOf(live.tirePressLF, live.tirePressRF, live.tirePressRR, live.tirePressLR)[index], 0.0)
+            assertEquals(0.0, listOf(live.tireTempLF, live.tireTempRF, live.tireTempRR, live.tireTempLR)[index], 0.0)
+            assertEquals(before.fieldLastUpdateMs + (temp to 61_001L), live.fieldLastUpdateMs)
+            assertEquals(before.decodeSeq, live.decodeSeq - temp)
+            assertEquals(1_000L, live.tpmsLastUpdate)
+            assertTrue(PointGap.tyreCurrent(before, pressure, 61_000L))
+            assertFalse(PointGap.tyreCurrent(live, pressure, 61_001L))
+            assertTrue(PointGap.tyreCurrent(live, temp, 61_001L))
+        }
+    }
+
+    @Test fun `identical last-sensor pressure never extends a wheel receipt or the footer`() {
+        var live = stateWithSensorIds
+        ObdResponseParser.parseBcmResponseAt(makeResponse(0x28, 0x13, 2, 0xBB), live, 100L) {
+            live = ObdMerge.merge(live, it)
+        }
+        val before = live
+        ObdResponseParser.parseBcmReassembledAt(make280BPayload(sensorLF, 65), live, 200L) {
+            live = ObdMerge.merge(live, it)
+        }
+        assertEquals(34.95, live.tirePressLF, 0.0)
+        assertEquals(25.0, live.tireTempLF, 0.0)
+        assertEquals(before.decodeSeq, live.decodeSeq - "tireTempLF")
+        assertEquals(100L, live.tpmsLastUpdate)
+        assertEquals(100L, live.fieldLastUpdateMs["tirePressLF"])
     }
 
     @Test
@@ -692,8 +723,8 @@ class ObdResponseParserTest {
 
     /**
      * Build a reassembled ISO-TP payload for DID 0x280B.
-     * Layout: {0x62} {DID hi} {DID lo} {ID0..ID3} {press_hi} {press_lo} {temp} {status}
-     * Total 11 bytes minimum.
+     * Layout: {0x62} {DID hi} {DID lo} {ID0..ID3} {press_hi} {press_lo} {temp} {status} {checksum}
+     * Total 12 bytes. The checksum byte is present, its algorithm is unverified.
      */
     private fun make280BPayload(
         sensorId: Long,
@@ -709,7 +740,7 @@ class ObdResponseParserTest {
         (sensorId         and 0xFF).toByte(),
         pressHi.toByte(), pressLo.toByte(),
         tempRaw.toByte(),
-        status.toByte()
+        status.toByte(), 0x5A // synthetic checksum byte
     )
 
     private val sensorLF = 0x11223344L
@@ -740,7 +771,7 @@ class ObdResponseParserTest {
 
     @Test
     fun `BCM reassembled - 0x280B stale status discarded`() {
-        // status < 6 → cached/stale data, should be ignored
+        // status < 6 fails the compatibility filter
         var result: VehicleState? = null
         ObdResponseParser.parseBcmReassembled(
             make280BPayload(sensorId = sensorLF, tempRaw = 0x3B, status = 0x03),
@@ -953,15 +984,81 @@ class ObdResponseParserTest {
     @Test
     fun `BCM multi-frame 0x280B - a pressure outside the single-frame bounds is no reading`() {
         // 62 280B, sensor ID 00 00 00 01, pressure, temperature raw 60 (20 °C), status 6
-        fun report(raw: Int) = byteArrayOf(0x62, 0x28, 0x0B, 0, 0, 0, 1, (raw shr 8).toByte(), raw.toByte(), 60, 6)
+        fun report(raw: Int) = byteArrayOf(0x62, 0x28, 0x0B, 0, 0, 0, 1, (raw shr 8).toByte(), raw.toByte(), 60, 6, 0x5A)
         val mapped = blank.copy(tpmsSensorIdLF = 1)
         var result: VehicleState? = null
         ObdResponseParser.parseBcmReassembled(report(700), mapped) { result = it }       // 35.0 psi
-        assertEquals(35.0, result!!.tirePressLF, 1e-9)
+        assertEquals(20.0, result!!.tireTempLF, 0.0)
+        assertEquals(-1.0, result!!.tirePressLF, 0.0)
         result = null
         ObdResponseParser.parseBcmReassembled(report(4000), mapped) { result = it }      // 200 psi: was stored
         assertNull(result)
         ObdResponseParser.parseBcmReassembled(report(20), mapped) { result = it }        // 1 psi
         assertNull(result)
+    }
+
+    @Test fun `only a uniquely mapped sensor can supply a tyre temperature`() {
+        for (id in listOf(0L, 0xFFFFFFFFL, 0x12345678L)) {
+            val vs = blank.copy(tpmsSensorIdLF = id, tpmsSensorIdLR = if (id == 0x12345678L) id else -1L)
+            ObdResponseParser.parseBcmReassembled(make280BPayload(id, 40), vs) {
+                fail("masked, unprogrammed or ambiguous sensor supplied a reading")
+            }
+        }
+    }
+
+    @Test fun `tyre values require the observed BCM widths with padding outside the declared data`() {
+        // The four pressure DIDs carry a two-byte value. The last-sensor DID carries nine bytes after the DID.
+        for (n in listOf(4, 6, 7)) {
+            ObdResponseParser.parseBcmResponse(byteArrayOf(n.toByte(), 0x62, 0x28, 0x13, 2, 0x44, 0, 0), blank) {
+                fail("unexpected pressure data length")
+            }
+        }
+        val payload = make280BPayload(sensorLF, 40)
+        for (n in listOf(10, 11, 13)) {
+            ObdResponseParser.parseBcmReassembled(payload.copyOf(n), stateWithSensorIds) {
+                fail("unexpected 0x280B length")
+            }
+        }
+    }
+
+    @Test fun `an unrelated queued reply cannot undo a newer sensor mapping`() {
+        val old = stateWithSensorIds
+        var changed = old
+        ObdResponseParser.parseBcmResponseAt(byteArrayOf(7, 0x62, 0x28, 0x0F, 0, 0, 0, 2), old, 100L) {
+            changed = ObdMerge.merge(old, it)
+        }
+        assertEquals(2L, changed.tpmsSensorIdLF)
+        ObdResponseParser.parseBcmResponseAt(byteArrayOf(4, 0x62, 0x40, 0x28, 45), old, 101L) {
+            changed = ObdMerge.merge(changed, it)
+        }
+        assertEquals(2L, changed.tpmsSensorIdLF)
+    }
+
+    @Test fun `tyre recorder accepts only connected positive receipt times in the last minute`() {
+        val tag = "tirePressLR"
+        fun current(t: Long, connected: Boolean = true, now: Long = 100_000L) =
+            PointGap.tyreCurrent(VehicleState(isConnected = connected).markFresh(tag, now = t), tag, now)
+        assertTrue(current(40_000L))
+        assertFalse(current(39_999L))
+        assertFalse(current(100_001L))
+        assertFalse(current(99_000L, connected = false))
+        assertFalse(current(0L, now = 10_000L))
+    }
+
+    @Test fun throttleAnglesRequireOneUnsignedWordInTheCatalogueRange() {
+        for (did in listOf(0x093C, 0x091A)) {
+            for (payload in listOf(listOf(0), listOf(0, 0, 1), listOf(0xC8, 1), listOf(0xFF, 0xFF))) {
+                val bytes = listOf(3 + payload.size, 0x62, did shr 8, did and 255) + payload
+                var count = 0
+                ObdResponseParser.parsePcmResponse(ByteArray(bytes.size) { bytes[it].toByte() }, blank) { count++ }
+                assertEquals(0, count)
+            }
+            for (raw in listOf(0, 51200)) {
+                val data = byteArrayOf(5, 0x62, (did shr 8).toByte(), did.toByte(), (raw shr 8).toByte(), raw.toByte(), 9, 9)
+                var value: Double? = null
+                ObdResponseParser.parsePcmResponse(data, blank) { value = if (did == 0x093C) it.etcAngleActual else it.etcAngleDesired }
+                assertEquals(raw / 512.0, requireNotNull(value), 0.0)
+            }
+        }
     }
 }

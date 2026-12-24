@@ -368,6 +368,8 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     fontSize: TextUnit,
     color: Color = Frost,
     modifier: Modifier = Modifier,
+    /** Use Start when shrinkToFit measures the full line at unbounded width. */
+    textAlign: TextAlign = TextAlign.Center,
 ) = androidx.compose.foundation.layout.BoxWithConstraints(modifier, contentAlignment = androidx.compose.ui.Alignment.Center) {
     // Always one line. A value that doesn't fit at [fontSize] (Orbitron / CLASSIC is much wider than Rajdhani —
     // a 4-digit RPM used to wrap its last digit under a fixed-height box) is scaled down just enough to fit.
@@ -388,7 +390,7 @@ private val TabularNumericStyle = TextStyle(fontFeatureSettings = "tnum")
     }
     Text(
         text, fontSize = size, fontFamily = family, color = textColor(color),
-        fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+        fontWeight = FontWeight.SemiBold, textAlign = textAlign,
         lineHeight = size * 1.0f, style = TabularNumericStyle, maxLines = 1, softWrap = false,
         // Fixed-width callers (the hero value box) keep the full-width, text-centred layout they had — pixel-identical.
         modifier = if (constraints.hasFixedWidth) Modifier.fillMaxWidth() else Modifier,

@@ -9,6 +9,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import com.openrs.dash.data.PointGap
+import com.openrs.dash.data.VehicleState
+import com.openrs.dash.ui.wallClockMs
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -41,7 +44,7 @@ import com.openrs.dash.ui.effectiveThemeIsDay
  */
 @Composable
 fun EdgeShiftLight(
-    rpm: Float,
+    vs: VehicleState,
     modifier: Modifier = Modifier,
     shiftRpm: Float = 6800f,
     enabled: Boolean,
@@ -50,6 +53,7 @@ fun EdgeShiftLight(
 ) {
     if (!enabled) return
     if (effectiveThemeIsDay()) return
+    val rpm = PointGap.liveRpm(vs, wallClockMs())?.toFloat() ?: return
 
     val rampStart = shiftRpm * 0.70f
     val flashStart = shiftRpm * 0.95f

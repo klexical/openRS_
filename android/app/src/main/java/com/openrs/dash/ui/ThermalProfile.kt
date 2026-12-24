@@ -90,9 +90,13 @@ data class ThermalProfile(
  * and only readings that are current under the shared freshness rule ([tempAvail]) — a stale value is not carried into
  * a new, stricter profile segment, while one still fresh counts at once (no extra poll needed).
  */
-fun DriveThermalTracker.sample(vs: VehicleState, prefs: UserPrefs, now: Long) {
-    val limits = ThermalLimits.from(prefs)
-    fun fresh(v: Double, tag: String) = if (vs.tempAvail(v, tag, now) == TempAvail.AVAILABLE) v else -99.0
+fun DriveThermalTracker.sample(vs: VehicleState, prefs: UserPrefs, now: Long, elapsedNow: Long? = null) =
+    sample(vs, ThermalLimits.from(prefs), now, elapsedNow)
+
+internal fun DriveThermalTracker.sample(
+    vs: VehicleState, limits: ThermalLimits, now: Long, elapsedNow: Long?,
+) {
+    fun fresh(v: Double, tag: String) = if (vs.tempAvail(v, tag, now, elapsedNow) == TempAvail.AVAILABLE) v else -99.0
     sample(now, limits.preset, limits.profile.driveLimits(), mapOf(
         DriveThermalSensor.OIL to fresh(vs.oilTempC, "oilTempC"),
         DriveThermalSensor.COOLANT to fresh(vs.coolantTempC, "coolantTempC"),

@@ -37,15 +37,17 @@ class RecorderStaleSpeedTest {
      * Records one fix per second for [seconds] s. At each second [stampAt] gives the time of the latest 0x130 frame (as
      * CanDecoder stamps it) and [speed] the decoded speed VehicleState holds. Returns the stopped drive and its points.
      */
-    private fun record(seconds: Int, speed: (Int) -> Double, stampAt: (Int, Long) -> Long?): Pair<DriveEntity, List<DrivePointEntity>> {
-        val base = h.now
+    private fun record(
+        seconds: Int, speed: (Int) -> Double, firstFixDelayMs: Long = 0L, stampAt: (Int, Long) -> Long?,
+    ): Pair<DriveEntity, List<DrivePointEntity>> {
+        val base = h.now + firstFixDelayMs
         fun state(i: Int): VehicleState {
             val t = base + i * 1_000L
             return VehicleState(isConnected = true, rpm = 2_000.0, speedKph = speed(i),
                 wheelSpeedFL = 10.0 + i, lastUpdate = t,
                 fieldLastUpdateMs = stampAt(i, t)?.let { mapOf(CanDecoder.SPEED_TAG to it) } ?: emptyMap())
         }
-        h.vs.value = state(0)
+        h.vs.value = VehicleState(isConnected = true)
         val rec = with(h) { recorder().recording() }
         check(h.waitUntil { h.gps.opened.get() > 0 }) { "no location updates" }
         for (i in 0 until seconds) {
@@ -91,8 +93,23 @@ class RecorderStaleSpeedTest {
         assertTrue("distance still counts (absent is not parked): ${drive.distanceKm}", drive.distanceKm > 0.1)
     }
 
+    @Test fun `an isolated high speed cannot enter the drive mean max or CSV`() {
+        val (drive, points) = record(5, speed = { if (it == 2) 470.94 else 40.0 }) { _, t -> t }
+        assertEquals(NO_SPEED, points[2].speedKph, 0.0)
+        assertEquals(40.0, drive.maxSpeedKph, 0.0)
+        assertEquals(40.0, drive.avgSpeedKph, 0.0)
+        assertEquals("", DriveExportBuilder.buildCsv(points).lines()[4].split(',')[3])
+    }
+
+    @Test fun aRecentSpeedFromBeforeStartCannotSupplyTheFirstFix() {
+        val (drive, points) = record(2, speed = { i -> 40.0 + i }) { _, t -> t - 20 }
+        assertEquals(listOf(NO_SPEED, 41.0), points.map { it.speedKph })
+        assertEquals(41.0, drive.avgSpeedKph, 0.0)
+    }
+
     @Test fun `control - a fresh speed frame at every fix stores every speed as before`() {
-        val (drive, points) = record(11, speed = { i -> 40.0 + i }) { _, t -> t - 20 }
+        // A frame 20 ms before this first fix now falls 1 ms inside the drive.
+        val (drive, points) = record(11, speed = { i -> 40.0 + i }, firstFixDelayMs = 21) { _, t -> t - 20 }
         assertEquals((0 until 11).map { 40.0 + it }, points.map { it.speedKph })
         val csv = DriveExportBuilder.buildCsv(points).lines().drop(2).filter { it.isNotBlank() }
         assertEquals((0 until 11).map { "%.2f".format(java.util.Locale.ROOT, 40.0 + it) }, csv.map { it.split(',')[3] })

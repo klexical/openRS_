@@ -59,21 +59,42 @@ object StartStopCommand {
         on: Boolean,
         state: () -> VehicleState,
         connectionId: () -> Int = { com.openrs.dash.service.CanDataService.link.connectionEpoch },
-        clock: () -> Long = System::currentTimeMillis,
+        clock: (() -> Long)? = null,
         supported: () -> Boolean = { FirmwareStartStop.supported(com.openrs.dash.OpenRSDashApp.instance.firmwareVersionLabel.value) },
     ): Outcome {
         if (api == null || !supported()) return Outcome.Unsupported
         val wantLatched = !on   // latched = switched off
-        StartStop.reported(state(), clock()) ?: return Outcome.Refused
+        fun wall() = clock?.invoke() ?: System.currentTimeMillis()
+        StartStop.reported(state(), wall()) ?: return Outcome.Refused
         if (!inFlight.compareAndSet(false, true)) return Outcome.Busy
         try {
             // #720: any wait inside the sender happens here, before the starting state and the request time are read
-            api.readyToSend()
-            val now = StartStop.reported(state(), clock()) ?: return Outcome.Refused
             val link = connectionId()
-            val requestedAt = clock()
+            api.readyToSend()
+            if (connectionId() != link) return Outcome.ConnectionLost
+            var requestedAt = wall()
+            var submittedNanos = System.nanoTime()
+            var request = CommandTimer(clock)
+            var now = StartStop.reported(state(), requestedAt) ?: return Outcome.Refused
+            var refused = false
+            val answer = FirmwareAnswer()
+            val result = answer.send {
+                if (api is LoggedCommandSender) api.setStartStop(on, onWrite = { submitted ->
+                    submittedNanos = submitted
+                    request = CommandTimer(clock)
+                    requestedAt = wall()
+                }) {
+                    requestedAt = wall()
+                    val live = StartStop.reported(state(), requestedAt)
+                    refused = live == null || !supported()
+                    if (live != null) now = live
+                    !refused && connectionId() == link
+                } else api.setStartStop(on)
+            }
+            if (refused) return Outcome.Refused
+            if (connectionId() != link) return Outcome.ConnectionLost
             var unanswered: String? = null
-            api.setStartStop(on).exceptionOrNull()?.let { e ->
+            result.exceptionOrNull()?.let { e ->
                 if (e is BusyException) return Outcome.Busy
                 val text = FirmwareFailure.textOf(e)   // fixed text (#604)
                 // With the car already on the asked state there is nothing to watch for: the failure stands
@@ -81,21 +102,28 @@ object StartStopCommand {
                 unanswered = text
             }
             if (now == wantLatched) return Outcome.Already
-            val answeredAt = clock()
+            // An adapter wait must not consume the post-answer watch (#748).
+            val watch = answer.watch(result, clock)
             var heldSince = -1L
             while (true) {
                 val vs = state()
-                val at = clock()
-                val waited = at - answeredAt
+                val at = wall()
+                val waited = watch.ms()
                 if (!vs.isConnected || connectionId() != link) return Outcome.ConnectionLost
-                if (StartStop.reported(vs, at) == wantLatched) {
+                // Live frames carry the arrival time, including those queued before the write.
+                val after = vs.controlReceipts.startStop?.let { it - submittedNanos > 0L } ?: (api !is LoggedCommandSender)
+                // The extra hold interval can finish an in-window match, never start a late one.
+                if (waited > WINDOW_MS + HOLD_MS || (heldSince < 0 && waited > WINDOW_MS)) {
+                    return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(request.ms())
+                }
+                if (after && StartStop.reported(vs, at) == wantLatched) {
                     if (heldSince < 0) heldSince = waited
-                    if (waited - heldSince >= HOLD_MS) return Outcome.Confirmed(at - requestedAt, unanswered)
+                    if (waited - heldSince >= HOLD_MS) return Outcome.Confirmed(request.ms(), unanswered)
                 } else {
                     heldSince = -1L
                 }
                 if (waited >= WINDOW_MS + HOLD_MS || (heldSince < 0 && waited >= WINDOW_MS)) {
-                    return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(at - requestedAt)
+                    return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(request.ms())
                 }
                 delay(POLL_MS)
             }

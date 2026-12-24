@@ -92,7 +92,9 @@ class CarPositionTest {
     private fun code(line: String): String {
         val t = line.trimStart()
         if (t.startsWith("*") || t.startsWith("/*") || t.startsWith("//")) return ""
-        return line.substringBefore(" //")
+        // The system clock measures elapsed time without reading a fix. Preserve any Location access
+        // on the same line, including a subtraction from the current elapsed time.
+        return line.substringBefore(" //").replace("android.os.SystemClock.elapsedRealtimeNanos()", "")
     }
 
     @Test fun `only CarPosition reads a fix's age, the age limit or the drive's raw fix`() {
@@ -115,5 +117,8 @@ class CarPositionTest {
             "recorder.getLastKnownLocation()",
         )
         samples.zip(parts).forEach { (s, p) -> assertTrue(s, p.first.containsMatchIn(code(s))) }
+        val clock = "android.os.SystemClock.elapsedRealtimeNanos()"
+        assertTrue(parts.none { it.first.containsMatchIn(code("val end = $clock")) })
+        assertTrue(parts[1].first.containsMatchIn(code("val age = $clock - fix.elapsedRealtimeNanos")))
     }
 }

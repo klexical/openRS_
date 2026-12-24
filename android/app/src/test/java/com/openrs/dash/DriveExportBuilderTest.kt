@@ -5,7 +5,7 @@ import com.openrs.dash.data.DrivePointEntity
 import com.openrs.dash.data.DtcResult
 import com.openrs.dash.data.DtcStatus
 import com.openrs.dash.data.FreezeFrame
-import com.openrs.dash.data.FreezeFrameEntry
+import com.openrs.dash.diagnostics.FreezeFrameParser
 import com.openrs.dash.diagnostics.DriveExportBuilder
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -253,6 +253,21 @@ class DriveExportBuilderTest {
         tipActualKpa = 0.0, boostTargetKpa = 0.0, wgdcPct = -1.0,
     )
 
+    @Test fun dutyCsvDistinguishesLegacyMeasuredZeroFromMigrationDefaults() {
+        val zero = testPoint().copy(wgdcPct = 0.0, noReading = null, boostSource = null)
+        val gap = zero.copy(wgdcPct = -1.0)
+        val invalid = zero.copy(wgdcPct = 199.21875)
+        fun values(vararg points: DrivePointEntity): List<String> {
+            val csv = DriveExportBuilder.buildCsv(points.toList())
+            return points.indices.map { csvRow(csv, headerLine = 1, row = it + 1).getValue("wgdc_pct") }
+        }
+        assertEquals(listOf("", ""), values(zero, zero))
+        assertEquals(listOf("0.0", "", ""), values(zero, gap, invalid))
+        assertEquals(listOf("0.0"), values(zero.copy(boostSource = "CAN_0F8")))
+        assertEquals(listOf("0.0"), values(zero.copy(noReading = 0)))
+        assertEquals(listOf("", ""), values(gap, invalid))
+    }
+
     private fun csvRow(csv: String, headerLine: Int, row: Int = 1): Map<String, String> {
         val lines = csv.lines().filter { it.isNotBlank() }
         val header = lines[headerLine].split(",")
@@ -285,7 +300,7 @@ class DriveExportBuilderTest {
         val r = csvRow(DriveExportBuilder.buildCsv(listOf(pt)), headerLine = 1)
         assertEquals("-20.0", r.getValue("coolant_c"))
         assertEquals("0.4", r.getValue("fuel_pct"))
-        assertEquals("0.0", r.getValue("tire_press_lf_psi"))
+        assertEquals("0.00", r.getValue("tire_press_lf_psi"))
         assertEquals("-30.0", r.getValue("tire_temp_lf_c"))
         assertEquals("101.30", r.getValue("tip_actual_kpa"))
         assertEquals("100.00", r.getValue("boost_target_kpa"))
@@ -450,9 +465,15 @@ class DriveExportBuilderTest {
         assertTrue(summary.contains("Sport"))
     }
 
-    @Test fun `summary reports knock pulls only for v12 drives (#174)`() {
+    @Test fun `summary distinguishes candidate samples from confirmed knock (#824)`() {
         val withPulls = DriveExportBuilder.buildSummary(testDrive().copy(pullCount = 5, knockPullCount = 2), emptyList())
-        assertTrue(withPulls.contains("2 of 5 WOT pulls with KR > 0 (40%)"))
+        assertTrue(withPulls.contains("historical"))
+        assertTrue(withPulls.contains("2 of 5 WOT pulls with research samples"))
+        assertTrue(withPulls.contains("Knock not checked"))
+        assertTrue(!withPulls.contains("Knock Pulls"))
+        val unknown = DriveExportBuilder.buildSummary(testDrive().copy(pullCount = 5, knockPullCount = null), emptyList())
+        assertTrue(unknown.contains("Knock not checked"))
+        assertTrue(!unknown.contains("0 of 5"))
         val legacy = DriveExportBuilder.buildSummary(testDrive(), emptyList())
         assertTrue(!legacy.contains("Knock Pulls"))
     }
@@ -558,13 +579,9 @@ class DriveExportBuilderTest {
     }
 
     @Test fun `dtc json includes freeze frame when present`() {
-        val ff = FreezeFrame(
-            dtcCode = "P0300",
-            recordNumber = 1,
-            entries = listOf(
-                FreezeFrameEntry(did = 0x0105, rawBytes = byteArrayOf(0x50), label = "Coolant", value = "80 °C")
-            )
-        )
+        val dtc = byteArrayOf(3, 0, 0)
+        val reply = byteArrayOf(0x59, 4) + dtc + byteArrayOf(8, 1, 1, 0xF4.toByte(), 5, 0x7C)
+        val ff = requireNotNull(FreezeFrameParser.parseRecord(dtc, 1, reply))
         val dtcs = listOf(testDtc(freezeFrame = ff))
         val json = JSONObject(DriveExportBuilder.buildDtcJson(dtcs))
         val code = json.getJSONArray("codes").getJSONObject(0)
@@ -572,8 +589,10 @@ class DriveExportBuilderTest {
         val ffJson = code.getJSONObject("freezeFrame")
         assertEquals(1, ffJson.getInt("recordNumber"))
         val entries = ffJson.getJSONArray("entries")
-        assertEquals(1, entries.length())
-        assertEquals("Coolant", entries.getJSONObject(0).getString("label"))
+        assertEquals(0, entries.length())
+        assertEquals(1, ffJson.getInt("identifierCount"))
+        assertEquals(3, ffJson.getInt("dataLength"))
+        assertEquals(setOf("recordNumber", "identifierCount", "dataLength", "entries"), ffJson.keys().asSequence().toSet())
     }
 
     @Test fun `dtc json omits freeze frame when absent`() {
@@ -794,5 +813,36 @@ class DriveExportBuilderTest {
         val drive = testDrive().copy(avgStftPct = -2.0, avgLtftPct = 6.25, trimSamples = 14)
         val text = DriveExportBuilder.buildSummary(drive, listOf(testPoint()))
         assertTrue(text.contains("STFT -2.0%  LTFT +6.3%  (14 warm samples)"))
+    }
+
+    @Test fun `tyre export preserves half tenths across all four wheel columns`() {
+        val pt = testPoint().copy(tirePressLF = 33.95, tirePressRF = 35.75, tirePressLR = 36.05, tirePressRR = 37.15)
+        val r = csvRow(DriveExportBuilder.buildCsv(listOf(pt)), headerLine = 1)
+        assertEquals(listOf(33.95, 35.75, 36.05, 37.15),
+            listOf("lf", "rf", "lr", "rr").map { r.getValue("tire_press_${it}_psi").toDouble() })
+    }
+
+    @Test fun loadedBoostDoesNotImplyAMeasuredDuty() {
+        for (duty in listOf(-1.0, 199.21875, 0.0, 94.9981689453125, 95.001220703125)) {
+            val points = listOf(testPoint().copy(tipActualKpa = 202.0, boostTargetKpa = 210.0, wgdcPct = duty))
+            val sweep = org.json.JSONObject(DriveExportBuilder.buildProfileJson(testDrive(), points)).getJSONObject("boostSweep")
+            val summary = DriveExportBuilder.buildSummary(testDrive(), points)
+            val csv = csvRow(DriveExportBuilder.buildCsv(points), headerLine = 1).getValue("wgdc_pct")
+            assertTrue(sweep.has("maxWgdcPct") && sweep.has("wgdcSaturated"))
+            if (duty !in 0.0..100.0) {
+                assertTrue(sweep.isNull("avgWgdcAtPeakPct"))
+                assertEquals(duty, points.single().wgdcPct, 0.0)
+                assertTrue(sweep.isNull("maxWgdcPct") && sweep.isNull("wgdcSaturated"))
+                assertTrue(summary.contains("WGDC max unavailable"))
+                assertTrue(csv.isEmpty())
+            } else {
+                assertEquals(duty, sweep.getDouble("maxWgdcPct"), 0.0)
+                assertEquals(duty >= 95, sweep.getBoolean("wgdcSaturated"))
+                assertEquals(duty, csv.toDouble(), 0.0)
+                if (duty == 0.0) assertTrue(summary.contains("WGDC max 0%"))
+                if (duty in 94.5..<95.0) assertTrue(summary.contains("WGDC max <95%, <95% at peak"))
+                if (duty >= 95) assertTrue(summary.contains("WGDC max 95%, 95% at peak"))
+            }
+        }
     }
 }

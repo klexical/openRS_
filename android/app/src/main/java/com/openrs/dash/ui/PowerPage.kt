@@ -35,11 +35,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import com.openrs.dash.OpenRSDashApp
 import com.openrs.dash.can.ObdConstants
 import com.openrs.dash.ui.Tokens.PagePad
 import com.openrs.dash.ui.Tokens.CardGap
+import com.openrs.dash.data.dutyLabel
+import com.openrs.dash.data.PolledFreshness
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.ui.units.Shown
 import com.openrs.dash.ui.anim.SparklineData
 import com.openrs.dash.ui.anim.StaggeredColumn
 import com.openrs.dash.ui.anim.pageEntrance
@@ -73,7 +75,6 @@ import kotlin.math.roundToInt
  * Inner content for POWER — usable inside any scrolling parent (e.g. [PerfPage]).
  */
 @Composable fun PowerPageContent(vs: VehicleState, p: UserPrefs) {
-    val hasAfr = vs.afrActual > 0
     val ph = "— —"
     // Per-field gating (#198): a cell shows once its DID has actually been decoded this
     // session; engine-dependent cells also need the engine running. NRC-suppressed DIDs
@@ -81,12 +82,12 @@ import kotlin.math.roundToInt
     val running = vs.rpm > ObdConstants.FAST_POLL_MIN_RPM
     // #217: a polled cell is current, STALE (dimmed, with its age) or "— —" under the shared PolledFreshness rule —
     // never a held value presented as live. Engine-dependent cells also need the engine running.
-    val now = System.currentTimeMillis()
+    val now = wallClockMs()
     fun cell(label: String, tag: String, value: Double, engineOnly: Boolean = true,
              valid: (Double) -> Boolean = { true }, color: (Double) -> Color = { Color.Unspecified },
              fmt: (Double) -> String): Readout {
         if ((engineOnly && !running) || !valid(value)) return Readout(label, ph)
-        return when (val st = com.openrs.dash.data.PolledFreshness.state(vs, tag, value, now)) {
+        return when (val st = PolledFreshness.state(vs, tag, value, now)) {
             is com.openrs.dash.data.FieldState.Available -> Readout(label, fmt(st.value), color(st.value))
             is com.openrs.dash.data.FieldState.Stale -> Readout(label, fmt(st.value), Dim, sub = "STALE ${st.ageSeconds}s")
             else -> Readout(label, ph)
@@ -104,7 +105,8 @@ import kotlin.math.roundToInt
     val session   = telemetrySessionKey()   // demo start/reset/exit drops simulated history
     val stftSpark = remember(session) { SparklineData(60) }
     val ltftSpark = remember(session) { SparklineData(60) }
-    val afrSpark  = remember(session) { SparklineData(60) }
+    val sensorLive = vs.afrSensor1 >= 0 && PolledFreshness.isLive(vs, "afrSensor1", now)
+    val afrSpark = remember(session, sensorLive) { SparklineData(60) }
     val lastSparkSample = remember(session) { mutableLongStateOf(0L) }
     SideEffect {
         val now = vs.lastUpdate
@@ -112,13 +114,13 @@ import kotlin.math.roundToInt
             lastSparkSample.longValue = now
             stftSpark.push(vs.shortFuelTrim.toFloat())
             ltftSpark.push(vs.longFuelTrim.toFloat())
-            if (vs.afrActual > 0) afrSpark.push(vs.afrActual.toFloat())
+            if (sensorLive) afrSpark.push(vs.afrSensor1.toFloat())
         }
     }
     val sparkKey = lastSparkSample.longValue
     val stftSnap = remember(sparkKey) { stftSpark.snapshot() }
     val ltftSnap = remember(sparkKey) { ltftSpark.snapshot() }
-    val afrSnap  = remember(sparkKey) { afrSpark.snapshot() }
+    val afrSnap  = remember(afrSpark, sparkKey) { afrSpark.snapshot() }
 
     // When offline, every DataCell in these sections resolves to "— —" which
     // turns the PERF tab into a wall of fog. Force sections closed (without
@@ -146,7 +148,8 @@ import kotlin.math.roundToInt
                 .instrumentSurface().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            mixturePanel(p, vs, hasAfr, ph).forEachIndexed { i, (label, value, unit) ->
+            mixturePanel(p, vs, now, ph).forEachIndexed { i, (label, value, unit) ->
+                val hasAfr = unit.isNotEmpty()
                 if (i > 0) PanelDivider(Modifier.padding(horizontal = 8.dp))
                 Column(Modifier.weight(1f)) {
                     InstrumentLabel(label)
@@ -163,14 +166,14 @@ import kotlin.math.roundToInt
         AnimatedVisibility(visible = throttleEff, enter = expandVertically(spring(stiffness = Spring.StiffnessLow)), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))) {
             Column(verticalArrangement = Arrangement.spacedBy(CardGap)) {
                 // TIP is absolute kPa (~baro at rest); < 50 kPa can only be a bad decode. Shown against measured baro —
-                // the same reference as the TIP gauge on DRIVE (#207); absolute kPa when baro isn't known.
-                fun tipText(abs: Double) = tipText(vs, p, abs)
-                val da = vs.densityAltitudeFt
+                // shown as absolute pressure when the 0x090 reference is missing or stale.
+                fun tipText(abs: Double) = tipText(vs, p, abs, now)
+                val da = vs.densityAltitudeFt(now)
                 ReadoutGrid(listOf(
                     listOf(
                         cell("ETC ACT", "etcAngleActual", vs.etcAngleActual, engineOnly = false) { "${"%.1f".format(it)}°" },
                         cell("ETC DES", "etcAngleDesired", vs.etcAngleDesired, engineOnly = false) { "${"%.1f".format(it)}°" },
-                        cell("WGDC", "wgdcDesired", vs.wgdcDesired, engineOnly = false, valid = { it >= 0 }) { "${"%.0f".format(it)}%" },
+                        cell("WGDC", "wgdcDesired", vs.wgdcDesired, engineOnly = false, valid = { it >= 0 }) { dutyLabel(it) },
                     ),
                     listOf(
                         cell("TIP ACT", "tipActualKpa", vs.tipActualKpa, engineOnly = false, valid = { it > 50 }) { tipText(it) },
@@ -184,29 +187,21 @@ import kotlin.math.roundToInt
                     ),
                 ))
                 // Live boost sweep (#175) — target vs actual + WGDC across RPM, last 90 s
-                if (running) {
+                if (running && vs.isConnected) {
                     val sweep by com.openrs.dash.data.BoostSessionLog.samples.collectAsState()
-                    BoostSweepChart(sweep, p, DataMark)
+                    BoostSweepChart(sweep, p, DataMark, now)
                 }
             }
         }
 
-        val knockCount by OpenRSDashApp.instance.knockEventCount.collectAsState()
         SectionLabel(
             "ENGINE MANAGEMENT",
             modifier = pageEntrance(3, pageEntered),
             collapsible = true,
             expanded = engineEff,
             onToggle = { if (!offline) engineExpanded = !engineExpanded },
-            badge = if (knockCount > 0) "$knockCount KNOCK" else null,
-            badgeColor = if (knockCount > 0) Warn else null
         )
         AnimatedVisibility(visible = engineEff, enter = expandVertically(spring(stiffness = Spring.StiffnessLow)), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))) {
-            // Retard is POSITIVE (parser raw / −512) — > 1° = knock, matching the header counter.
-            // In range reads in ink; only a knocking cylinder turns amber.
-            fun kr(cyl: Int, tag: String, v: Double) =
-                cell("CYL $cyl", tag, v, color = { if (it > 1.0) Warn else Frost }) { formatKr(it) }
-            val krLevel = if (listOf(vs.ignCorrCyl1, vs.ignCorrCyl2, vs.ignCorrCyl3, vs.ignCorrCyl4).any { it > 1.0 } && running) Level.WARN else Level.NORMAL
             ReadoutGrid(listOf(
                 listOf(
                     cell("TIMING", "timingAdvance", vs.timingAdvance) { "${"%.1f".format(it)}°" },
@@ -219,23 +214,16 @@ import kotlin.math.roundToInt
                     cell("VCT EXHAUST", "vctExhaustAngle", vs.vctExhaustAngle) { "${"%.1f".format(it)}°" },
                     null, null,
                 ),
-                listOf(kr(1, "ignCorrCyl1", vs.ignCorrCyl1), kr(2, "ignCorrCyl2", vs.ignCorrCyl2),
-                       kr(3, "ignCorrCyl3", vs.ignCorrCyl3), kr(4, "ignCorrCyl4", vs.ignCorrCyl4)),
-            ), level = krLevel, captions = mapOf(2 to "KNOCK RETARD"))
+                // #222: PCM 0x03EF is not identified — its raw value, never a knock cylinder
+                listOf(cell("PCM 03EF", "pcm03EfRaw", vs.pcm03EfRaw, valid = { it >= 0 }) { "0x%04X".format(it.toInt()) },
+                       null, null, null),
+            ), captions = mapOf(2 to "UNIDENTIFIED"))
         }
 
         SectionLabel("FUEL TRIMS & AFR", modifier = pageEntrance(4, pageEntered), collapsible = true, expanded = fuelEff, onToggle = { if (!offline) fuelExpanded = !fuelExpanded })
         AnimatedVisibility(visible = fuelEff, enter = expandVertically(spring(stiffness = Spring.StiffnessLow)), exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow))) {
-            val stftState = com.openrs.dash.data.fieldState(
-                value = vs.shortFuelTrim,
-                lastUpdateMs = vs.fieldLastUpdateMs["shortFuelTrim"],
-                pollIntervalMs = com.openrs.dash.can.ObdConstants.PCM_SLOW_REFRESH_MS
-            )
-            val ltftState = com.openrs.dash.data.fieldState(
-                value = vs.longFuelTrim,
-                lastUpdateMs = vs.fieldLastUpdateMs["longFuelTrim"],
-                pollIntervalMs = com.openrs.dash.can.ObdConstants.PCM_SLOW_REFRESH_MS
-            )
+            val stftState = PolledFreshness.state(vs, "shortFuelTrim", vs.shortFuelTrim, now)
+            val ltftState = PolledFreshness.state(vs, "longFuelTrim", vs.longFuelTrim, now)
             // Same availability semantics as AvailCell: value, value + "STALE Ns", or "— —".
             fun trim(label: String, st: com.openrs.dash.data.FieldState<Double>, color: Color, spark: List<Float>) = when (st) {
                 is com.openrs.dash.data.FieldState.Available ->
@@ -244,17 +232,20 @@ import kotlin.math.roundToInt
                     Readout(label, "%.1f%%".format(st.value), Dim, sub = "STALE ${st.ageSeconds}s", spark = spark.takeIf { it.size >= 2 })
                 else -> Readout(label, ph)
             }
-            val trimLevel = worstLevel(listOf(trimLevel(vs.shortFuelTrim, 10.0), trimLevel(vs.longFuelTrim, com.openrs.dash.data.FuelTrimDrift.ALERT_LTFT_PCT))
-                .takeIf { stftState is com.openrs.dash.data.FieldState.Available || ltftState is com.openrs.dash.data.FieldState.Available } ?: emptyList())
+            val trimLevel = worstLevel(buildList {
+                if (stftState is com.openrs.dash.data.FieldState.Available) add(trimLevel(stftState.value, 10.0))
+                if (ltftState is com.openrs.dash.data.FieldState.Available)
+                    add(trimLevel(ltftState.value, com.openrs.dash.data.FuelTrimDrift.ALERT_LTFT_PCT))
+            })
             ReadoutGrid(listOf(
                 listOf(
                     trim("SHORT FT", stftState, fuelTrimColor(vs.shortFuelTrim), stftSnap),
                     trim("LONG FT", ltftState, ltftColor(vs.longFuelTrim), ltftSnap),
-                    Readout(BARO_LABEL, baroText(p, vs.barometricPressure)),
+                    Readout(BARO_LABEL, com.openrs.dash.data.BoostRule.baroKpa(vs, now)?.let { baroText(p, it) } ?: ph),
                 ),
                 listOf(
-                    cell("CMD ${p.mixtureWord}", "commandedAfr", vs.commandedAfr, engineOnly = false, valid = { it > 0 }) { p.mixtureFromLambda(it).text },
-                    cell("${p.mixtureWord} SEN1", "afrSensor1", vs.afrSensor1, engineOnly = false, valid = { it > 0 }) { p.mixtureFromAfr(it).text }
+                    cell("CMD ${p.mixtureWord}", "commandedAfr", vs.commandedAfr, engineOnly = false, valid = { it >= 0 }) { p.mixtureFromLambda(it).text },
+                    cell("${p.mixtureWord} SEN1", "afrSensor1", vs.afrSensor1, engineOnly = false, valid = { it >= 0 }) { p.mixtureFromAfr(it).text }
                         .copy(spark = afrSnap.takeIf { it.size >= 2 }),
                     cell("O2 VOLT", "o2Voltage", vs.o2Voltage) { "${"%.3f".format(it)}V" },
                 ),
@@ -285,10 +276,6 @@ private fun ltftColor(trim: Double) = when {
     else                                                      -> Frost
 }
 
-/** KR in degrees; values that round to zero print as "0.00°" (no "-0.00°" from the /−512 scale). */
-internal fun formatKr(deg: Double): String =
-    if (kotlin.math.abs(deg) < 0.005) "0.00°" else "${"%.2f".format(deg)}°"
-
 // ── Unit text (#464) — every value through the units formatter (ui/units/Units.kt) ─────────────────────────────────
 
 /** HP fuel rail (0xF423, stored psi) in the engine-pressure unit. */
@@ -303,6 +290,25 @@ internal fun baroText(p: UserPrefs, kpaAbs: Double): String = p.airAbsLabelled(k
 /** BARO's label says it is absolute, so its value keeps one line at 360 dp ("29.92 inHg", `UnitsFitTest`). */
 internal const val BARO_LABEL = "BARO ABS"
 
+/**
+ * Density altitude in feet — computed from barometric pressure and ambient temp.
+ * Returns null unless both inputs are current.
+ *
+ * Uses the Koch chart approximation (standard in automotive tuning):
+ *   PA = 145442.16 × (1 − (P / 1013.25)^0.190284)
+ *   ISA = 15 − 0.001981 × PA
+ *   DA = PA + 120 × (OAT − ISA)
+ */
+internal fun VehicleState.densityAltitudeFt(nowMs: Long): Int? {
+    val baro = com.openrs.dash.data.BoostRule.baroKpa(this, nowMs) ?: return null
+    val ambientAt = fieldLastUpdateMs["ambientTempC"] ?: return null
+    if (ambientAt > nowMs || tempAvail(ambientTempC, "ambientTempC", nowMs) != TempAvail.AVAILABLE) return null
+    val pressureHpa = baro * 10.0  // kPa → hPa
+    val pa = 145442.16 * (1 - Math.pow(pressureHpa / 1013.25, 0.190284))
+    val isa = 15.0 - 0.001981 * pa
+    return (pa + 120.0 * (ambientTempC - isa)).toInt()
+}
+
 /** Density altitude (computed in feet) in the altitude unit; null until baro and ambient are known. */
 internal fun densityAltitudeText(p: UserPrefs, ft: Int?): String? = ft?.let { p.altitudeFt(it.toDouble()).text }
 
@@ -310,19 +316,21 @@ internal fun densityAltitudeText(p: UserPrefs, ft: Int?): String? = ft?.let { p.
  * TIP (absolute kPa) against measured baro in the boost unit (#207); absolute in the air-pressure unit when baro isn't
  * known. Shared by POWER and the Custom Dashboard.
  */
-internal fun tipText(vs: VehicleState, p: UserPrefs, absKpa: Double): String =
-    com.openrs.dash.data.BoostRule.gaugeVsBaro(vs, absKpa)?.let { g -> p.boostGauge(g).text } ?: p.airAbs(absKpa).text
+internal fun tipText(vs: VehicleState, p: UserPrefs, absKpa: Double, nowMs: Long): String =
+    com.openrs.dash.data.BoostRule.gaugeVsBaro(vs, absKpa, nowMs)?.let { g -> p.boostGauge(g).text } ?: p.airAbs(absKpa).text
 
 /**
  * POWER's mixture panel: the chosen mixture unit leads (actual, desired), the other form is the third cell (#464).
  * Values are (label, value, unit); the unit prints only with a value.
  */
-internal fun mixturePanel(p: UserPrefs, vs: VehicleState, hasAfr: Boolean, ph: String): List<Triple<String, String, String>> {
-    fun lead(afr: Double) = p.mixtureFromAfr(afr)
-    val actual = lead(vs.afrActual); val desired = lead(vs.afrDesired); val other = p.mixtureOtherFromAfr(vs.afrActual)
+internal fun mixturePanel(p: UserPrefs, vs: VehicleState, nowMs: Long, ph: String): List<Triple<String, String, String>> {
+    // F434 supplies the measured mixture in both units. F444 has its own reply and expiry.
+    val actual = vs.afrActual.takeIf { it >= 0 && PolledFreshness.isLive(vs, "afrActual", nowMs) }
+    val desired = vs.afrDesired.takeIf { it >= 0 && PolledFreshness.isLive(vs, "afrDesired", nowMs) }
+    fun row(label: String, shown: Shown?) = Triple(label, shown?.value ?: ph, shown?.unit.orEmpty())
     return listOf(
-        Triple("${p.mixtureWord} ACTUAL", if (hasAfr) actual.value else ph, actual.unit),
-        Triple("${p.mixtureWord} DESIRED", if (hasAfr) desired.value else ph, desired.unit),
-        Triple(p.mixtureOtherWord, if (hasAfr) other.value else ph, other.unit),
+        row("${p.mixtureWord} ACTUAL", actual?.let { p.mixtureFromAfr(it) }),
+        row("${p.mixtureWord} DESIRED", desired?.let { p.mixtureFromAfr(it) }),
+        row(p.mixtureOtherWord, actual?.let { p.mixtureOtherFromAfr(it) }),
     )
 }

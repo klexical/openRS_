@@ -17,6 +17,8 @@ import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.DrivePage
 import com.openrs.dash.ui.LinkUi
 import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.TyreThreshold
+import com.openrs.dash.ui.ThermalReadinessSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,6 +43,45 @@ import java.time.Duration
 class DriveTyreAlertFreshnessTest {
 
     private val now get() = System.currentTimeMillis()
+
+    // DRIVE reads a process-wide thermal verdict as well as the supplied tyre fixture.
+    // Evaluate this test application's idle link now, before the asynchronous 1 Hz tick.
+    @org.junit.Before fun isolateThermalState() {
+        check(!OpenRSDashApp.instance.vehicleState.value.isConnected)
+        ThermalReadinessSession.reset()
+    }
+
+    @Test fun anIndependentThermalAdvisoryPrecedesTheTyreSummaryUntilCleared() {
+        val stream = OpenRSDashApp.instance.liveTelemetry
+        fun samePressures() = said { withOil(car(lf = 42.0, lfAgeMs = 61_000L)) }
+        try {
+            stream.showForTest(VehicleState(isConnected = true))
+            ThermalReadinessSession.reset()
+            val checking = samePressures()
+            assertTrue("$checking", "CHECKING" in checking && "Oil not reporting" in checking)
+        } finally {
+            stream.showForTest(VehicleState())
+            isolateThermalState()
+        }
+        val held = samePressures()
+        assertTrue("$held", "STALE DATA" in held && "CHECKING" !in held)
+    }
+
+    @Test fun elapsedExpiredWheelCannotCreateAScreenImbalance() {
+        val old = android.os.SystemClock.elapsedRealtimeNanos()
+        // Robolectric's next Compose frame sets elapsed time from uptime. Advance
+        // both shadow clocks and check the two independent ages after rendering.
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofSeconds(62))
+        var rendered = VehicleState()
+        val values = said {
+            val vs = withOil(car(42.0, 36.0, 36.0, 36.0, lfAgeMs = 59_000))
+            vs.copy(controlReceipts = vs.controlReceipts.copy(eventElapsedNanos = mapOf("tirePressLF" to old)))
+                .also { rendered = it }
+        }
+        assertTrue(android.os.SystemClock.elapsedRealtimeNanos() - old >= 62_000_000_000L)
+        assertTrue(now - rendered.fieldLastUpdateMs.getValue("tirePressLF") in 59_000L..60_000L)
+        assertTrue("$values", "STALE DATA" in values && "TYRE IMBALANCE" !in values)
+    }
 
     /** BCM 0x2813 (LF) / 0x2814 (RF) / 0x2816 (LR) / 0x2815 (RR) reply for [psi]: psi = raw / 20. */
     private fun tpms(did: Int, psi: Double): ByteArray {
@@ -132,5 +173,115 @@ class DriveTyreAlertFreshnessTest {
         val bar = UserPrefs(tireUnit = "BAR")
         assertTrue(tyreAlerts(said(bar) { car(lf = 25.0) }).any { it.startsWith("FL TYRE LOW") })
         assertEquals(emptyList<String>(), tyreAlerts(said(bar) { car(lf = 25.0, lfAgeMs = 3 * 60_000L) }))
+    }
+
+    @Test fun `one wheel alone can raise a pressure alert even before front left answers`() {
+        for ((did, pos) in listOf(0x2813 to "FL", 0x2814 to "FR", 0x2815 to "RR", 0x2816 to "RL")) {
+            val s = said { reply(VehicleState(isConnected = true, lastUpdate = now), did, 29.5) }
+            assertTrue("$pos missing from $s", s.any { it.startsWith("$pos TYRE LOW") })
+            assertTrue("$s", "ALL NORMAL" !in s)
+        }
+    }
+
+    @Test fun `rear only caution and high use the same limits as a complete set`() {
+        for ((psi, word) in listOf(32.0 to "PRESSURE", 52.0 to "HIGH")) {
+            val s = said { reply(VehicleState(isConnected = true, lastUpdate = now), 0x2815, psi) }
+            assertTrue("$s", s.any { it.startsWith("RR TYRE $word") })
+        }
+    }
+
+    @Test fun `tyre alert near Low does not round up to the threshold`() {
+        val s = tyreAlerts(said { car(lf = 29.95) })
+        assertTrue("$s", s.any { it.startsWith("FL 29.95 psi LOW") })
+    }
+
+    @Test fun `DRIVE uses strict boundaries for decimal limits from Settings`() {
+        val p = UserPrefs(tireLowPsi = 33.95f, tireWarnPsi = 35.05f, tireHighPsi = 50.05f)
+        val boundary = tyreAlerts(said(p) { car(lf = 33.95, rf = 35.05, rr = 50.05) })
+        assertTrue("$boundary", boundary.any { it.startsWith("FL TYRE PRESSURE") })
+        assertTrue("$boundary", boundary.none { "LOW" in it || "HIGH" in it })
+        val beyond = tyreAlerts(said(p) { car(lf = 33.9, rr = 50.1) })
+        assertTrue("$beyond", beyond.any { "LOW" in it } && beyond.any { "HIGH" in it })
+    }
+
+    @Test fun `a metric low limit entered between BCM steps is visibly above a low reading`() {
+        for ((unit, entry, expected) in listOf(Triple("KPA", "211", "210.98"), Triple("BAR", "2.11", "2.1098"))) {
+            val low = TyreThreshold.of(30f, unit).edit(entry).resolvePsi(unit)!!
+            val prefs = UserPrefs(tireUnit = unit, tireLowPsi = low)
+            val texts = tyreAlerts(said(prefs) { car(lf = 30.60) })
+            assertTrue("$texts", texts.any { it.startsWith("FL $expected ${prefs.tireLabel} LOW") })
+        }
+    }
+
+    /** Give VEHICLE a current, normal oil reading so it can otherwise report ALL NORMAL. */
+    private fun withOil(vs: VehicleState, oilC: Double = 90.0): VehicleState =
+        vs.copy(oilTempC = oilC, fieldLastUpdateMs = vs.fieldLastUpdateMs + ("oilTempC" to now))
+
+    @Test fun `held pressure leaves no all clear even if the other wheels are current`() {
+        for (psi in listOf(29.95, 38.0, 50.05)) {
+            val s = said { withOil(car(lf = psi, lfAgeMs = 61_000L)) }
+            assertTrue("$s", "STALE DATA" in s && "ALL NORMAL" !in s)
+            assertEquals("$s", emptyList<String>(), tyreAlerts(s))
+        }
+    }
+
+    @Test fun `all held after a low reading says stale data until pressures recover`() {
+        val held = said { withOil(car(lf = 29.95, lfAgeMs = 65_000L, othersAgeMs = 65_000L)) }
+        assertTrue("$held", "STALE DATA" in held && "ALL NORMAL" !in held)
+        assertEquals("$held", emptyList<String>(), tyreAlerts(held))
+        val recovered = said { withOil(car(lf = 36.0)) }
+        assertTrue("$recovered", "ALL NORMAL" in recovered && "STALE DATA" !in recovered)
+    }
+
+    @Test fun `held pressure does not replace a live warning or the offline label`() {
+        val live = said { withOil(car(lf = 29.95, lfAgeMs = 61_000L, rr = 50.05)) }
+        assertTrue("$live", "RR TYRE HIGH" in live && "STALE DATA" !in live)
+        val hot = said { withOil(car(lf = 25.0, lfAgeMs = 61_000L), oilC = 160.0) }
+        assertTrue("$hot", "OIL CRITICAL" in hot && "STALE DATA" !in hot)
+        val off = said { withOil(car(lf = 29.95, connected = false)) }
+        assertTrue("$off", "OFFLINE · LAST KNOWN" in off && "ALL NORMAL" !in off)
+    }
+
+    @Test fun `only held pressures affect the all-clear after the last current warning`() {
+        for (age in listOf<Long?>(null, -10_000L, 61_000L)) {
+            val s = said {
+                val vs = withOil(car(lf = 36.0))
+                val stamps = vs.fieldLastUpdateMs - "tirePressRR"
+                vs.copy(fieldLastUpdateMs = if (age == null) stamps else stamps + ("tirePressRR" to now - age))
+            }
+            assertTrue("$age $s", "STALE DATA" in s && "ALL NORMAL" !in s)
+        }
+        val tempOnly = said {
+            val vs = withOil(car(lf = 36.0))
+            vs.copy(tireTempLF = 19.0, fieldLastUpdateMs = vs.fieldLastUpdateMs + ("tireTempLF" to now - 61_000L))
+        }
+        assertTrue("$tempOnly", "ALL NORMAL" in tempOnly && "STALE DATA" !in tempOnly)
+    }
+
+    @Test fun `a current imbalance replaces an otherwise normal summary without a new banner`() {
+        val prefs = UserPrefs(tireLowPsi = 28f, tireWarnPsi = 30f)
+        for (high in listOf(35.75, 35.8, 35.85)) {
+            val s = said(prefs) { withOil(car(lf = 31.8, rf = high, lr = 34.5, rr = 35.0)) }
+            assertEquals("$high $s", high < 35.8, "ALL NORMAL" in s)
+            assertEquals("$high $s", if (high < 35.8) 0 else 1, s.count { it == "TYRE IMBALANCE" })
+            assertTrue("$s", tyreAlerts(s).all { it == "TYRE IMBALANCE" })
+        }
+        val metric = said(UserPrefs(tireUnit = "KPA")) { withOil(car(lf = 36.05, rf = 35.1, lr = 39.2, rr = 37.95)) }
+        assertTrue("$metric", "TYRE IMBALANCE" in metric && "ALL NORMAL" !in metric)
+    }
+
+    @Test fun `imbalance excludes a held corner and never displaces a current individual alert`() {
+        val stale = said { withOil(car(lf = 42.0, lfAgeMs = 61_000L)) }
+        assertTrue("$stale", "STALE DATA" in stale && "TYRE IMBALANCE" !in stale)
+        val live = said { withOil(car(lf = 38.0, rr = 29.95)) }
+        assertTrue("$live", "RR TYRE LOW" in live && "TYRE IMBALANCE" !in live)
+    }
+
+    @Test fun `a caution retains the same sensor step as the card near the imbalance limit`() {
+        for (high in listOf(35.7, 35.75, 35.8)) {
+            val s = tyreAlerts(said { car(lf = 31.75, rf = high, lr = 34.5, rr = 35.0) })
+            assertTrue("$high $s", "FL 31.75 psi" in s)
+            assertTrue("$high $s", s.any { it.startsWith("FL TYRE PRESSURE") } && "TYRE IMBALANCE" !in s)
+        }
     }
 }

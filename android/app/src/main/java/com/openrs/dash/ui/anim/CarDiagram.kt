@@ -27,6 +27,7 @@ import com.openrs.dash.ui.Orange
 import com.openrs.dash.ui.TyreView
 import com.openrs.dash.ui.Warn
 import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.asTyreLimit
 import kotlin.math.roundToInt
 
 /**
@@ -42,9 +43,9 @@ internal fun CarDiagram(
     prefs: UserPrefs,
     modifier: Modifier = Modifier
 ) {
-    val low = prefs.tireLowPsi.toDouble()
-    val warn = prefs.tireWarnPsi.toDouble()
-    val high = prefs.tireHighPsi.toDouble()
+    val low = prefs.tireLowPsi.asTyreLimit()
+    val warn = prefs.tireWarnPsi.asTyreLimit()
+    val high = prefs.tireHighPsi.asTyreLimit()
     // Normal tyres take the neutral data mark (never the paint, see DataMark); warning / critical / no data take over. A held reading is
     // never tinted by its pressure: the wheel is muted and banded (last-known), like its card.
     val colors = tyres.mapIndexed { i, t ->

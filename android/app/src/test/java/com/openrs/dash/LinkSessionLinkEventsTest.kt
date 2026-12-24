@@ -2,6 +2,7 @@ package com.openrs.dash
 
 import com.openrs.dash.can.LinkPhase
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.service.LinkOwnership
 import com.openrs.dash.service.LinkSession
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -131,6 +132,18 @@ class LinkSessionLinkEventsTest {
         assertEquals(listOf("back", "engine:7"), rec.events)
     }
 
+    @Test fun `a reconnect handshake alone cannot revive the previous diagnostic tyre reading`() {
+        DiagnosticLogger.sessionStart("test", 0, prefs = null)
+        val s = session(own.begin(), Rec())
+        s.onConnectionBack()
+        val last = VehicleState(isConnected = true, tirePressLF = 35.05).markFresh("tirePressLF")
+        DiagnosticLogger.logFrame(0x090, ByteArray(8), last, "", null)
+        s.onHandshake()
+        s.onConnectionBack()
+        val held = requireNotNull(DiagnosticLogger.lastVehicleState)
+        assertEquals(last.copy(isConnected = false), held)
+    }
+
     @Test fun `the same job's connection coming back is a new connection - the previous one's readings are forgotten`() {
         val state = MutableStateFlow(VehicleState())
         val telemetry = com.openrs.dash.data.LiveTelemetry(state)
@@ -150,5 +163,39 @@ class LinkSessionLinkEventsTest {
         assertEquals(-99.0, state.value.oilTempC, 0.0)
         assertEquals("the link flags stay", true, state.value.isConnected)
         assertEquals("a drop keeps the knock record (the owner's decision, ADR 0002)", 1, telemetry.knockCount.value)
+    }
+
+    @Test fun onePhysicalHandshakeOpensOnceEvenIfPresentationAndEndArriveLate() {
+        val recorder = Rec()
+        val gen = own.begin()
+        val session = session(gen, recorder)
+        val first = com.openrs.dash.can.TransportAttempt()
+        session.onHandshake(first)
+        val initial = own.connectionEpoch
+        session.onHandshake(first)
+        session.onConnectionBack()
+        assertEquals(false, own.publish(gen, LinkPhase.RECONNECTING) { error("stale retry published") })
+        assertEquals(initial, own.connectionEpoch)
+        assertEquals(listOf("back"), recorder.events)
+
+        first.end()
+        val loss = own.connectionEpoch
+        assertEquals(false, loss == initial)
+        assertEquals(false, own.publish(gen, LinkPhase.CONNECTED) { error("late connected published") })
+        session.onHandshake(first)
+        assertEquals(loss, own.connectionEpoch)
+        val second = com.openrs.dash.can.TransportAttempt()
+        session.onHandshake(second)
+        val replacement = own.connectionEpoch
+        assertEquals(false, replacement == loss || replacement == initial)
+        first.end()
+        session.onHandshake(first)
+        session.onHandshake(second)
+        assertEquals(true, own.publish(gen, LinkPhase.CONNECTED) {})
+        assertEquals(replacement, own.connectionEpoch)
+        own.end(LinkPhase.OFF)
+        assertEquals(true, second.ended)
+        session.onHandshake(com.openrs.dash.can.TransportAttempt())
+        assertEquals(listOf("back", "back"), recorder.events)
     }
 }

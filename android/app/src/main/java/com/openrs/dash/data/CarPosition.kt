@@ -17,6 +17,10 @@ object CarPosition {
     /** A fix older than this is not where the car is (1 Hz requests). The lap timer's guard uses the same limit. */
     const val MAX_FIX_AGE_MS = 2_000L
 
+    /** Acquisition and callback use the same clock across sleep. A platform fix without
+     * a reliable acquisition time cannot be assigned to a recording interval. */
+    internal fun acquired(location: Location): Long? = location.elapsedRealtimeNanos.takeIf { it > 0L }
+
     /** How old [location] is at [nowMs]: on the monotonic clock when the fix carries it, else the wall clock. */
     fun ageMs(location: Location, nowMs: Long): Long =
         if (location.elapsedRealtimeNanos > 0L) (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000L
@@ -29,6 +33,20 @@ object CarPosition {
     fun placeable(state: DriveState, nowMs: Long): Location? =
         if (!state.isRecording) null
         else state.currentLocation?.takeIf { ageMs(it, nowMs) <= MAX_FIX_AGE_MS }
+
+    internal fun recorded(state: DriveState, nowMs: Long): Location? =
+        if (state.currentLocationRecorded) placeable(state, nowMs) else null
+
+    // Wall-clock intervals can overlap. Take the Room identity and coordinates from
+    // one immutable recorder state, never from two reads straddling STOP and START.
+    internal data class Owner(val driveId: Long, val startTime: Long)
+    internal class LoggedFix(val owner: Owner, val lat: Double, val lng: Double)
+
+    internal fun forLog(state: DriveState, nowMs: Long): LoggedFix? {
+        if (state.driveId <= 0) return null
+        val fix = recorded(state, nowMs) ?: return null
+        return LoggedFix(Owner(state.driveId, state.startTime), fix.latitude, fix.longitude)
+    }
 
     /** The platform's last-known fix and the moment TRIP ASKED for it (app wall clock), see [idleFetch]. */
     data class IdleFix(val location: Location, val askedAtMs: Long)

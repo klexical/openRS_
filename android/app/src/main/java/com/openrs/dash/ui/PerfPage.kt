@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.openrs.dash.OpenRSDashApp
 import com.openrs.dash.data.PerformanceTimer
+import com.openrs.dash.data.toPerfRun
 import com.openrs.dash.data.VehicleState
 import androidx.compose.ui.graphics.Color
 import com.openrs.dash.ui.Tokens.CardGap
@@ -79,7 +80,7 @@ fun PerfPage(vs: VehicleState, p: UserPrefs, onReset: () -> Unit, control: LinkC
         PerformanceTimerCard(vs, p, control)
         PersonalBestsCard()
         GForceSection(vs, onReset)
-        KnockEventsCard(p)
+        // #824: keep research capture running, withhold the card until the PCM signal is verified.
         FuelTrimDriftCard()
         PowerPageContent(vs, p)
     }
@@ -236,7 +237,8 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs, control: LinkCo
     val result by PerformanceTimer.result.collectAsState()
     val best60 by PerformanceTimer.best60Ms.collectAsState()
     val best100 by PerformanceTimer.best100Ms.collectAsState()
-    val speedMph by PerformanceTimer.currentSpeedMph.collectAsState()
+    // The raw gauge remains independent of the corroboration required for timer splits.
+    val speedMph = com.openrs.dash.data.PointGap.liveSpeed(vs, wallClockMs())?.times(UnitFactors.KM_TO_MI)
     val accent = LocalThemeAccent.current
     val haptic = LocalHapticFeedback.current
 
@@ -282,21 +284,14 @@ private fun PerformanceTimerCard(vs: VehicleState, p: UserPrefs, control: LinkCo
                 // Demo runs stay in memory — never persisted with real perf history.
                 if (finishResult != null && !com.openrs.dash.demo.DemoMode.isActive) {
                     val app = com.openrs.dash.OpenRSDashApp.instance
+                    // As in DriveRecorder, freeze the readings before timestamping the saved result.
+                    val snapshot = app.vehicleState.value
+                    val finishedAt = System.currentTimeMillis()
+                    val ambient = snapshot.ambientForHistory(finishedAt)
                     val driveId = app.driveRecorder.driveState.value.let { if (it.isRecording) it.driveId else null }
                     Thread {
                         try {
-                            app.driveDb.driveDao().insertPerfRun(
-                                com.openrs.dash.data.PerfRunEntity(
-                                    driveId = driveId,
-                                    timestamp = System.currentTimeMillis(),
-                                    zeroTo60Ms = finishResult.zeroTo60Ms,
-                                    zeroTo100Ms = finishResult.zeroTo100Ms,
-                                    peakRpm = finishResult.peakRpm,
-                                    peakBoostPsi = 0.0,   // not stored: no source column (#207); exports omit it
-                                    launchRpm = finishResult.launchRpm,
-                                    ambientTempC = vs.ambientTempC
-                                )
-                            )
+                            app.driveDb.driveDao().insertPerfRun(finishResult.toPerfRun(driveId, finishedAt, ambient))
                         } catch (_: Exception) {}
                     }.start()
                 }
@@ -368,7 +363,7 @@ private fun TimerArmedRow(onCancel: () -> Unit) {
 }
 
 @Composable
-private fun TimerRunningRow(elapsedMs: Long, speedMph: Double, showKph: Boolean, onFinish60: () -> Unit) {
+private fun TimerRunningRow(elapsedMs: Long, speedMph: Double?, showKph: Boolean, onFinish60: () -> Unit) {
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -386,7 +381,7 @@ private fun TimerRunningRow(elapsedMs: Long, speedMph: Double, showKph: Boolean,
                 style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
             )
             // MPH first — the targets are mph; km/h users also get their unit
-            InstrumentMeta("%.0f".format(speedMph) + " " + UnitText.MPH +
+            InstrumentMeta(if (speedMph == null) "—" else "%.0f".format(speedMph) + " " + UnitText.MPH +
                 if (showKph) " · " + "%.0f".format(speedMph / UnitFactors.KM_TO_MI) + " " + UnitText.KMH else "")
         }
         Box(
@@ -447,8 +442,8 @@ private fun TimerResultRow(
 
         // Stats row
         Row(Modifier.fillMaxWidth()) {
-            MiniReadout("LAUNCH", "${"%.0f".format(result.launchRpm)} RPM", Modifier.weight(1f))
-            MiniReadout("PEAK RPM", "%.0f".format(result.peakRpm), Modifier.weight(1f))
+            MiniReadout("LAUNCH", result.launchRpm?.let { "%.0f RPM".format(it) } ?: "—", Modifier.weight(1f))
+            MiniReadout("PEAK RPM", result.peakRpm?.let { "%.0f".format(it) } ?: "—", Modifier.weight(1f))
             // #207: named by its source (boost, as on the gauge); no reading during the run → "—"
             val peak = result.shownBoostPeak
             MiniReadout(if (peak?.first == com.openrs.dash.data.BoostSource.TIP_033E) "PEAK TIP" else "PEAK BOOST",

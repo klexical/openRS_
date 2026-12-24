@@ -1,0 +1,1 @@
+- **PERF uses the time each speed report arrived** — A speed interruption longer than two seconds can no longer earn a split. A completed 60 mph time is kept. Missing or old RPM readings stay unknown at launch and in new results. ([#718](https://github.com/klexical/openRS_/issues/718))

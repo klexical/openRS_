@@ -15,6 +15,13 @@ import org.junit.Test
  */
 class KnockLoggerTest {
 
+    @Test fun missingGearIsAnEmptyResearchCell() {
+        val events = listOf(ev(1, 2.0, rpm = -1, gear = 0), ev(2, 2.0, gear = 0), ev(3, 2.0, gear = 3))
+        val rows = DriveExportBuilder.buildKnockCsv(events).lines().drop(2).filter { it.isNotBlank() }
+        assertEquals(listOf("", "", "3"), rows.map { it.split(',')[6] })
+        assertEquals(listOf("", "3000", "3000"), rows.map { it.split(',')[2] })
+    }
+
     private fun ev(
         ts: Long,
         kr: Double,

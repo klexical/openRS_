@@ -1,5 +1,6 @@
 package com.openrs.dash
 
+import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.can.ObdConstants
 import com.openrs.dash.can.ObdResponseParser
 import com.openrs.dash.data.ChargeTarget
@@ -34,7 +35,7 @@ class BatteryChargingTargetTest {
     /** A 0x0304 reply received with the engine running ([running]), 5 s ago; CAN frames current unless [lastFrameAgeMs]. */
     private fun vs(volts: Double, rpm: Double, running: Boolean = true, lastFrameAgeMs: Long = 0L) = VehicleState(
         isConnected = true, batteryVoltage = volts, rpm = rpm, lastUpdate = now - lastFrameAgeMs,
-        fieldLastUpdateMs = mapOf("batteryVoltage" to now - 5_000L) +
+        fieldLastUpdateMs = mapOf("batteryVoltage" to now - 5_000L, CanDecoder.RPM_TAG to now) +
             (if (running) mapOf(ChargeTarget.RUNNING_TAG to now - 5_000L) else emptyMap()),
     )
     private val cell = DashCell("batteryVoltage", "number", "CHG")
@@ -102,7 +103,7 @@ class BatteryChargingTargetTest {
         val afterSweep = decode(parked, 10.60)
         assertNull("not stamped as a running reply", afterSweep.fieldLastUpdateMs[ChargeTarget.RUNNING_TAG])
         val t = System.currentTimeMillis()
-        val started = afterSweep.copy(rpm = 850.0, lastUpdate = t)       // CAN 0x090 after the start
+        val started = afterSweep.copy(rpm = 850.0, lastUpdate = t).markFresh(CanDecoder.RPM_TAG, now = t)       // CAN 0x090 after the start
         assertEquals("— —" to Level.NONE, batteryCell(started, t))
         assertEquals("— —", resolveValue(started, UserPrefs(), cell, t).first)
 
@@ -110,6 +111,30 @@ class BatteryChargingTargetTest {
         val t2 = System.currentTimeMillis()
         assertEquals("14.9V" to Level.NORMAL, batteryCell(running.copy(lastUpdate = t2), t2))
         assertEquals("14.90V", resolveValue(running, UserPrefs(), cell, t2).first)
+    }
+
+    @Test fun `a previous running marker cannot validate a parked reply across rollback or equal receipt times`() {
+        fun response(vs: VehicleState, volts: Double, at: Long): VehicleState {
+            var reply: VehicleState? = null
+            ObdResponseParser.parsePcmResponseAt(reply0304(volts), vs, at) { reply = it }
+            return requireNotNull(reply)
+        }
+        val start = VehicleState(isConnected = true, rpm = 850.0, lastUpdate = 120_000L).markFresh(CanDecoder.RPM_TAG, now = 120_000L)
+        val first = response(start, 14.9, 120_000L)
+        val parked = ObdMerge.merge(start, first).copy(rpm = 0.0)
+        val old = response(parked, 10.6, 155_000L)
+        val before = ObdMerge.merge(parked, old)
+        for (at in listOf(60_000L, 120_000L)) {
+            val after = ObdMerge.merge(before, response(before, 10.6, at))
+            val t = at + 1000L
+            val restarted = ObdMerge.merge(after, first).copy(rpm = 850.0, lastUpdate = t).markFresh(CanDecoder.RPM_TAG, now = t)
+            assertEquals("— —" to Level.NONE, batteryCell(restarted, t))
+            assertEquals("— —", resolveValue(restarted, UserPrefs(), cell, t).first)
+            val running = ObdMerge.merge(restarted, response(restarted, 14.9, t))
+            val delayed = ObdMerge.merge(running, old)
+            assertEquals("14.9V" to Level.NORMAL, batteryCell(delayed, t))
+            assertEquals("14.90V", resolveValue(delayed, UserPrefs(), cell, t).first)
+        }
     }
 
     @Test fun `a reply decoded with the engine at the threshold itself is not a running reply`() {
@@ -136,5 +161,20 @@ class BatteryChargingTargetTest {
 
     @Test fun `control - a CAN frame stamped a little after the screen's clock keeps the reading normal`() {
         assertEquals("14.9V" to Level.NORMAL, batteryCell(vs(14.90, rpm = 3_000.0, lastFrameAgeMs = -50L), now))
+    }
+
+    @Test fun `a fresh stream without RPM cannot keep the charging target live`() {
+        val held = vs(14.90, rpm = 850.0).markFresh(CanDecoder.RPM_TAG, now = now - 30_000)
+        assertEquals(Level.STALE, batteryCell(held, now).second)
+        assertEquals("— —", resolveValue(held, UserPrefs(), cell, now).first)
+    }
+
+    @Test fun `held RPM at decode cannot qualify a parked floor even if RPM returns`() {
+        val stale = VehicleState(isConnected = true, rpm = 850.0, lastUpdate = System.currentTimeMillis())
+            .markFresh(CanDecoder.RPM_TAG, now = System.currentTimeMillis() - 30_000)
+        val reply = decode(stale, 10.60)
+        assertNull(reply.fieldLastUpdateMs[ChargeTarget.RUNNING_TAG])
+        val resumed = reply.markFresh(CanDecoder.RPM_TAG)
+        assertEquals(Level.NONE, batteryCell(resumed, System.currentTimeMillis()).second)
     }
 }

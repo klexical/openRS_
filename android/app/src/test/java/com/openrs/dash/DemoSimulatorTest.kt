@@ -1,6 +1,8 @@
 package com.openrs.dash
 
+import com.openrs.dash.can.CanDecoder
 import com.openrs.dash.data.DriveMode
+import com.openrs.dash.data.PointGap
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.demo.DemoLink
@@ -95,7 +97,7 @@ class DemoSimulatorTest {
     fun `warning scenario crosses the app's warning thresholds`() {
         var maxKr = 0.0
         val vs = run(DemoScenario.WARNING, 60_000) { _, s ->
-            maxKr = maxOf(maxKr, s.ignCorrCyl1, s.ignCorrCyl2, s.ignCorrCyl3, s.ignCorrCyl4)
+            maxKr = maxOf(maxKr, s.ignCorrCyl1, s.ignCorrCyl2, s.ignCorrCyl3)
         }
         assertTrue("coolant ${vs.coolantTempC}", vs.coolantTempC > 108)      // well past STREET's coolant warning (105 °C)
         assertTrue("oil ${vs.oilTempC}", vs.oilTempC > 125)                   // well past STREET's oil warning (120 °C)
@@ -147,8 +149,23 @@ class DemoSimulatorTest {
         assertTrue("the probe tags aren't stamped", DemoSimulator.OBD_TAGS.none { it == "lcArmed" || it == "lcRpmTarget" || it == "assEnabled" })
     }
 
-    @Test fun `demo stamps every tag a real CAN frame stamps — drive-mode confirmation works in demo`() {
-        val missing = com.openrs.dash.can.CanDecoder.canStampTags - DemoSimulator.CAN_TAGS.toSet()
-        assertTrue("demo never stamps $missing — confirmations keyed on them would time out", missing.isEmpty())
+    @Test fun `demo covers the CAN stamp contract except the unobserved direct gear report`() {
+        // No 0x230 broadcast observed on the RS. The demo only estimates gear from 0x090 and 0x130.
+        val missing = CanDecoder.canStampTags - DemoSimulator.CAN_TAGS.toSet()
+        assertEquals(setOf(CanDecoder.GEAR_TAG), missing)
+        val simulated = frame(DemoScenario.DRIVING, 9_500)
+        assertNull(simulated.fieldLastUpdateMs[CanDecoder.GEAR_TAG])
+        assertEquals("3", PointGap.liveGear(simulated, now))
+        assertNull(PointGap.liveGear(simulated.markFresh(CanDecoder.SPEED_TAG, now = now + 2001), now + 2001))
+    }
+
+    @Test
+    fun `a synthetic direct gear report has its own lifetime independent of engine speed`() {
+        val previous = VehicleState(isConnected = true)
+        val decoded = requireNotNull(CanDecoder.decode(CanDecoder.ID_GEAR, byteArrayOf(0x20), previous))
+        val received = CanDecoder.stampFresh(CanDecoder.ID_GEAR, previous, decoded, now)
+        assertEquals(now, received.fieldLastUpdateMs[CanDecoder.GEAR_TAG])
+        assertEquals("2", PointGap.liveGear(received, now))
+        assertNull(PointGap.liveGear(received, now + 2001))
     }
 }

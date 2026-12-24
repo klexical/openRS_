@@ -35,7 +35,7 @@ class DtcWarningLampStorageTest {
     private fun code(lamp: Boolean?, base: String = "P0123") =
         DtcResult("PCM", base, "invented", DtcStatus.PERMANENT, failureType = 0x1C, warningLamp = lamp)
 
-    @Test fun `a v13 database upgrades to v17 - a saved code reads lamp not known, a new scan's codes keep their flag`() {
+    @Test fun `a v13 database upgrades to v19 - a saved code reads lamp not known, a new scan's codes keep their flag`() {
         val file = app.getDatabasePath("dtc-lamp-v13.db").apply { parentFile?.mkdirs(); delete() }
         var scanId = 0L
         SQLiteDatabase.openOrCreateDatabase(file, null).use { old ->
@@ -50,12 +50,12 @@ class DtcWarningLampStorageTest {
             old.version = 13
         }
         val upgraded = Room.databaseBuilder(app, DriveDatabase::class.java, file.absolutePath)
-            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16, DriveDatabase.MIGRATION_16_17)
+            .addMigrations(DriveDatabase.MIGRATION_13_14, DriveDatabase.MIGRATION_14_15, DriveDatabase.MIGRATION_15_16, DriveDatabase.MIGRATION_16_17, DriveDatabase.MIGRATION_17_18, DriveDatabase.MIGRATION_18_19)
             .allowMainThreadQueries().build()
         try {
             val dao = upgraded.driveDao()
-            assertNull("a code saved before v17: not known, never false", dao.getDtcCodes(scanId).single().warningLamp)   // Room validates v17 on open
-            assertEquals(17, upgraded.openHelper.readableDatabase.version)
+            assertNull("a code saved before v17: not known, never false", dao.getDtcCodes(scanId).single().warningLamp)   // Room validates the schema on open
+            assertEquals(19, upgraded.openHelper.readableDatabase.version)
 
             // What the scanner saves for a scan just made (DtcScanner.codeEntity is the row it inserts)
             dao.insertDtcCodes(listOf(DtcScanner.codeEntity(scanId, code(true, "P0200")), DtcScanner.codeEntity(scanId, code(false, "P0300"))))

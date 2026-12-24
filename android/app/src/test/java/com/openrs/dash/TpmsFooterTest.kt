@@ -56,4 +56,19 @@ class TpmsFooterTest {
     @Test fun `never received stays awaiting data`() {
         assertEquals("TPMS awaiting data", tpmsFooterText(0L, System.currentTimeMillis()))
     }
+
+    @Test fun `only a new pressure moves the footer across a clock correction`() {
+        fun decode(frame: ByteArray, t: Long, vs: VehicleState = VehicleState()): VehicleState {
+            var result: VehicleState? = null
+            ObdResponseParser.parseBcmResponseAt(frame, vs, t) { result = it }
+            return requireNotNull(result)
+        }
+        val future = decode(tpms(0x2813), 150_000L)
+        assertEquals("TPMS age unknown", tpmsFooterText(future.tpmsLastUpdate, 110_000L))
+        val corrected = ObdMerge.merge(future, decode(tpms(0x2815), 100_000L, future))
+        assertEquals(100_000L, corrected.tpmsLastUpdate)
+        val unrelated = decode(byteArrayOf(4, 0x62, 0x40, 0x28, 65), 111_000L, future)
+        assertEquals(100_000L, ObdMerge.merge(corrected, unrelated).tpmsLastUpdate)
+        assertEquals(100_000L, ObdMerge.merge(corrected, future).tpmsLastUpdate)
+    }
 }

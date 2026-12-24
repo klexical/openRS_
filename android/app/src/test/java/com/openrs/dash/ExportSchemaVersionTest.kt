@@ -135,9 +135,9 @@ class ExportSchemaVersionTest {
         assertFalse("one place in the JSON: the root, not the meta block", detail.getJSONObject("meta").has("exportSchemaVersion"))
     }
 
-    @Test fun `the export schema version is 2 - the drive profile lost aggressionScore (#790)`() {
+    @Test fun `schema 5 allows unknown wastegate maximum and saturation`() {
         // A bump is deliberate: see the rule beside the constant, and raise Sapphire's KNOWN_EXPORT_SCHEMA_VERSION with it
-        assertEquals(2, EXPORT_SCHEMA_VERSION)
+        assertEquals(5, EXPORT_SCHEMA_VERSION)
     }
 
     @Test fun `a drive export states it in the manifest and in its diagnostic detail`() {

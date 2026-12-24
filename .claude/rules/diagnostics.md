@@ -21,8 +21,8 @@ paths:
 - **DTC scan truth (#215)** — a module is OK only for a valid positive `59 02 …` reply (`DtcReply.classify`). The export
   record is published only through `DiagnosticLogger.dtcScans` (`DtcScanLedger`): never write a DtcScanRecord directly,
   and GARAGE's screen, export and header count publish only when the ledger accepts the ticket (`DtcScanView`). Emulated
-  only: no real-module capture (#215). Freeze-frame sub-function numbering (app 04 / 05 vs ISO 03 / 04) is unverified,
-  best-effort
+  only: no real-module capture (#215). Freeze frames use 19 03 identification and 19 04 by exact DTC and record. Keep unknown
+  fields opaque in memory. Require module-specific RS snapshot evidence before decoding any DID or assigning units.
 - **Share intents set ClipData** (`DiagnosticExporter.shareClip`) beside `EXTRA_STREAM` — `createChooser` only passes the
   read grant to the share sheet through ClipData; without it the sheet's preview logs `Permission Denial … intentresolver`
 - **Diagnostic-export adapter status (#233)** — `/check_status` belongs to the session (stale tokens are dropped) and an
@@ -38,9 +38,9 @@ paths:
 - **DID prober (#249)** — the scan runs in `diagnostics/DidProbeScan.kt`; `DidProberSection` only starts it and shows the end.
   - A failed query never reaches the UI scope: it ends the scan as `DidProbeEnd.Failed` with one sanitized `PROBE` event.
     The failed DID is never retransmitted; only a new scan started by the user sends again.
-  - "Nothing was sent" rests on one shared message, `QUERY_NOT_CONNECTED`, not an exception subclass: R8 renames classes
-    and `LogText.sanitizeReason` prints the simple name. A transport closed but not yet torn down, and a BLE refusal before
-    the write, still read "may still have received it" (known limit, #248).
+  - "Nothing was sent" requires `WriteFailure.isNotSent` (including `QUERY_NOT_CONNECTED`, a closed Wi-Fi writer or a
+    BLE refusal before any part left the phone). A disconnect after submission leaves delivery unknown. The UI keeps
+    the sanitized reason and warns of possible delivery without claiming an adapter error (#248).
   - A probe reply must match the module's response ID + 0x62 + the probed DID; every other frame goes back to the poll path,
     and a `7F 22` is charged to the probe only when its ledger can attribute it (#250). A multi-frame positive shows only
     its first-frame bytes (no flow control sent). Over BLE, GATT 13 is "possibly delivered", so a scan does not stop at the

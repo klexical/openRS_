@@ -72,6 +72,67 @@ class AutoStopRecordTest {
     private val link = LinkSession(own, gen, LiveTelemetry(state), Rec(), onFrameCounted = {}, perfRunSink = {},
         onAutoStopEvent = { seen += it; AutoStopRecord.onEvent(it) }, clock = { now })
 
+    @Test fun unconfirmedMovementCannotSplitAStand() {
+        drive(6.0, 800, 0.0)
+        drive(0.1, 800, 20.48)
+        assertEquals(20.48, state.value.speedKph, 0.0)
+        assertTrue(saved.isEmpty())
+        drive(0.1, 800, 0.0)
+        assertTrue(seen.isEmpty())
+        drive(5.5, 800, 0.0)
+        drive(0.1, 800, 20.48)
+        assertTrue(saved.isEmpty())
+        drive(0.1, 800, 21.0)
+        assertEquals(listOf(Event.Stop(11_800, 0)), seen)
+        assertEquals(listOf(AutoStopRecord.Totals(1, 0)), saved)
+    }
+
+    @Test fun pendingMovementDoesNotHideSwitchOffOrCarryThroughReconnect() {
+        drive(6.0, 800, 0.0)
+        drive(0.1, 800, 20.48, switchOff = true)
+        assertEquals(listOf(Event.Stop(6_000, 0)), seen)
+        drive(6.0, 800, 0.0)
+        drive(0.1, 800, 20.48)
+        link.onConnectionBack()
+        drive(1.0, 800, 21.0)
+        assertEquals(1, saved.size)
+    }
+
+    @Test fun missingConfirmationAndLostSpeedDropAStand() {
+        drive(6.0, 800, 0.0)
+        drive(0.1, 800, 20.48)
+        repeat(33) {
+            now += 100
+            link.onCanFrame(0x090, rpm(800), 0.0)
+            link.onCanFrame(0x2D8, ByteArray(8), 0.0)
+        }
+        drive(1.0, 800, 25.0)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun pendingRpmCannotDelayARealDepartureIntoACountedStand() {
+        drive(4.9, 800, 0.0)
+        drive(0.1, 2200, 1.0)
+        drive(0.1, 800, 1.0)
+        assertTrue(seen.isEmpty())
+        drive(5.0, 800, 0.0)
+        drive(0.1, 2200, 1.0)
+        assertEquals(listOf(Event.Stop(5000, 0)), seen)
+    }
+
+    @Test fun pendingSpeedCannotLengthenAnEngineOffInterval() {
+        drive(1.0, 800, 0.0)
+        drive(0.8, 0, 0.0)
+        drive(0.1, 0, 20.48)
+        now += 100
+        link.onCanFrame(0x090, rpm(800), 0.0)
+        drive(0.1, 800, 0.0)
+        assertTrue(seen.isEmpty())
+        drive(4.0, 800, 0.0)
+        drive(0.1, 800, 1.0)
+        assertEquals(listOf(Event.Stop(6100, 0)), seen)
+    }
+
     private fun rpm(v: Int) = (v / 2).let { byteArrayOf(0, 0, 0xC8.toByte(), 0, (it shr 8).toByte(), it.toByte(), 0, 0) }
     private fun speed(kph: Double) = (kph * 100).toInt().let { byteArrayOf(0, 0, 0, 0, 0, 0, (it shr 8).toByte(), it.toByte()) }
     /** [seconds] of the car's broadcasts, every 100 ms: 0x090, 0x130 and 0x2D8 with these readings. */

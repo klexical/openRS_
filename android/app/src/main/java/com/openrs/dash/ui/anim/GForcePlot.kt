@@ -41,13 +41,15 @@ internal const val G_CELL = 0.125f
 /** Degrees one direction sector covers on the chart. */
 internal const val G_SECTOR_DEG = 360f / GReach.SECTORS
 
-/**
- * The g at the chart's outer ring: the session's largest combined g rounded up to the next 0.25, never under 0.50. The
- * chart starts small so gentle driving still fills it, and steps out when a peak passes the ring; it takes no grip limit
- * for the car, which has no sourced figure.
- */
-internal fun gForceScale(peakCombinedG: Float): Float =
-    max(0.5f, ceil(peakCombinedG * 4f - 1e-4f) / 4f)
+/** The outer ring starts at 0.50 g and steps out in quarters of a g. */
+internal fun gForceScale(peakG: Float): Float =
+    max(0.5f, ceil(peakG * 4f - 1e-4f) / 4f)
+
+/** An axis can set a peak without a simultaneous reading on the other axis.
+ * Fit every marker without combining measurements from different moments. */
+internal fun gForceScale(reach: GReach): Float = gForceScale(
+    maxOf(reach.peakCombined, maxOf(reach.peakLeft, reach.peakRight), maxOf(reach.peakAccel, reach.peakBrake))
+)
 
 /** The chart's circle inside its canvas, px. */
 internal data class GForceCircle(val cx: Float, val cy: Float, val radius: Float)
@@ -81,9 +83,8 @@ internal fun gSectorStartAngle(sector: Int): Float = 180f - sector * G_SECTOR_DE
  */
 @Composable
 fun GForcePlot(
-    lateralG: Float,
-    longitudinalG: Float,
-    trail: List<Pair<Float, Float>>,
+    dot: Pair<Float, Float>?,
+    trail: List<Pair<Float, Float>?>,
     reach: GReach,
     review: Boolean,
     modifier: Modifier = Modifier,
@@ -101,7 +102,7 @@ fun GForcePlot(
         TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp, color = ink, fontWeight = FontWeight.Bold)
     }
 
-    val target = gForceScale(if (isConnected) reach.peakCombined else 0f)
+    val target = if (isConnected) gForceScale(reach) else gForceScale(0f)
     val scale by animateFloatAsState(target, tween(300), label = "gScale")
     // The outer ring flashes when the scale steps out, so a ring that moved is noticed
     val flash = remember { Animatable(0f) }
@@ -173,8 +174,8 @@ fun GForcePlot(
         }
 
         // ── Direction wedges: lit cells out to the session's reach ──
-        val liveR = hypot(lateralG, longitudinalG)
-        val liveSector = if (!review && liveR >= GReach.REST_G) GReach.sectorOf(lateralG, longitudinalG) else -1
+        val liveR = dot?.let { hypot(it.first, it.second) } ?: 0f
+        val liveSector = if (!review && dot != null && liveR >= GReach.REST_G) GReach.sectorOf(dot.first, dot.second) else -1
         for (s in 0 until GReach.SECTORS) {
             val reached = min(reach.sectors[s], scale)
             if (reached >= GReach.REST_G) {
@@ -186,26 +187,30 @@ fun GForcePlot(
 
         // ── Trail ──────────────────────────────────────────────────
         if (review) {
-            for ((tLat, tLon) in trail) drawCircle(ink.copy(alpha = 0.3f), 1.2.dp.toPx(), at(tLat, tLon))
-        } else {
+            for (point in trail) if (point != null) drawCircle(ink.copy(alpha = 0.3f), 1.2.dp.toPx(), at(point.first, point.second))
+        } else if (dot != null) {
             val recent = trail.takeLast(TRAIL_LIVE)
             for (i in 1 until recent.size) {
+                val from = recent[i - 1] ?: continue
+                val to = recent[i] ?: continue
                 val age = i.toFloat() / recent.size
                 drawLine(
-                    ink.copy(alpha = age * age * 0.7f), at(recent[i - 1].first, recent[i - 1].second),
-                    at(recent[i].first, recent[i].second), (1f + age * 2f).dp.toPx(), cap = StrokeCap.Round,
+                    ink.copy(alpha = age * age * 0.7f), at(from.first, from.second),
+                    at(to.first, to.second), (1f + age * 2f).dp.toPx(), cap = StrokeCap.Round,
                 )
             }
         }
 
         // ── Live dot ───────────────────────────────────────────────
-        val dot = at(lateralG, longitudinalG)
-        val glow = (if (review) 10 else 18).dp.toPx()
-        drawCircle(
-            Brush.radialGradient(listOf(accent.copy(alpha = if (review) 0.3f else 0.55f), Color.Transparent), dot, glow),
-            glow, dot,
-        )
-        drawCircle(if (review) accent.copy(alpha = 0.8f) else ink, (if (review) 3 else 6).dp.toPx(), dot)
+        if (dot != null) {
+            val position = at(dot.first, dot.second)
+            val glow = (if (review) 10 else 18).dp.toPx()
+            drawCircle(
+                Brush.radialGradient(listOf(accent.copy(alpha = if (review) 0.3f else 0.55f), Color.Transparent), position, glow),
+                glow, position,
+            )
+            drawCircle(if (review) accent.copy(alpha = 0.8f) else ink, (if (review) 3 else 6).dp.toPx(), position)
+        }
 
         // ── Review: the peak along each half-axis and the largest combined reading ──
         if (review) {

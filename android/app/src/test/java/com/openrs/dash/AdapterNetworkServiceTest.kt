@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.openrs.dash.diagnostics.DiagnosticLogger
 import com.openrs.dash.service.CanDataService
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -111,5 +112,53 @@ class AdapterNetworkServiceTest {
         field("boundNetwork").set(service, adapter)
         (field("wifiCallback").get(service) as ConnectivityManager.NetworkCallback).onLost(adapter)
         assertTrue(lines(DiagnosticLogger.EVENT_LINK_STOP_IDLE).toString(), lines(DiagnosticLogger.EVENT_LINK_STOP_IDLE).any { "reason=WIFI_LOST" in it })
+    }
+
+    @Test fun `controls follow the verified retry or handover and expire before teardown finishes`() {
+        wifiMethod()
+        val network = networks(8).single()
+        val settings = ctx.getSharedPreferences("openrs_settings", Context.MODE_PRIVATE)
+        settings.edit().putString("wican_host", "127.0.0.1").commit()
+        controller.create()
+        // Build the service sender without starting a real reconnect job that races this controlled lifecycle.
+        val factory = CanDataService::class.java.declaredMethods.single { it.name == "buildConnection" }
+        factory.isAccessible = true
+        val lost: (Long) -> Unit = {}
+        val conn = factory.invoke(service, lost, null, network, null) as com.openrs.dash.can.SlcanConnection
+        field("boundNetwork").set(service, network)
+        field("connection").set(service, conn)
+        val link = CanDataService.link
+        link.publish(link.begin(), com.openrs.dash.can.LinkPhase.CONNECTED) {}
+        // Keep all sockets closed. Reproduce the transport identities from a retry after a settings edit.
+        fun bind(transport: com.openrs.dash.can.SlcanTransport): Pair<String, com.openrs.dash.can.CommandPermit> {
+            for (key in listOf("_transport", "verifiedTransport")) {
+                conn.javaClass.getDeclaredField(key).apply { isAccessible = true }.set(conn, transport)
+            }
+            val sender = requireNotNull(service.firmwareApi)
+            val inner = sender.javaClass.getDeclaredField("inner").apply { isAccessible = true }.get(sender)
+            val host = inner.javaClass.getDeclaredField("host").apply { isAccessible = true }.get(inner) as String
+            val permit = sender.javaClass.getDeclaredField("permit").apply { isAccessible = true }.get(sender)
+            return host to (permit as com.openrs.dash.can.CommandPermit)
+        }
+        fun peer(transport: com.openrs.dash.can.SlcanTransport, ip: String): com.openrs.dash.can.SlcanTransport {
+            val socket = object : java.net.Socket() {
+                override fun getInetAddress(): java.net.InetAddress = java.net.InetAddress.getByName(ip)
+            }
+            transport.javaClass.getDeclaredField("socket").apply { isAccessible = true }.set(transport, socket)
+            return transport
+        }
+        val (first, old) = bind(peer(com.openrs.dash.can.TcpSlcanTransport("adapter.local"), "127.0.0.1"))
+        assertEquals("127.0.0.1", first)
+        assertTrue(old.valid())
+        settings.edit().putString("wican_host", "127.0.0.2").commit()
+        val retry = com.openrs.dash.can.AlreadyOpenTransport(
+            peer(com.openrs.dash.can.WebSocketSlcanTransport("other.local"), "127.0.0.2"))
+        val (second, current) = bind(retry)
+        assertEquals("127.0.0.2", second)
+        assertFalse(old.valid())
+        assertTrue(current.valid())
+        link.end(com.openrs.dash.can.LinkPhase.OFF)
+        assertFalse(current.valid())
+        service.stopConnection(com.openrs.dash.service.LinkStopReason.USER_DISCONNECT)
     }
 }

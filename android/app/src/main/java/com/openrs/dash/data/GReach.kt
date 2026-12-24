@@ -1,5 +1,6 @@
 package com.openrs.dash.data
 
+import com.openrs.dash.can.CanDecoder
 import androidx.compose.runtime.Immutable
 import kotlin.math.PI
 import kotlin.math.abs
@@ -7,6 +8,33 @@ import kotlin.math.atan2
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
+
+/** The two measurements accepted together for both the live chart and the session reach. */
+@Immutable
+@ConsistentCopyVisibility
+data class GVector internal constructor(
+    val lateral: Double, val longitudinal: Double,
+    internal val receipt: FrameReceipt,
+    internal val continuity: Any? = null,
+) {
+    internal val sampleMs: Long get() = (receipt.elapsedNanos ?: receipt.nanos)?.div(1_000_000L) ?: receipt.wallMs
+
+    // A consumer can skip both a producer reset and intermediate valid vectors. Check both.
+    internal fun follows(previous: GVector): Boolean =
+        continuity === previous.continuity && receipt.pairsWith(previous.receipt)
+
+    val magnitude: Double get() = hypot(lateral, longitudinal)
+}
+
+/** For real frames, each supplied clock must cover both axes. Awake time alone hides suspend. */
+internal fun FrameReceipt.pairsWith(previous: FrameReceipt?): Boolean {
+    if (previous == null) return false
+    fun close(a: Long?, b: Long?) = if (a == null || b == null) a == b
+        else a - b in 0L..BoostRule.LINK_FRESH_MS * 1_000_000L
+    if (nanos == null && previous.nanos == null && elapsedNanos == null && previous.elapsedNanos == null)
+        return wallMs - previous.wallMs in 0L..BoostRule.LINK_FRESH_MS
+    return close(nanos, previous.nanos) && close(elapsedNanos, previous.elapsedNanos)
+}
 
 /**
  * How far a connection session has pushed the car in each direction of the G-force chart: the furthest combined g per
@@ -33,12 +61,22 @@ data class GReach(
     val steerLeft: Float = 0f,
     val steerRight: Float = 0f,
 ) {
+    internal fun afterFrame(vs: VehicleState, id: Int?): GReach {
+        if (id == null) return updatedFrom(vs.lateralG, vs.longitudinalG, vs.yawRate, vs.steeringAngle)
+        if (id == CanDecoder.ID_STEERING) return updatedFrom(0.0, 0.0, 0.0, vs.steeringAngle, false)
+        val lateral = id == CanDecoder.ID_LAT_ACCEL
+        if (!lateral && id != CanDecoder.ID_LONG_ACCEL) return this
+        val paired = vs.controlReceipts.gVector != null
+        return updatedFrom(if (lateral || paired) vs.lateralG else 0.0, if (!lateral || paired) vs.longitudinalG else 0.0,
+            if (lateral) vs.yawRate else 0.0, 0.0, paired)
+    }
+
     /** This reach after one reading; this same instance when nothing grew. */
-    fun updatedFrom(lateralG: Double, longitudinalG: Double, yawRate: Double, steeringAngle: Double): GReach {
+    fun updatedFrom(lateralG: Double, longitudinalG: Double, yawRate: Double, steeringAngle: Double, paired: Boolean = true): GReach {
         val lat = lateralG.toFloat()
         val lon = longitudinalG.toFloat()
         if (!lat.isFinite() || !lon.isFinite()) return this
-        val combined = hypot(lat, lon)
+        val combined = if (paired) hypot(lat, lon) else 0f
         val yaw = abs(yawRate.toFloat()).takeIf { it.isFinite() } ?: 0f
         val steer = steeringAngle.toFloat().takeIf { it.isFinite() } ?: 0f
         val sector = sectorOf(lat, lon)

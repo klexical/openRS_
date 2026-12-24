@@ -28,7 +28,8 @@ paths:
 - Extended session (`0x10 0x03`) required before: RDU_STATUS (AWD 0x703), PDC (PSCM 0x730), FENG (0x727), RSProt (0x731)
 - `fengTimedOut` / `rsprotTimedOut` = true after 3 failed probe cycles — do not suggest retrying indefinitely
 - **Freshness stamps (`fieldLastUpdateMs`)** — Mode 22 decoders stamp via `markFresh()`; `ObdMerge.merge()` MUST merge
-  stamps with `VehicleState.mergeStamps` (per-key max) or the UI reads every OBD field as STALE. CAN-sourced THERMAL
+  each receipt time with its decoded value. Use `VehicleState.mergeStamps` (per-key max) only for decode numbers.
+  After a clock correction a newer reply can have an earlier receipt time (#716). CAN-sourced THERMAL
   fields are stamped by `CanDecoder.stampFresh()`, throttled to 1 s per ID — never `markFresh()` per CAN frame (a map
   copy at hundreds of fps). A decoder returning the **same** `state` instance means "recognized, nothing changed".
   `ObdMerge` takes a stamped field only from the reply that stamped it (`ObdMerge.carried`), never by value: a reply is
@@ -41,11 +42,14 @@ paths:
     it only by `ChargeTarget.showable` (engine running, from a reply decoded while it ran), "— —" for a reported 0; GARAGE
     (the CAR card and its sheet) keeps the raw value (owner decision: unavailable on DRIVE, raw on the diagnostics screen, now GARAGE); never a warning level
     (`BatteryChargingTargetTest`)
-- **KR sign convention** — `ignCorrCyl1..4 = raw / −512` → retard is **POSITIVE**. Knock capture uses `≥ 0.1°`, the header counter and POWER KR cells `> 1°`. Cyl 2–4 DIDs (0x03ED–EF) are unverified — 0x03ED/0x03EE NRC 0x31 on two RS PCMs (#182 and the owner's car), so not tune-specific; 0x03EF answers but read 0 for a whole drive. NrcTracker suppresses 2/3; polling left as is (owner decision)
+- **Research only (#337, #824)** — 0x03EC–0x03EE use signed raw / −512. The logger records ≥ 0.1 and the internal counter uses > 1. Sign, units and cylinder identities are unverified. Withhold knock displays and alerts. Keep polling, negative-response suppression and research logs. See the evidence table in `android/docs/pid-reference.md`.
+- **PCM 0x03EF is not identified (#222, owner decision)** — it answers but read 0 in every capture, and with 0x03ED/0x03EE rejected a per-cylinder series is unverified; one FORScan PID list names it a misfire-learning count (unconfirmed on this car). It is `pcm03EfRaw` (raw unsigned 16-bit, no scale, −1 = not polled), shown raw as UNIDENTIFIED and never as knock, until independent evidence establishes its identity. Still polled in the fast group (`Pcm03EfUnidentifiedTest`)
 - **Mode 01 equivalents live in Mode 22 `22F4xx`** — load (F404), timing (F40E), O2 V (F415), STFT/LTFT (F406/07), λ
   (F434/F444). If a VehicleState field has no writer in ObdResponseParser / CanDecoder, it is dead (deleting the Mode 01
   path once took load, timing and AFR with it). HP fuel is **0xF423** (DI gauge, ×10 kPa); 0xF422 is the port-injection
   PID and is rejected. LP fuel = **0x0548** (`raw × 0.5` kPa)
+- **IAT2 (#270)** — PCM 0x03CA takes the former 0x0461 slow slot. Only a single declared byte, A−40 °C,
+  stamps `manifoldChargeTempC`. The separate legacy 0x0461 decoder requires two bytes. Neither refreshes the other.
 - **PCM "no data" replies** — 0x0461 charge air answers `0x0000` on two RS PCMs; the decoder treats that as no data (stays −99). BCM 0x4028 battery SOC read raw 5 (= 5 %) at 14.7 V all session on the user's car — unverified, compare with FORScan BAT_ST_CHRG before trusting it
 - **Adding a polled DID** — put the query in `ObdConstants` AND a `markFresh` decoder in `ObdResponseParser`; the coverage-guard tests in `ObdResponseParserTest` fail otherwise. Removing a decoder fails them too (that's the point — #198). Multi-frame ISO-TP DIDs (BCM 0x280B) are excluded explicitly
 - **Polled values go stale (#217), NRC ownership (#216)** — POWER and the Custom Dashboard read `PolledFreshness`, never a
@@ -53,10 +57,11 @@ paths:
   proof of ownership, so after one lost reply NRCs stay unattributed for that connection (`NrcTracker`, the PCM request
   ledger). While Request capture is on, suppression skips no DID and no rejection counts toward it (#209).
 - **POWER cells are gated per field** — engine cells show only when `rpm > FAST_POLL_MIN_RPM` AND `fieldLastUpdateMs[tag] != null`; never gate on another field's value (the old `calcLoad > 0` gate hid everything once load lost its decoder)
-- **An OBD merge can resurrect a stamp key the CAN side removed (#252)** — `ObdMerge.merge()` merges stamps from the
-  reply's SNAPSHOT of VehicleState, so a key CAN-side code deleted after the snapshot comes back. A key that must be
-  CAN-only needs an explicit drop in `ObdMerge` (today the drive-mode, ESC-frame and launch-control keys;
-  `ModeProvenanceMergeTest`): when you remove a stamp key from the state, add it to the drop set.
+- **A queued reply must belong to the current readings (#600, #252).** A connection start or user reset changes
+  `VehicleState.READINGS_ID` inside `decodeSeq`. LiveTelemetry checks that marker before merging or counting a reply.
+  A peak reset keeps it. Never import CAN receipts or their sequence numbers from a poller's snapshot.
+  Keep `ObdMerge.polledKey` aligned with CAN provenance keys, including keys removed to signal absence
+  (`ModeProvenanceMergeTest`, `LiveTelemetryTest`).
 - **ISO-TP replies are whole or nothing (#253)** — `IsoTpBuffer` and `assembleIsotpResponse` refuse a truncated or
   short reply and never return partial bytes (`IsoTpBufferTest`, `IsoTpCoverageTest`). Unverified: the "fewer bytes fit a
   single frame" rule cites ISO 15765-2 from memory (the standard is not in the repo), and a polled DID that answers with

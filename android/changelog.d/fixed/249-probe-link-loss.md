@@ -1,0 +1,1 @@
+- **DID scans** — A lost connection ends the scan and keeps earlier results. STOP stays stopped if the last write fails. Switching modules clears the previous module’s display. (addresses [#249](https://github.com/klexical/openRS_/issues/249))

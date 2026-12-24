@@ -245,4 +245,40 @@ class BleMtuContextExportTest {
         waitFor("link up") { conn.transport != null }
         assertEquals(null to null, export().let { it.first to it.second?.toString() })
     }
+    @Test fun fragmentedLinesKeepFirstPayloadReceiptOnAllClocks() = runTest {
+        val (core, _) = attempt(Mtu())
+        val priorClock = DiagnosticLogger.sessionClock
+        try {
+            var wall = 1_000L
+            DiagnosticLogger.sessionClock = { wall }
+            val firstElapsed = android.os.SystemClock.elapsedRealtimeNanos()
+            core.onNotify(pro.notify, "+FRS:OK".toByteArray())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(20))
+            val cutoff = System.nanoTime()
+            wall = 2_000L
+            val secondElapsed = android.os.SystemClock.elapsedRealtimeNanos()
+            core.onNotify(pro.notify, "\r+FRS:BUSY\r\n".toByteArray())
+            val old = requireNotNull(core.readReceivedLine())
+            val next = requireNotNull(core.readReceivedLine())
+            assertEquals("+FRS:OK", old.text)
+            assertEquals(1_000L, old.wallMs)
+            assertEquals(firstElapsed, old.elapsedNanos)
+            assertTrue(old.nanos < cutoff)
+            assertEquals("+FRS:BUSY", next.text)
+            assertEquals(2_000L, next.wallMs)
+            assertEquals(secondElapsed, next.elapsedNanos)
+            assertTrue(next.nanos >= cutoff)
+            // A prior CR's LF does not count as the next line's substantive bytes.
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(20))
+            wall = 3_000L
+            val thirdElapsed = android.os.SystemClock.elapsedRealtimeNanos()
+            core.onNotify(pro.notify, "+FRS:OK\r".toByteArray())
+            val fresh = requireNotNull(core.readReceivedLine())
+            assertEquals("\n+FRS:OK", fresh.text)
+            assertEquals(3_000L, fresh.wallMs)
+            assertEquals(thirdElapsed, fresh.elapsedNanos)
+            assertTrue(fresh.nanos > next.nanos)
+        } finally { DiagnosticLogger.sessionClock = priorClock }
+    }
+
 }

@@ -41,7 +41,7 @@ data class LapFix(
     val rpm: Int = 0,
     val boostPsi: Double = 0.0,
     val lateralG: Double = 0.0,
-    /** False when [speedKph] is a held value (no current 0x130 frame, #722): it still gates a crossing, but is no lap peak. */
+    /** False when [speedKph] is a held value (no current 0x130 frame, #722): it cannot qualify a crossing or set a peak. */
     val speedIsCurrent: Boolean = true
 )
 
@@ -234,7 +234,7 @@ class LapTimer {
         if (abs(cAt) > GATE_HALF_WIDTH_M) return report(FixVerdict.NO_CROSSING)
 
         if (!wasDeparted) return report(FixVerdict.NOT_DEPARTED)
-        if (fix.speedKph < MIN_SPEED_KPH) return report(FixVerdict.TOO_SLOW)
+        if (!fix.speedIsCurrent || fix.speedKph < MIN_SPEED_KPH) return report(FixVerdict.TOO_SLOW)
         val heading = fix.bearing ?: courseDeg(px, py, x, y)
         if (abs(angleDiff(heading, lineBearing)) > MAX_HEADING_DIFF) return report(FixVerdict.WRONG_HEADING)
 

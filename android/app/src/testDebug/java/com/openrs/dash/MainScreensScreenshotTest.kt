@@ -6,6 +6,8 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,15 +49,19 @@ import com.openrs.dash.ui.DrivePage
 import com.openrs.dash.ui.GaragePage
 import com.openrs.dash.ui.LinkUi
 import com.openrs.dash.ui.LocalThemeAccent
+import com.openrs.dash.ui.LocalWallClock
 import com.openrs.dash.ui.PerfPage
 import com.openrs.dash.ui.SettingsDialog
 import com.openrs.dash.ui.Surf
 import com.openrs.dash.ui.TempsPage
 import com.openrs.dash.ui.ThermalReadinessSession
+import com.openrs.dash.ui.UnifiedChassisSection
 import com.openrs.dash.ui.UserPrefs
 import com.openrs.dash.ui.UserPrefsStore
 import com.openrs.dash.ui.WhatsNewDialog
+import com.openrs.dash.ui.getClassicFonts
 import com.openrs.dash.ui.legibleAccent
+import com.openrs.dash.ui.setClassicFonts
 import com.openrs.dash.ui.trip.DeleteTripDialog
 import com.openrs.dash.ui.trip.deleteTripTitle
 import com.openrs.dash.data.DriveEntity
@@ -153,19 +159,22 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
 
     private val font get() = "font" + fontScale.toString().replace('.', '_')
 
+    // One instant per test. A slow render or a scroll must not age a stationary demo frame.
+    private val frameTimeMs by lazy { System.currentTimeMillis() }
+
     /**
-     * A demo frame: [scenario] at [tMs] into its loop, every freshness tag stamped now. Without the demo VIN: no image
+     * A demo frame: [scenario] at [tMs] into its loop, every freshness tag stamped at frameTimeMs. Without the demo VIN: no image
      * carries a VIN, even the simulator's made-up one.
      */
     private fun demo(scenario: DemoScenario, tMs: Long): VehicleState = DemoSimulator.apply(
-        VehicleState(), scenario, tMs, DriveMode.SPORT, EscStatus.fromInt(0), System.currentTimeMillis(), stamp = true,
+        VehicleState(), scenario, tMs, DriveMode.SPORT, EscStatus.fromInt(0), frameTimeMs, stamp = true,
     ).copy(vin = "")
 
     /** MainActivity's frame: header, the page, the bottom tab bar over it. */
     @Composable private fun Frame(tab: Int, vs: VehicleState, page: @Composable () -> Unit) {
         val prefs = UserPrefs()
         val accent = legibleAccent(prefs.themeAccent, false)
-        CompositionLocalProvider(LocalThemeAccent provides accent) {
+        CompositionLocalProvider(LocalThemeAccent provides accent, LocalWallClock provides { frameTimeMs }) {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Surf, primary = accent)) {
                 val haze = remember { HazeState() }
                 Box(Modifier.fillMaxSize().background(Bg)) {
@@ -441,6 +450,132 @@ class MainScreensScreenshotTest(private val fontScale: Float) {
     /** Settings → UNITS: the region presets, every unit row and the TPMS thresholds. */
     @Test fun settingsUnits() = shoot("settings_units", driving, before = { clickText("UNITS") }) {
         Frame(0, driving) { SettingsDialog(onDismiss = {}, versionLabel = pinnedVersion) }
+    }
+
+    /** The semantics alone include digits that a single-line field can hide beyond its edge. */
+    @Test fun tyreLimitsFit() {
+        // A saved Low one Float step above a BCM value needs all ten characters when shown in bar.
+        UserPrefsStore.update(OpenRSDashApp.instance) { it.copy(tireUnit = "BAR", tireLowPsi = 31.800001f) }
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent {
+                Frame(0, driving) { SettingsDialog(onDismiss = {}, versionLabel = pinnedVersion) }
+            }
+            settle()
+            clickText("UNITS")
+            settle()
+            val seen = mutableListOf<String>()
+            fun checkFields(n: SemanticsNode) {
+                if (!n.layoutInfo.isPlaced) return
+                val value = n.config.getOrNull(SemanticsProperties.EditableText)?.text
+                if (!value.isNullOrEmpty()) {
+                    seen += value
+                    val layout = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                    n.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layout)
+                    val width = layout.single().getLineRight(0)
+                    // Material's outlined editor has 16 dp of padding at each end.
+                    val available = n.size.width - 32 * controller.get().resources.displayMetrics.density
+                    check(width <= available) { "$value needs $width px, with $available px available at font $fontScale" }
+                }
+                n.children.forEach { checkFields(it) }
+            }
+            windows().forEach { window ->
+                composeRoot(window)?.let { checkFields(it.semanticsOwner.unmergedRootSemanticsNode) }
+            }
+            check(seen.size == 3 && "2.19253376" in seen) { "Expected all three limits including Low, saw $seen" }
+            TextFitAudit.assertNone("tyre_limits", fontScale, TextFitAudit.audit(windows()))
+        } finally {
+            controller.pause().stop().destroy()
+            idle(8)
+        }
+    }
+
+    /** A full semantics string can still lose its last digits on THERMAL at large font sizes. */
+    @Test fun tyreCardFits() {
+        val p = UserPrefs(tireUnit = "BAR", tireLowPsi = 31.800001f)
+        val vs = driving.copy(tirePressLF = 31.8, isConnected = true)
+        val previous = getClassicFonts()
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent {
+                Frame(2, vs) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) { UnifiedChassisSection(vs, p) }
+                }
+            }
+            for (classic in listOf(false, true)) {
+                setClassicFonts(classic)
+                settle()
+                // A draw materialises the native paragraph even if the number is clipped.
+                screen("tyre_card_$classic").recycle()
+                var found = false
+                fun checkPressure(n: SemanticsNode) {
+                    val text = n.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text
+                    if (text == "2.19253368" && n.layoutInfo.isPlaced) {
+                        val layout = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                        n.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layout)
+                        val r = layout.single()
+                        // Compare the whole unwrapped text with its box before any layer scaling.
+                        val needed = r.multiParagraph.maxIntrinsicWidth
+                        check(r.lineCount == 1 && !r.isLineEllipsized(0) && !n.boundsInRoot.isEmpty &&
+                            needed <= r.size.width + 0.5f) {
+                            "Tyre $text needs $needed px in ${r.size.width} px at $fontScale, classic=$classic"
+                        }
+                        found = true
+                    }
+                    n.children.forEach { checkPressure(it) }
+                }
+                windows().forEach { window ->
+                    composeRoot(window)?.let { checkPressure(it.semanticsOwner.unmergedRootSemanticsNode) }
+                }
+                check(found) { "No THERMAL tyre pressure at $fontScale, classic=$classic" }
+            }
+        } finally {
+            setClassicFonts(previous)
+            controller.pause().stop().destroy()
+            idle(8)
+        }
+    }
+
+
+    /** At 360 dp a pressure and its unit wrapped below DRIVE's fixed 48 dp alert row. */
+    @Test fun tyreAlertFits() {
+        val p = UserPrefs(tireUnit = "BAR", tireLowPsi = 31.800001f)
+        val vs = driving.copy(tirePressLF = 31.8, tirePressRR = 51.0, isConnected = true)
+        OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        try {
+            controller.get().setContent { Frame(0, vs) { DrivePage(vs = vs, p = p, link = LinkUi.LIVE) } }
+            settle()
+            val expected = setOf("FL TYRE LOW", "2.19253368 bar", "+1")
+            val seen = mutableSetOf<String>()
+            fun checkBanner(n: SemanticsNode) {
+                val text = n.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text
+                if (text != null && text in expected && n.layoutInfo.isPlaced) {
+                    val layout = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                    n.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layout)
+                    val r = layout.single()
+                    check(r.lineCount == 1 && !r.isLineEllipsized(0) && !n.boundsInRoot.isEmpty) {
+                        "Clipped or wrapped $text at font $fontScale"
+                    }
+                    seen += text
+                }
+                n.children.forEach { checkBanner(it) }
+            }
+            windows().forEach { window ->
+                composeRoot(window)?.let { checkBanner(it.semanticsOwner.unmergedRootSemanticsNode) }
+            }
+            check(seen == expected) { "Missing alert content ${expected - seen} at font $fontScale" }
+            TextFitAudit.assertNone("tyre_alert", fontScale, TextFitAudit.audit(windows()))
+        } finally {
+            controller.pause().stop().destroy()
+            idle(8)
+        }
     }
 
     /** What's New: the first screenful only (the list below is release-note text, one style throughout). */

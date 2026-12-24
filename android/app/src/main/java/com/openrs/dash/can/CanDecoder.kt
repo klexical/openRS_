@@ -2,6 +2,10 @@ package com.openrs.dash.can
 
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
+import com.openrs.dash.data.ExtremeReceipt
+import com.openrs.dash.data.FrameReceipt
+import com.openrs.dash.data.PendingRise
+import com.openrs.dash.data.TemperatureHistory
 import com.openrs.dash.data.VehicleState
 import java.util.Locale
 
@@ -75,6 +79,13 @@ object CanDecoder {
     const val ID_LAUNCH_CTRL  = 0x225   // launch control, byte5 bit3 — MS-CAN per DigiCluster, diagnostics only (#289)
     const val ID_THROTTLE     = 0x076   // Throttle % (byte 0 × 0.392) — may not broadcast on all tunes
     const val ID_PEDALS       = 0x080   // Accel pedal (bits 0-9 LE ×0.1 %), brake (bit 2), reverse (bit 5)
+    /** Focus RS 0x090, byte 2 in half kPa. Caller checked DLC. */
+    internal fun engineBaroKpa(data: ByteArray): Double = ubyte(data, 2) * 0.5
+
+    /** Focus RS 0x090, bytes 4 (low nibble) and 5, two rpm per count. Caller checked DLC. */
+    internal fun engineRpm(data: ByteArray): Double =
+        ((data[4].toInt() and 0x0F) shl 8 or (data[5].toInt() and 0xFF)) * 2.0
+
     const val ID_ENGINE_RPM   = 0x090   // RPM (byte4 low-nib|byte5 × 2), baro (byte2 × 0.5 kPa)
     const val ID_GAUGE_ILLUM  = 0x0C8   // Gauge brightness (bits 0-4), e-brake (byte3 bit 6)
     // 0x0F8 (RS_HS.dbc PCMmsg07): engine oil byte7 −60 °C, Boost byte5 ×0.01 bar gauge, PTU byte1 −50 °C — oil / PTU
@@ -220,7 +231,7 @@ object CanDecoder {
      * Stamped through [stampFresh]: throttled per ID ([CAN_STAMP_THROTTLE_MS]), except a drive-mode or ESC change, at once.
      */
     /**
-     * Every freshness tag a CAN frame stamps (demo mode must stamp the same set — DemoSimulatorTest), but for the 0x2D8
+     * CAN freshness tags checked by DemoSimulatorTest. The simulator derives gear without 0x230. Exclude the 0x2D8
      * receipt: demo simulates no start-stop state, so it has no frame to stamp and the row stays unknown there (#748).
      */
     val canStampTags: Set<String> get() = (FRESH_TAGS.values.flatMap { it.toList() }.toSet() +
@@ -258,7 +269,9 @@ object CanDecoder {
         ID_PCM_AMBIENT  to arrayOf("ambientTempC"),
         ID_SPEED        to arrayOf(SPEED_TAG),                           // the car's speed is known on this connection (#335)
         // #722: receipt of the frames a drive point's other car values come from, so a stored value is a current one
+        ID_FUEL_LEVEL   to arrayOf("fuelLevelPct"),
         ID_ENGINE_RPM   to arrayOf(RPM_TAG),
+        ID_GEAR         to arrayOf(GEAR_TAG),
         ID_THROTTLE     to arrayOf(THROTTLE_TAG),
         ID_PEDALS       to arrayOf(PEDAL_TAG),
         ID_LAT_ACCEL    to arrayOf(LAT_G_TAG),
@@ -272,6 +285,7 @@ object CanDecoder {
 
     /** Receipt tags of the frames behind a drive point's car values (#722), stamped at most once a second per ID. */
     const val RPM_TAG = "rpm"
+    const val GEAR_TAG = "gear"
     const val THROTTLE_TAG = "throttlePct"
     const val PEDAL_TAG = "accelPedalPct"
     const val LAT_G_TAG = "lateralG"
@@ -322,21 +336,109 @@ object CanDecoder {
      * That extra stamp leaves the 1 s reports on their own rhythm ([ESC_REPORT_TICK_TAG]), so a change just before a request
      * can't delay the first report after it.
      */
-    fun stampFresh(id: Int, previous: VehicleState, decoded: VehicleState, now: Long): VehicleState {
-        if (id == ID_DRIVE_MODE_EXT) return stampDetail(previous, decoded, now)
+    fun stampFresh(
+        id: Int, previous: VehicleState, decoded: VehicleState, now: Long, nanos: Long? = null, elapsedNanos: Long? = null,
+    ): VehicleState {
+        if (id == ID_DRIVE_MODE_EXT) return stampDetail(previous, decoded, now, nanos)
         // #289: every 0x225 frame, not throttled — diagnostics give its age (it never reaches the screen)
         if (id == ID_LAUNCH_CTRL) return decoded.markFresh(com.openrs.dash.data.LaunchControl.TAG_225, now = now)
-        if (id == ID_DRIVE_MODE) return stampResolve(previous, decoded, now)
+        if (id == ID_DRIVE_MODE) return stampResolve(previous, decoded, now, nanos)
         val tags = FRESH_TAGS[id] ?: return decoded
-        if (id == ID_ESC_ABS) return stampEsc(previous, decoded, now)
+        if (id == ID_ESC_ABS) return stampEsc(previous, decoded, now, nanos)
+        if (id == ID_START_STOP_2D8 && (nanos != null || elapsedNanos != null ||
+                previous.controlReceipts.startStop != null || previous.controlReceipts.startStopElapsedNanos != null)) {
+            // Awake time orders the reply against submission. Elapsed time includes time in suspend.
+            return decoded.copy(controlReceipts = previous.controlReceipts.copy(
+                startStop = nanos, startStopElapsedNanos = elapsedNanos))
+                .markFresh(*tags, now = now)
+        }
+        // A loss and recovery may fall entirely between two GPS fixes.
+        if (id == ID_FUEL_LEVEL) {
+            val last = previous.fieldLastUpdateMs["fuelLevelPct"]
+            // Every receipt matters. A throttled stamp can turn a continuous stream into a false gap.
+            val stamped = decoded.markFresh(*tags, now = now)
+            val lastNanos = previous.controlReceipts.fuelReceiptNanos
+            val lastElapsed = previous.controlReceipts.fuelElapsedNanos
+            val limit = com.openrs.dash.data.BoostRule.LINK_FRESH_MS * 1_000_000L
+            // An awake clock alone misses suspend. Never subtract timestamps from different clocks.
+            val elapsedGap = (nanos != null && lastNanos != null && nanos - lastNanos !in 0L..limit) ||
+                (if (lastElapsed != null && elapsedNanos != null) elapsedNanos - lastElapsed !in 0L..limit
+                 else elapsedNanos != lastElapsed)
+            val epoch = when {
+                decoded.fuelLevelPct <= 0 -> null
+                elapsedGap || last == null || now - last !in 0L..com.openrs.dash.data.BoostRule.LINK_FRESH_MS ||
+                    previous.controlReceipts.fuelEpoch == null -> stamped.decodeSeq["fuelLevelPct"]
+                else -> previous.controlReceipts.fuelEpoch
+            }
+            return stamped.copy(controlReceipts = stamped.controlReceipts.copy(
+                fuelEpoch = epoch, fuelReceiptNanos = nanos, fuelElapsedNanos = elapsedNanos))
+        }
+        // Do this before stamp throttling. Reading the held state or decoding another ID cannot confirm a spike.
+        val prior = previous.controlReceipts
+        if (id == ID_SPEED) {
+            val high = decoded.speedKph.takeIf { it > ExtremeReceipt.SPEED_KPH }?.let {
+                ExtremeReceipt.next(prior.highSpeed, it, now, nanos, tolerance = 5.0, elapsedNanos = elapsedNanos)
+            }
+            val exact = decoded.copy(controlReceipts = prior.copy(highSpeed = high, speedReceiptMs = now,
+                speedReceiptNanos = nanos, speedElapsedNanos = elapsedNanos, tripSpeed = null,
+                speedRise = PendingRise.speed(previous, decoded.speedKph, now, nanos, elapsedNanos, high)))
+            val last = previous.fieldLastUpdateMs[SPEED_TAG]
+            return if (last != null && high == null && prior.highSpeed == null && now - last in 0 until CAN_STAMP_THROTTLE_MS)
+                exact else exact.markFresh(*tags, now = now)
+        }
+        val exact = when (id) {
+            ID_PEDALS -> decoded.copy(controlReceipts = prior.copy(reverseReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_GEAR -> decoded.copy(controlReceipts = prior.copy(gearReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_THROTTLE -> decoded.copy(controlReceipts = prior.copy(throttleReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_BRAKE_PRESS -> decoded.copy(controlReceipts = prior.copy(brakeReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_WHEEL_SPEEDS -> decoded.copy(controlReceipts = prior.copy(wheelsReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_STEERING -> decoded.copy(controlReceipts = prior.copy(steeringReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_LAT_ACCEL -> decoded.copy(controlReceipts = prior.copy(lateralReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_LONG_ACCEL -> decoded.copy(controlReceipts = prior.copy(longitudinalReceipt = FrameReceipt(now, nanos, elapsedNanos)))
+            ID_ENGINE_TEMPS -> {
+                val oil = decoded.oilTempC.takeIf { it > ExtremeReceipt.OIL_C }?.let {
+                    ExtremeReceipt.next(prior.highOil, it, now, nanos, tolerance = 2.0, elapsedNanos = elapsedNanos)
+                }
+                // Byte 5 and byte 7 share the frame. Each needs its own corroboration.
+                val boost = decoded.boostKpa.takeIf { it >= ExtremeReceipt.BOOST_STORED }?.let {
+                    ExtremeReceipt.next(prior.highBoost, it, now, nanos,
+                        tolerance = 255.0 - ExtremeReceipt.BOOST_KPA, elapsedNanos = elapsedNanos)
+                }
+                // The existing high-oil check already demands a second frame. Never count one twice.
+                val history = when {
+                    oil == null -> TemperatureHistory.next(prior.oilHistory, decoded.oilTempC, now, nanos, elapsedNanos = elapsedNanos)
+                    oil.confirmed -> TemperatureHistory(decoded.oilTempC, now, nanos, elapsedNanos = elapsedNanos)
+                    else -> prior.oilHistory?.copy(pending = null)
+                }
+                val stamped = decoded.copy(controlReceipts = prior.copy(
+                    highOil = oil, highBoost = boost, oilHistory = history, boostElapsedNanos = elapsedNanos))
+                if (oil != null || prior.highOil != null || boost != null || prior.highBoost != null) {
+                    return stamped.markFresh(*tags, now = now)
+                }
+                stamped
+            }
+            ID_COOLANT -> decoded.copy(controlReceipts = prior.copy(
+                intakeElapsedNanos = elapsedNanos,
+                coolantHistory = TemperatureHistory.next(prior.coolantHistory, decoded.coolantTempC, now, nanos, elapsedNanos = elapsedNanos)))
+            // #251: isolated ambient drops from 7.25 to 4 and 0 °C. Only history waits for confirmation.
+            ID_PCM_AMBIENT, ID_AMBIENT_TEMP -> decoded.copy(controlReceipts = prior.copy(
+                ambientElapsedNanos = elapsedNanos,
+                ambientHistory = TemperatureHistory.next(
+                    prior.ambientHistory, decoded.ambientTempC, now, nanos,
+                    jumpC = 3.0, alternateSource = id == ID_AMBIENT_TEMP, elapsedNanos = elapsedNanos,
+                )))
+            // Barometer age must follow the last 0x090 even inside the RPM stamp throttle.
+            ID_ENGINE_RPM -> decoded.copy(controlReceipts = prior.withRpm(previous.rpm, decoded.rpm, now, nanos, elapsedNanos))
+            else -> decoded
+        }
         val last = previous.fieldLastUpdateMs[tags[0]] ?: 0L
         // A stamp later than now (the phone's clock stepped back) is due at once, or no frame would renew it until the
         // clock passed it and every value would read as stopped meanwhile (#722)
-        return if (now - last in 0 until CAN_STAMP_THROTTLE_MS) decoded else decoded.markFresh(*tags, now = now)
+        return if (now - last in 0 until CAN_STAMP_THROTTLE_MS) exact else exact.markFresh(*tags, now = now)
     }
 
     /** Last 1 s report of 0x1C0: the throttle's own clock, separate from the `escStatus` stamp that a change also moves. */
-    private const val ESC_REPORT_TICK_TAG = "escStatusReportTick"
+    internal const val ESC_REPORT_TICK_TAG = "escStatusReportTick"
 
     /** Prefix of the per-frame ESC keys. CAN-only and partly signalled by absence, so ObdMerge never takes them from a reply (#125). */
     const val ESC_FRAME_PREFIX = "escFrame"
@@ -345,10 +447,10 @@ object CanDecoder {
     /** Receipt of the frame before it, only when both report the same ESC mode. */
     const val ESC_FRAME_PREV_TAG = "escFramePrev"
 
-    private fun stampEsc(previous: VehicleState, decoded: VehicleState, now: Long): VehicleState {
+    private fun stampEsc(previous: VehicleState, decoded: VehicleState, now: Long, nanos: Long?): VehicleState {
         val lastReport = previous.fieldLastUpdateMs[ESC_REPORT_TICK_TAG] ?: 0L
         val stamped = when {
-            now - lastReport >= CAN_STAMP_THROTTLE_MS -> decoded.markFresh("escStatus", ESC_REPORT_TICK_TAG, now = now)
+            now < lastReport || now - lastReport >= CAN_STAMP_THROTTLE_MS -> decoded.markFresh("escStatus", ESC_REPORT_TICK_TAG, now = now)
             decoded.escStatus != previous.escStatus -> decoded.markFresh("escStatus", now = now)
             else -> decoded
         }
@@ -356,11 +458,15 @@ object CanDecoder {
         val prev = previous.fieldLastUpdateMs[ESC_FRAME_TAG]?.takeIf { decoded.escStatus == previous.escStatus }
         if (prev != null) m[ESC_FRAME_PREV_TAG] = prev else m.remove(ESC_FRAME_PREV_TAG)
         m[ESC_FRAME_TAG] = now
-        return stamped.copy(fieldLastUpdateMs = m)
+        val old = previous.controlReceipts
+        val receipts = nanos?.let {
+            old.copy(esc = it, previousEsc = old.esc.takeIf { prev != null })
+        }
+        return stamped.copy(fieldLastUpdateMs = m, controlReceipts = receipts ?: old)
     }
 
     /** A documented 0x420 (the decoder just stored it in [modeDetail420]); undocumented ones never get here. */
-    private fun stampDetail(previous: VehicleState, decoded: VehicleState, now: Long): VehicleState {
+    private fun stampDetail(previous: VehicleState, decoded: VehicleState, now: Long, nanos: Long?): VehicleState {
         val key = DETAIL_KEY_PREFIX + "%02X.%d".format(Locale.ROOT, (modeDetail420 ushr 8) and 0xFB, modeDetail420 and 0x01)
         val before = previous.fieldLastUpdateMs
         val m = decoded.fieldLastUpdateMs.toMutableMap()
@@ -371,18 +477,22 @@ object CanDecoder {
         m[key] = now
         m[MODE_DETAIL_TAG] = now
         m[com.openrs.dash.data.LaunchControl.TAG_420] = now   // #289: the "LC" bit's own receipt, on every documented frame
-        return decoded.copy(fieldLastUpdateMs = m)
+        val old = previous.controlReceipts
+        val receipts = nanos?.let {
+            old.copy(detail = it, detailPair = old.detail.takeIf { agreesWithPrevious })
+        }
+        return decoded.copy(fieldLastUpdateMs = m, controlReceipts = receipts ?: old)
     }
 
     /** A resolved 0x1B0 report of [VehicleState.driveMode] (the decoder only returns a new state for those). */
-    private fun stampResolve(previous: VehicleState, decoded: VehicleState, now: Long): VehicleState {
+    private fun stampResolve(previous: VehicleState, decoded: VehicleState, now: Long, nanos: Long?): VehicleState {
         val runTag = modeRunTag(decoded.driveMode)
         val before = previous.fieldLastUpdateMs
         val sameRun = before.containsKey(runTag)
         val last = before["driveMode"] ?: 0L
         // A pair corroborates a mode only if its details are of that mode: Normal's 10C4 and Drift's 12C4 read bit 0 = 0 like Sport's (#252)
         val pair = before[MODE_DETAIL_PAIR_TAG]?.takeIf { detailsMatch(decoded.driveMode, before) }
-        val due = !sameRun || !before.containsKey(MODE_RUN_PREV_TAG) || now - last >= CAN_STAMP_THROTTLE_MS ||
+        val due = !sameRun || now < last || !before.containsKey(MODE_RUN_PREV_TAG) || now - last >= CAN_STAMP_THROTTLE_MS ||
             (pair != null && !before.containsKey(MODE_RESOLVED_PAIR_TAG))   // the first matching pair shouldn't wait a second for a report
         if (!due) return decoded
         val m = decoded.fieldLastUpdateMs.toMutableMap()
@@ -391,7 +501,13 @@ object CanDecoder {
         m["driveMode"] = now
         before[MODE_DETAIL_TAG]?.let { m[MODE_RESOLVED_DETAIL_TAG] = it }
         pair?.let { m[MODE_RESOLVED_PAIR_TAG] = it } ?: m.remove(MODE_RESOLVED_PAIR_TAG)
-        return decoded.copy(fieldLastUpdateMs = m)
+        val old = previous.controlReceipts
+        val receipts = nanos?.let {
+            old.copy(mode = it, previousMode = old.mode.takeIf { sameRun },
+                runStart = if (sameRun) old.runStart ?: it else it,
+                resolvedPair = old.detailPair.takeIf { pair != null })
+        }
+        return decoded.copy(fieldLastUpdateMs = m, controlReceipts = receipts ?: old)
     }
 
     /** The current detail is byte 6 = 0x11 (launch-control bit aside) with the bit 0 of [mode]. Read from the stamps: pure, for the CAS. */
@@ -412,8 +528,8 @@ object CanDecoder {
             // RPM:  (byte4 & 0x0F) << 8 | byte5  × 2   [Motorola bits 36-47]
             // Baro: byte2 × 0.5 kPa                      [Motorola bits 16-23]
             ID_ENGINE_RPM -> if (n >= 6) state.copy(
-                rpm                = ((data[4].toInt() and 0x0F) shl 8 or (data[5].toInt() and 0xFF)) * 2.0,
-                barometricPressure = ubyte(data, 2) * 0.5,
+                rpm                = engineRpm(data),
+                barometricPressure = engineBaroKpa(data),
                 lastUpdate         = now
             ) else null
 
@@ -863,14 +979,14 @@ object CanDecoder {
         }
         ID_ENGINE_TEMPS -> when {
             state.oilTempC > -90 && state.oilTempC < -50 -> "oilTempC<-50 — check byte7 formula (raw-60)"
-            state.oilTempC > 160   -> "oilTempC>160 — suspiciously hot"
+            state.oilTempC > ExtremeReceipt.OIL_C -> "oilTempC>160 — suspiciously hot"
             state.ptuTempC > 200   -> "ptuTempC>200 — suspiciously hot (byte1 formula raw-50)"
             state.boostKpa > 400.0 -> "boostKpa>400 — >43 PSI, check formula"
             else -> null
         }
         ID_SPEED        -> when {
             state.speedKph < 0     -> "speedKph<0 — formula wrong"
-            state.speedKph > 320   -> "speedKph>320 — formula wrong"
+            state.speedKph > ExtremeReceipt.SPEED_KPH -> "speedKph>320 — formula wrong"
             else -> null
         }
         ID_COOLANT      -> when {

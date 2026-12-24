@@ -1,6 +1,7 @@
 package com.openrs.dash.ui
 
 import com.openrs.dash.ui.units.torque
+import com.openrs.dash.ui.units.tyreReading
 import com.openrs.dash.ui.units.torqueUnitText
 import com.openrs.dash.ui.units.torqueValue
 import com.openrs.dash.ui.units.distance
@@ -90,6 +91,8 @@ import com.openrs.dash.data.BoostRule
 import com.openrs.dash.data.ChargeTarget
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.FuelEconomy
+import com.openrs.dash.data.DriveState
+import com.openrs.dash.data.PointGap
 import com.openrs.dash.data.PolledFreshness
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.anim.ShiftLightBar
@@ -120,39 +123,45 @@ import kotlin.math.roundToInt
     var pageEntered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { pageEntered = true }
     val accent = LocalThemeAccent.current
-    // The pressure gauge is TIP only (#207): "—" in a TIP gap, never CAN 0x0F8 in its place; wall clock, not lastUpdate
+    // Live manifold pressure remains visible while the trace waits for extreme-frame confirmation (#251).
     val now = wallClockMs()
     val boost = com.openrs.dash.data.BoostSession.gauge(vs, now)
     val boostLbl = p.displayGauge(0.0).second
 
     // B1: raw live values for hero numerics — spring smoothing removed so the
     // digits are 1:1 with the CAN frame.
-    // Disconnected: pedal inputs are the last frame before the drop — show rest (0 %), like
-    // before the first connect, rather than a frozen mid-pull reading.
-    val thr = if (!vs.isConnected) 0.0 else vs.throttleOrPedalPct.coerceIn(0.0, 100.0)
-    val brake = if (!vs.isConnected) 0.0 else vs.brakePressure.coerceIn(0.0, 100.0)
+    // Each signal can stop independently while unrelated traffic keeps the link alive.
+    val elapsedNow = android.os.SystemClock.elapsedRealtimeNanos()
+    val rpm = PointGap.liveRpm(vs, now, elapsedNow)
+    val thr = PointGap.liveThrottle(vs, now)?.coerceIn(0.0, 100.0)
+    val brake = PointGap.liveBrake(vs, now)?.coerceIn(0.0, 100.0)
 
     val session     = telemetrySessionKey()   // demo start/reset/exit drops simulated history
-    val boostSpark  = remember(session, boost.source) { SparklineData(60) }   // one quantity per trace
-    val rpmSpark    = remember(session) { SparklineData(60) }
-    val speedSpark  = remember(session) { SparklineData(60) }
+    val traceBoost = com.openrs.dash.data.BoostSession.read(vs, now)
+    val boostSpark  = remember(session, traceBoost.source) { SparklineData(60) }   // one quantity per trace
+    // Sample both traces at one instant. The live numerics still show a pending rise.
+    val traceRpm = vs.rpmForHistory(now, elapsedNow)
+    val rpmSpark    = remember(session, traceRpm != null) { SparklineData(60) }
+    val rawSpeed = PointGap.liveSpeed(vs, now, elapsedNow)
+    val traceSpeed = DriveState.freshSpeedKph(vs, now, elapsedNow)
+    val speedSpark  = remember(session, traceSpeed != null) { SparklineData(60) }
     val lastSample  = remember(session) { mutableLongStateOf(0L) }
     SideEffect {
         val now = vs.lastUpdate
         if (now - lastSample.longValue >= 250L) {
             lastSample.longValue = now
-            boost.displayKpa?.let { boostSpark.push(it.toFloat()) }
-            rpmSpark.push(vs.rpm.toFloat())
-            speedSpark.push(vs.speedKph.toFloat())
+            traceBoost.displayKpa?.let { boostSpark.push(it.toFloat()) }
+            traceRpm?.let { rpmSpark.push(it.toFloat()) }
+            traceSpeed?.let { speedSpark.push(it.toFloat()) }
         }
     }
 
     // A4: rebuild the List<Float> snapshots only when a new sample lands
     // (≤ 4 Hz), not on every CAN-driven recomposition (~60 Hz).
     val sampleKey = lastSample.longValue
-    val boostSnap = remember(sampleKey) { boostSpark.snapshot() }
-    val rpmSnap   = remember(sampleKey) { rpmSpark.snapshot() }
-    val speedSnap = remember(sampleKey) { speedSpark.snapshot() }
+    val boostSnap = remember(sampleKey, boostSpark) { boostSpark.snapshot() }
+    val rpmSnap   = remember(sampleKey, rpmSpark) { rpmSpark.snapshot() }
+    val speedSnap = remember(sampleKey, speedSpark) { speedSpark.snapshot() }
 
     val stale = !vs.isConnected
 
@@ -160,22 +169,26 @@ import kotlin.math.roundToInt
     // uses, so dormant hero cards don't read as real "0.0" samples. The row
     // is still lightly dimmed so peak holds + sparklines are visibly inactive.
     val boostVal = if (stale) "—" else boost.gaugeKpa?.let { p.displayGauge(it).first } ?: "—"
-    val speedStr = if (stale) "—" else p.displaySpeed(vs.speedKph)
-    val rpmStr = if (stale) "—" else "${vs.rpm.toInt()}"
+    val speedStr = rawSpeed?.let { p.displaySpeed(it) } ?: "—"
+    val rpmStr = rpm?.toInt()?.toString() ?: "—"
     val heroAlpha by animateFloatAsState(
         if (stale) 0.6f else 1f,
         tween(300),
         label = "heroAlpha"
     )
 
-    // Gear-change haptic tick on a derivedGear delta (skips the first composition). Nothing on DRIVE
-    // resizes with speed, RPM or gear — the old auto-zoom / 1.05× gear pop pushed the panels below.
+    // A gap breaks the comparison. The first reading after recovery is not a shift.
+    val reading = PointGap.gearReading(vs, now, elapsedNow)
+    val liveGear = reading?.display
     val haptic = LocalHapticFeedback.current
-    var lastGear by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(vs.derivedGear) {
-        val g = vs.derivedGear
-        if (lastGear != null && lastGear != g && g > 0) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        lastGear = g
+    val lastGear = remember(session) { mutableStateOf<PointGap.GearReading?>(null) }
+    LaunchedEffect(session, reading) {
+        val previous = lastGear.value
+        if (previous != null && reading != null && reading.follows(previous) &&
+            liveGear != previous.display && liveGear != "N") {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        lastGear.value = reading
     }
 
     val scrollState = rememberScrollState()
@@ -184,8 +197,7 @@ import kotlin.math.roundToInt
     val driveState by OpenRSDashApp.instance.driveState.collectAsState()
     // ── F2: fuel economy ─────────────────────────────────────────────────
     val econState by FuelEconomy.state.collectAsState()
-    val knockCount by OpenRSDashApp.instance.knockEventCount.collectAsState()
-    val status = vehicleStatus(vs, p, knockCount, now)
+    val status = vehicleStatus(vs, p, now)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewportH = maxHeight
@@ -200,7 +212,7 @@ import kotlin.math.roundToInt
             // V3: idle breathing — subtle ±0.03 alpha pulse when engine is idling.
             // One-way duration scales with RPM: ~2.5s at 800 RPM → ~3.0s at 600 RPM.
             // Full cycle (with RepeatMode.Reverse) is double that.
-            val isIdling = vs.isConnected && vs.rpm in 400.0..800.0
+            val isIdling = rpm != null && rpm in 400.0..800.0
             val breathDurationMs = if (isIdling) (60_000.0 / vs.rpm * 30.0).toInt().coerceIn(1800, 3000) else 2400
             val breathAlpha by rememberInfiniteTransition(label = "breath").animateFloat(
                 initialValue = 0f, targetValue = if (isIdling) 0.03f else 0f,
@@ -210,7 +222,7 @@ import kotlin.math.roundToInt
 
             // Permanent status line: warnings lead the page without ever moving the instruments.
             // Temperatures speak through the shared readiness verdict (same holds as THERMAL);
-            // tyre / fuel / knock alerts keep their own 3 s hold.
+            // tyre / fuel alerts keep their own 3 s hold.
             val readiness = thermalVerdict(vs)
             StatusLine(status.alerts.filterNot { it.temp }, readiness, p, link, onOpenThermal, onConnect, onCancel, cancelable, setupProblem,
                 p.connectionMethod)
@@ -218,7 +230,7 @@ import kotlin.math.roundToInt
             // Design pass: readings in ink and data marks in the neutral DataMark (never the paint),
             // RPM turns Orange only at the shift-light flash point. Equal-height cards with a fixed
             // value box keep the three baselines aligned.
-            val atShift = !stale && isShiftPoint(vs.rpm.toFloat())
+            val atShift = rpm != null && isShiftPoint(rpm.toFloat())
             Row(
                 Modifier.fillMaxWidth().height(IntrinsicSize.Max)
                     .alpha((heroAlpha - breathAlpha).coerceIn(0f, 1f))
@@ -231,7 +243,7 @@ import kotlin.math.roundToInt
                     valueSize = 44.sp,
                     peak = peakCaption(vs.session.peakRpm) { "${it.toInt()}" },
                     peakHoldValue = vs.session.peakRpm.toInt().toString(),
-                    spark = rpmSnap, sparkColor = DataMarkMid,
+                    spark = rpmSnap.takeIf { traceRpm != null }, sparkColor = DataMarkMid,
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 InstrumentHero(
@@ -260,7 +272,7 @@ import kotlin.math.roundToInt
             // on GARAGE. Duplicating the banner here was double-signalling.
 
             // ── Gear module: shift lights, brake | gear | throttle ───────────
-            val gearActive = vs.isConnected && (vs.rpm > 0 || vs.speedKph > 0)
+            val gearActive = liveGear != null && ((rpm ?: 0.0) > 0 || vs.speedKph > 0)
             // B.6: mode color for the GEAR caption in SPORT/TRACK/DRIFT (prefs.gearModeTint)
             val isSportish = vs.driveMode in listOf(DriveMode.SPORT, DriveMode.TRACK, DriveMode.DRIFT)
             val modeColor = when (vs.driveMode) {
@@ -291,7 +303,7 @@ import kotlin.math.roundToInt
                     .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
                 // Disconnected: last RPM is frozen — never leave shift LEDs lit on stale data.
-                ShiftLightBar(rpm = if (stale) 0f else vs.rpm.toFloat(), modifier = Modifier.fillMaxWidth())
+                ShiftLightBar(rpm = rpm?.toFloat() ?: 0f, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(6.dp))
                 Row(
                     Modifier.fillMaxWidth().height(gearAreaH),
@@ -304,8 +316,7 @@ import kotlin.math.roundToInt
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         AnimatedContent(
                             modifier = Modifier.height(gearDigitH),
-                            // Gear is derived from RPM ÷ speed — meaningless once those are frozen.
-                            targetState = if (stale) "—" else vs.gearDisplay,
+                            targetState = liveGear ?: "—",
                             transitionSpec = {
                                 (slideInVertically { -it } + fadeIn()) togetherWith
                                 (slideOutVertically { it } + fadeOut())
@@ -352,7 +363,7 @@ import kotlin.math.roundToInt
 
             // F2: fuel economy — its own composable: inline here, R8 (AGP 8.7) mis-allocated a register in this
             // lambda and ART rejected the class at runtime (VerifyError, rc.7 release build, 2026-10-29)
-            DriveEconomy(vs, econState, p)
+            DriveEconomy(vs, econState.current(vs, now), p)
             }
         }
     }
@@ -438,18 +449,18 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
 }
 
 /** Vertical pedal gauge flanking the gear (fill from the bottom, % on top, name below). */
-@Composable private fun PedalBar(label: String, pct: Double, color: Color, modifier: Modifier = Modifier) {
-    val frac by animateFloatAsState((pct / 100.0).toFloat().coerceIn(0f, 1f),
+@Composable private fun PedalBar(label: String, pct: Double?, color: Color, modifier: Modifier = Modifier) {
+    val frac by animateFloatAsState(((pct ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f),
         tween(120), label = "pedal$label")
     Column(modifier.width(60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        DataNum("${pct.roundToInt()}%", 15.sp, if (pct >= 1.0) Frost else Dim)
+        DataNum(pct?.let { "${it.roundToInt()}%" } ?: "—", 15.sp, if (pct != null && pct >= 1.0) Frost else Dim)
         Spacer(Modifier.height(4.dp))
         Box(
             Modifier.weight(1f).width(10.dp)
                 .background(Surf3, RoundedCornerShape(5.dp)),
             contentAlignment = Alignment.BottomCenter
         ) {
-            Box(Modifier.fillMaxWidth().fillMaxHeight(frac).background(color, RoundedCornerShape(5.dp)))
+            Box(Modifier.fillMaxWidth().fillMaxHeight(if (pct == null) 0f else frac).background(color, RoundedCornerShape(5.dp)))
         }
         Spacer(Modifier.height(6.dp))
         // One line in the bar's 60 dp at any font size: "THROTTLE" shrinks rather than wrapping (#293)
@@ -461,7 +472,7 @@ internal fun economyCells(vs: VehicleState, econState: FuelEconomy.EconomyState,
  * One vehicle condition past an existing limit. Shared by the DRIVE priority banner (top item)
  * and the VEHICLE panel (coloured cells + chips for conditions that have no cell).
  */
-private data class VehicleAlert(
+internal data class VehicleAlert(
     val title: String,           // "OIL CRITICAL"
     val value: String,           // "268°F"
     val level: Level,
@@ -478,7 +489,9 @@ private data class VehicleStatus(
     val cool: String, val coolLvl: Level,
     val fuel: String, val fuelLvl: Level,
     val batt: String, val battLvl: Level,
-    /** Highest severity first (CRIT before WARN), then oil → coolant → PTU → RDU → tyre → fuel → knock. */
+    val hasStalePressure: Boolean,
+    val hasTyreImbalance: Boolean,
+    /** Highest severity first (CRIT before WARN), then oil → coolant → PTU → RDU → tyre → fuel. */
     val alerts: List<VehicleAlert>,
 )
 
@@ -497,7 +510,7 @@ internal const val CHARGE_TARGET_LABEL = "CHG"
 internal fun batteryCell(vs: VehicleState, nowMs: Long): Pair<String, Level> {
     if (!ChargeTarget.showable(vs)) return "— —" to Level.NONE
     val lvl = when {
-        !vs.isConnected -> Level.STALE
+        com.openrs.dash.data.PointGap.liveRpm(vs, nowMs) == null -> Level.STALE
         nowMs - vs.lastUpdate > BoostRule.LINK_FRESH_MS -> Level.STALE
         !PolledFreshness.isFresh(vs, ChargeTarget.TAG, nowMs) -> Level.STALE
         else -> Level.NORMAL
@@ -505,22 +518,26 @@ internal fun batteryCell(vs: VehicleState, nowMs: Long): Pair<String, Level> {
     return "${"%.1f".format(vs.batteryVoltage)}V" to lvl
 }
 
-/** Every rule here is an existing limit (THERMAL preset, TPMS low / warn psi, fuel < 10 %, knock counter). */
-private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs: Long): VehicleStatus {
+/** Every rule here is an existing limit (THERMAL preset, TPMS low / warn psi, fuel < 10 %). */
+private fun vehicleStatus(vs: VehicleState, p: UserPrefs, nowMs: Long): VehicleStatus {
     val connected = vs.isConnected
     fun avail(c: Double, tag: String) = vs.tempAvail(c, tag)
     fun temp(c: Double) = if (c > -90) "${p.displayTemp(c)}${p.tempLabel}" else "— —"
     val oilLvl  = tempLevel(vs.oilTempC, p.oilWarnC, p.oilCritC, avail(vs.oilTempC, "oilTempC"))
     val coolLvl = tempLevel(vs.coolantTempC, p.coolWarnC, p.coolCritC, avail(vs.coolantTempC, "coolantTempC"))
-    val hasFuel = vs.fuelLevelPct > 0
+    val fuel = PointGap.liveFuel(vs, nowMs)
     val fuelLvl = when {
-        !hasFuel -> Level.NONE
-        !connected -> Level.STALE
-        vs.fuelLevelPct < 10.0 -> Level.WARN          // DRIVE "LOW FUEL" rule (< 10 %)
+        vs.fuelLevelPct <= 0 -> Level.NONE
+        fuel == null -> Level.STALE
+        fuel < 10.0 -> Level.WARN          // DRIVE "LOW FUEL" rule (< 10 %)
         else -> Level.NORMAL
     }
     val (battStr, battLvl) = batteryCell(vs, nowMs)
-    val fuelStr = if (hasFuel) "${vs.fuelLevelPct.roundToInt()}%" else "— —"
+    val fuelStr = fuel?.let { "${it.roundToInt()}%" } ?: "— —"
+
+    val (low, warn, high) = Triple(p.tireLowPsi.asTyreLimit(), p.tireWarnPsi.asTyreLimit(), p.tireHighPsi.asTyreLimit())
+    val tyres = if (connected && vs.hasTpmsData) driveTyreViews(vs, low, warn, high, nowMs) else emptyList()
+    val spreadPsi = currentTyreSpreadPsi(tyres)
 
     fun hotTitle(name: String, l: Level) = if (l == Level.CRIT) "$name CRITICAL" else "$name HOT"
     val alerts = buildList {
@@ -534,13 +551,13 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
                 val lvl = tempLevel(c, lim.second, lim.third, avail(c, lim.first))
                 if (lvl.isAlert) add(VehicleAlert(hotTitle(name, lvl), temp(c), lvl, R.drawable.ic_tt_coolant, chip = "$name ${temp(c)}", temp = true))
             }
-            if (vs.hasTpmsData) {
+            if (tyres.isNotEmpty()) {
                 // Same classification as THERMAL's tyre cards (tireLevel) — including over-inflation past High,
                 // which DRIVE used to ignore (ALL NORMAL while THERMAL showed a tyre critical). Only current
                 // readings are judged, as on THERMAL: a held pressure (> 60 s old) is never a live alert (#307).
-                val (low, warn, high) = Triple(p.tireLowPsi.toDouble(), p.tireWarnPsi.toDouble(), p.tireHighPsi.toDouble())
-                tyreIssues(currentTyrePressures(vs, low, warn, high, nowMs), low, warn, high).forEach { (pos, psi, issue) ->
-                    val v = "${p.displayTire(psi)} ${p.tireLabel}"
+                val current = tyres.mapNotNull { if (it.current) it.position to it.psi else null }
+                tyreIssues(current, low, warn, high).forEach { (pos, psi, issue) ->
+                    val v = "${p.tyreReading(psi, currentSpreadPsi = spreadPsi)} ${p.tireLabel}"
                     when (issue) {
                         TyreIssue.LOW -> add(VehicleAlert("$pos TYRE LOW", v, Level.CRIT, R.drawable.ic_tt_tyre, chip = "$pos $v LOW"))
                         TyreIssue.CAUTION -> add(VehicleAlert("$pos TYRE PRESSURE", v, Level.WARN, R.drawable.ic_tt_tyre, chip = "$pos $v"))
@@ -550,28 +567,30 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
             }
         }
         if (fuelLvl == Level.WARN) add(VehicleAlert("FUEL LOW", fuelStr, Level.WARN, R.drawable.ic_tt_fuel))
-        if (knockCount > 0) add(VehicleAlert("KNOCK DETECTED", "×$knockCount", Level.WARN, R.drawable.ic_tt_alert, chip = "KNOCK ×$knockCount"))
     }.sortedBy { if (it.level == Level.CRIT) 0 else 1 }   // stable: keeps the priority order within a level
 
     return VehicleStatus(
         connected,
         temp(vs.oilTempC), oilLvl, temp(vs.coolantTempC), coolLvl,
         fuelStr, fuelLvl, battStr, battLvl,
-        alerts,
+        hasStalePressure = tyres.any { it.stale },
+        hasTyreImbalance = spreadPsi >= TYRE_IMBALANCE_PSI,
+        alerts = alerts,
     )
 }
 
 /**
  * Permanent status line at the top of DRIVE — the same 48 dp in every state, so warnings appearing
  * or clearing only change its content and never push the instruments. Order: OVERHEATING › critical
- * tyre alerts › TEMPERATURE HIGH / HEAT RISING › other alerts (tyre caution, fuel, knock) › the
+ * tyre alerts › TEMPERATURE HIGH / HEAT RISING › other alerts (tyre caution, fuel) › the
  * rest of the readiness verdict. Temperatures come only from [ThermalVerdict] (the THERMAL card's
  * verdict, with the same holds); the other alerts hold 3 s after clearing so a reading hovering at
  * a limit doesn't flicker. Link down: RECONNECTING, or offline the TAP TO CONNECT action — here
  * rather than a strip above the page, so a drop / recovery only changes this row's content.
- * The headline is measured first; the reason gives way (ellipsis) on narrow phones. Tap opens THERMAL.
+ * Keep the forecast and its time unit together. Other readiness reasons yield to the headline. Tap opens THERMAL.
  */
-@Composable private fun StatusLine(
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun StatusLine(
     alerts: List<VehicleAlert>, rtr: ThermalVerdict, p: UserPrefs, link: LinkUi,
     onOpen: () -> Unit, onConnect: () -> Unit, onCancel: () -> Unit, cancelable: Boolean, setupProblem: String? = null,
     connectionMethod: String = "WIFI",
@@ -629,19 +648,46 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
             }
         }
         Spacer(Modifier.width(10.dp))
-        androidx.compose.material3.Text(
-            title, color = textColor(if (alerting) accentColor else Frost), fontFamily = RajdhaniFamily,
-            fontWeight = FontWeight.Bold, fontSize = 17.sp, letterSpacing = 0.5.sp, maxLines = 1, softWrap = false,
-        )
-        Spacer(Modifier.width(10.dp))
-        // The reason takes all the width the headline leaves (it used to share it with the spacer).
-        if (top != null) { DataNum(value, 17.sp, Frost); Spacer(Modifier.weight(1f)) }
-        else androidx.compose.material3.Text(
-            value, color = textColor(if (alerting) Frost else Dim), fontFamily = JetBrainsMonoFamily,
-            fontSize = 10.sp, letterSpacing = 0.1.sp, maxLines = 1, softWrap = false,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        @Composable fun headline(forecast: Boolean = false) {
+            androidx.compose.material3.Text(
+                title, color = textColor(if (alerting) accentColor else Frost), fontFamily = RajdhaniFamily,
+                fontWeight = FontWeight.Bold, fontSize = 17.sp, letterSpacing = 0.5.sp, maxLines = 1, softWrap = false,
+                lineHeight = if (forecast) 20.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+                modifier = if (forecast) Modifier.heightIn(max = 26.dp).shrinkToFit(fitHeight = true) else Modifier,
+            )
+            if (!forecast) Spacer(Modifier.width(10.dp))
+        }
+        if (top?.icon == R.drawable.ic_tt_tyre) {
+            // A converted pressure can be long near a limit. Leave room for +N and the arrow,
+            // then fit the complete warning and its unit on a single line in the 48 dp row.
+            Row(Modifier.weight(1f).shrinkToFit(fitHeight = true), verticalAlignment = Alignment.CenterVertically) {
+                headline()
+                DataNum(value, 17.sp, Frost, textAlign = androidx.compose.ui.text.style.TextAlign.Start, oneLine = true)
+                Spacer(Modifier.width(4.dp))
+            }
+        } else if (top == null && heat && rtr.state == ThermalState.HEAT_RISING) {
+            // Leave +N and the arrow their own space. Move the entire ETA below the headline
+            // when necessary so even at double text size both lines fit in the same 48 dp.
+            FlowRow(
+                Modifier.weight(1f).padding(end = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                headline(forecast = true)
+                FitLabel(value, 10.sp, Frost, letterSpacing = 0.1.sp,
+                    modifier = Modifier.heightIn(max = 20.dp), fitHeight = true)
+            }
+        } else {
+            headline()
+            // The reason takes all the width the headline leaves (it used to share it with the spacer).
+            if (top != null) { DataNum(value, 17.sp, Frost); Spacer(Modifier.weight(1f)) }
+            else androidx.compose.material3.Text(
+                value, color = textColor(if (alerting) Frost else Dim), fontFamily = JetBrainsMonoFamily,
+                fontSize = 10.sp, letterSpacing = 0.1.sp, maxLines = 1, softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
         if (moreCount > 0 && link == LinkUi.LIVE) {
             Box(
                 Modifier.background(Surf3, RoundedCornerShape(6.dp)).padding(horizontal = 7.dp, vertical = 3.dp)
@@ -654,8 +700,8 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
 
 /**
  * VEHICLE panel: the readings that decide whether to keep pushing — oil, coolant, fuel, battery —
- * plus chips for active conditions that have no cell (PTU / RDU temps, tyre pressure, knock).
- * Narrow screens (< 340 dp of panel) switch the cells to a 2 × 2 grid. Tap opens THERMAL.
+ * plus chips for active conditions that have no cell (PTU / RDU temps, tyre pressure).
+ * The 340 dp minimum for four columns grows with the system font. Tap opens THERMAL.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun VehicleStatusPanel(
@@ -691,6 +737,10 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
                 listOf(st.oilLvl, st.coolLvl, st.fuelLvl, st.battLvl).any { it == Level.STALE } -> "STALE DATA"
                 // The shared readiness verdict (forecast, recovery hold, missing data) — never ALL NORMAL under it
                 advisory != null -> advisory.first
+                // A held pressure is no longer an alarm, but cannot support a current all-clear.
+                st.hasStalePressure -> "STALE DATA"
+                // Reflect THERMAL's existing spread warning here without adding a status banner.
+                st.hasTyreImbalance -> "TYRE IMBALANCE"
                 else -> "ALL NORMAL"
             }
             val advisoryShown = st.alerts.isEmpty() && st.connected && advisory != null && summary == advisory.first
@@ -712,7 +762,8 @@ private fun vehicleStatus(vs: VehicleState, p: UserPrefs, knockCount: Int, nowMs
                 { m -> StatusCell(RsIcon.FUEL, "FUEL", st.fuel, st.fuelLvl, m, sub(2)) },
                 { m -> StatusCell(RsIcon.BATTERY, CHARGE_TARGET_LABEL, st.batt, st.battLvl, m, sub(3)) },
             )
-            if (maxWidth < 340.dp) {
+            // Keep the labels and their units whole at large font sizes (#810).
+            if (maxWidth < 340.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     cells.chunked(2).forEach { pair ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

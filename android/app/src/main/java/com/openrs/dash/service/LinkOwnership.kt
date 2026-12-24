@@ -1,6 +1,7 @@
 package com.openrs.dash.service
 
 import com.openrs.dash.can.LinkPhase
+import com.openrs.dash.can.TransportAttempt
 
 /**
  * Who owns the adapter connection (#212). Every transition — an auto-start's eligibility check and start, an explicit
@@ -20,13 +21,25 @@ internal class LinkOwnership {
     @Volatile var generation = 0
         private set
 
-    /**
-     * One connection's identity, for a wait that must end on the connection it began on (#252, #125). Bumped by [begin], [end] and
-     * every phase change a job publishes: SlcanConnection retries inside one job, so [generation] doesn't move when the link drops
-     * and comes back, and neither `isConnected` nor a poll sees a gap that closes between two looks.
-     */
-    @Volatile var connectionEpoch = 0
-        private set
+    /** A command belongs to one physical connection, even across a retry inside the same job.
+     * The producer's one-way end flag changes the epoch immediately, without waiting for any collector. */
+    private class Connection(val epoch: Int, val attempt: TransportAttempt? = null)
+    @Volatile private var connection = Connection(0)
+    val connectionEpoch: Int get() = connection.let { if (it.attempt?.ended == true) it.epoch + 1 else it.epoch }
+
+    private fun replace(attempt: TransportAttempt? = null) {
+        connection.attempt?.end()
+        connection = Connection(connectionEpoch + 1, attempt)
+    }
+
+    /** A successful handshake is delivered exactly once. Presentation updates cannot create an attempt. */
+    fun establish(gen: Int, attempt: TransportAttempt, apply: () -> Unit) = synchronized(lock) {
+        if (gen == generation && !attempt.ended && connection.attempt !== attempt) {
+            replace(attempt)
+            phase = LinkPhase.CONNECTED
+            apply()
+        }
+    }
 
     /** The phase last published (UI flow mirrors it). Read under [transition] for decisions such as cancel. */
     @Volatile var phase: LinkPhase = LinkPhase.OFF
@@ -109,10 +122,10 @@ internal class LinkOwnership {
     }
 
     /** A new connection job takes ownership; returns its generation. */
-    fun begin(): Int = synchronized(lock) { phase = LinkPhase.CONNECTING; connectionEpoch++; ++generation }
+    fun begin(): Int = synchronized(lock) { phase = LinkPhase.CONNECTING; replace(); ++generation }
 
     /** Ownership ends (stop / cancel / exhausted / before a reconnect): every job begun so far is now stale. */
-    fun end(finalPhase: LinkPhase) = synchronized(lock) { generation++; connectionEpoch++; phase = finalPhase }
+    fun end(finalPhase: LinkPhase) = synchronized(lock) { generation++; replace(); phase = finalPhase }
 
     fun owns(gen: Int): Boolean = gen == generation
 
@@ -128,10 +141,18 @@ internal class LinkOwnership {
 
     /** A job publishes a phase: applied (with [apply]) only while [gen] is current — atomically with the check. */
     fun publish(gen: Int, newPhase: LinkPhase, apply: (LinkPhase) -> Unit): Boolean = synchronized(lock) {
-        if (gen != generation) false else {
-            if (newPhase != phase) connectionEpoch++
-            phase = newPhase; apply(newPhase); true
+        if (gen != generation) return@synchronized false
+        val attempt = connection.attempt
+        if (attempt == null) {
+            if (newPhase != phase) replace() // Direct sources without a handshake.
+        } else {
+            // A delayed CONNECTED cannot revive a dead link, nor can an old retry close a new one.
+            val matches = if (newPhase == LinkPhase.CONNECTED) !attempt.ended else attempt.ended
+            if (!matches) return@synchronized false
         }
+        phase = newPhase
+        apply(newPhase)
+        true
     }
 
     /** A delayed result from job [gen] (OBD merge, status reply): [apply] runs only while that job still owns the link. */

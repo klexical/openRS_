@@ -8,6 +8,7 @@ import com.openrs.dash.diagnostics.DiagnosticReportBuilder
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -64,6 +65,54 @@ class LinkIntegrityExportTest {
         assertTrue(summary().contains("Framing  : not decided · 0 frame line(s) refused"))
     }
 
+    @Test fun airTemperaturesKeepSeparateAgesAndMissingValues() {
+        val now = System.currentTimeMillis()
+        DiagnosticLogger.lastVehicleState = VehicleState(isConnected = true,
+            intakeTempC = 0.0, ambientTempC = -2.75, manifoldChargeTempC = 24.0,
+            fieldLastUpdateMs = mapOf("intakeTempC" to now - 2_000, "ambientTempC" to now - 61_000,
+                "manifoldChargeTempC" to now + 60_000))
+        val text = summary()
+        assertTrue(text.contains("Intake     : last 0.00 °C"))
+        assertTrue(text.contains("Ambient    : last -2.75 °C (stale"))
+        assertTrue(text.contains("Charge Air : unavailable"))
+        assertTrue(text.contains("IAT2       : last 24 °C (stale, clock changed)"))
+        val state = json().getJSONObject("vehicleState")
+        val ages = state.getJSONObject("fieldAgesMs")
+        assertEquals(-99.0, state.getDouble("chargeAirTempC"), 0.0)
+        assertEquals(24.0, state.getDouble("manifoldChargeTempC"), 0.0)
+        assertFalse(ages.has("chargeAirTempC"))
+        assertTrue(ages.getLong("ambientTempC") >= 61_000)
+        assertTrue(ages.getLong("intakeTempC") >= 2_000)
+        assertTrue(ages.getLong("manifoldChargeTempC") < 0)
+        DiagnosticLogger.lastVehicleState = VehicleState(isConnected = false, chargeAirTempC = 21.5)
+            .markFresh("chargeAirTempC", now = now)
+        assertTrue(summary().contains("Charge Air : last 21.5 °C (stale"))
+        assertTrue(summary().contains("IAT2       : unavailable"))
+        assertFalse(json().getJSONObject("vehicleState").has("manifoldChargeTempC"))
+    }
+
+    @Test fun `thermal snapshot identifies held and missing readings and retains raw values and ages`() {
+        val now = System.currentTimeMillis()
+        DiagnosticLogger.lastVehicleState = VehicleState(isConnected = true, oilTempC = 0.0, ptuTempC = 43.0,
+            fieldLastUpdateMs = mapOf("oilTempC" to now - 3_000L, "ptuTempC" to now - 61_000L))
+        val text = summary()
+        assertTrue(text, text.contains("Oil Temp   : last 0 °C"))
+        assertTrue(text, text.contains("PTU Temp   : last 43 °C (stale"))
+        assertTrue(text, text.contains("Coolant    : unavailable"))
+        val state = json().getJSONObject("vehicleState")
+        assertEquals(43.0, state.getDouble("ptuTempC"), 0.0)
+        val ages = state.getJSONObject("fieldAgesMs")
+        assertTrue(ages.getLong("ptuTempC") >= 61_000L)
+        assertTrue(ages.getLong("oilTempC") >= 3_000L)
+        assertFalse(ages.has("coolantTempC"))
+        DiagnosticLogger.lastVehicleState = VehicleState(isConnected = false, coolantTempC = 85.0)
+            .markFresh("coolantTempC", now = now)
+        assertTrue(summary().contains("Coolant    : last 85 °C (stale"))
+        DiagnosticLogger.lastVehicleState = VehicleState(isConnected = true, coolantTempC = 2.0)
+            .markFresh("coolantTempC", now = now + 60_000L)
+        assertTrue(summary().contains("Coolant    : last 2 °C (stale, clock changed)"))
+    }
+
     @Test fun `the snapshot says what the drive mode rests on and how old the battery reading is`() {
         val now = System.currentTimeMillis()
         DiagnosticLogger.lastVehicleState = VehicleState(isConnected = true, driveMode = DriveMode.TRACK, batteryVoltage = 14.96,
@@ -84,5 +133,133 @@ class LinkIntegrityExportTest {
         val text = summary()
         assertTrue(text, text.contains("Drive Mode : ${DriveMode.UNKNOWN.label}\n") || text.contains("Drive Mode : ${VehicleState().driveMode.label}\n"))
         assertTrue(text, text.contains("last reply never"))
+    }
+
+    @Test fun `tyre summary gives the last pressure and BCM receipt age for each available wheel`() {
+        val now = System.currentTimeMillis()
+        DiagnosticLogger.lastVehicleState = VehicleState(isConnected = true, tirePressLF = 33.95,
+            tirePressLR = 36.5, tirePressRR = 35.0, tpmsSensorIdLF = 12345678L, tireTempLF = 0.0,
+            fieldLastUpdateMs = mapOf("tirePressLF" to now, "tirePressLR" to now - 65_000L,
+                "tirePressRR" to now + 60_000L, "tireTempLF" to now - 500L))
+        val text = summary()
+        assertTrue(text, "LF last 33.95 PSI" in text)
+        assertTrue(text, "RF unavailable" in text)
+        assertTrue(text, "LR last 36.50 PSI (stale" in text)
+        assertTrue(text, "RR last 35.00 PSI (stale, clock changed)" in text)
+        assertFalse(text, "12345678" in text)
+        val state = json().getJSONObject("vehicleState")
+        val ages = state.getJSONObject("fieldAgesMs")
+        assertTrue(ages.getLong("tirePressLR") >= 65_000L)
+        assertTrue(ages.getLong("tireTempLF") >= 500L)
+        assertFalse(ages.has("tirePressRF"))
+        assertEquals(33.95, state.getDouble("tirePressLF"), 0.0)
+        assertFalse(state.toString().contains("12345678"))
+        DiagnosticLogger.lastVehicleState = VehicleState(isConnected = false, tirePressLF = 30.0)
+            .markFresh("tirePressLF", now = now)
+        assertTrue(summary().contains("LF last 30.00 PSI (stale"))
+    }
+
+    @Test fun `ending a session marks even a recent logged tyre reading as stale`() {
+        val snapshot = VehicleState(isConnected = true, tirePressLF = 34.95)
+            .markFresh("tirePressLF", now = System.currentTimeMillis())
+        fun log() = DiagnosticLogger.logFrame(0x090, ByteArray(8), snapshot, "", null)
+        log()
+        assertFalse(summary().contains("LF last 34.95 PSI (stale"))
+        DiagnosticLogger.linkDown = true
+        assertTrue(summary().contains("LF last 34.95 PSI (stale"))
+        DiagnosticLogger.linkDown = false    // handshake, still no decoded frame on this attempt
+        assertTrue(summary().contains("LF last 34.95 PSI (stale"))
+        log()
+        assertFalse(summary().contains("LF last 34.95 PSI (stale"))
+        DiagnosticLogger.sessionEnd()
+        assertTrue(summary().contains("LF last 34.95 PSI (stale"))
+        // A pending frame from the closing link cannot make a reading live again.
+        log()
+        assertTrue(summary().contains("LF last 34.95 PSI (stale"))
+        session()
+        log()
+        assertFalse(summary().contains("LF last 34.95 PSI (stale"))
+    }
+
+    @Test fun clockAdjustmentDuringSleepCannotReviveRecordedRpmOrSpeed() {
+        val now = System.currentTimeMillis()
+        val old = android.os.SystemClock.elapsedRealtimeNanos() - 3_500_000_000L
+        val state = VehicleState(isConnected = true, rpm = 6000.0, speedKph = 90.0, barometricPressure = 99.0,
+            controlReceipts = com.openrs.dash.data.ControlReceipts(speedReceiptMs = now, baroReceiptMs = now,
+                speedElapsedNanos = old, rpmElapsedNanos = old))
+        DiagnosticLogger.lastVehicleState = state
+        val text = summary()
+        assertTrue(text.contains("RPM        : last 6000 (stale"))
+        assertTrue(text.contains("Speed      : last 90.0 km/h / 55.9 mph (stale"))
+        val ages = json().getJSONObject("vehicleState").getJSONObject("fieldAgesMs")
+        for (tag in listOf("rpm", "speedKph", "barometricPressure")) assertTrue(ages.getLong(tag) >= 3500)
+        assertFalse(json().getJSONObject("vehicleState").getBoolean("baroCurrent"))
+        assertTrue(text.contains("Baro       : unavailable"))
+        assertNull(com.openrs.dash.data.BoostRule.baroKpa(state, now))
+        assertNull(com.openrs.dash.data.DriveState.freshSpeedKph(state, now))
+        val gap = com.openrs.dash.data.PointGap
+        assertTrue(gap.of(state, now) and gap.RPM != 0)
+    }
+
+    @Test fun adjustedWallClockCannotReviveDutyOrAnglesInDiagnostics() {
+        val now = System.currentTimeMillis()
+        val elapsed = android.os.SystemClock.elapsedRealtimeNanos()
+        val tags = listOf("wgdcDesired", "tipActualKpa", "tipDesiredKpa", "etcAngleActual", "etcAngleDesired")
+        val state = VehicleState(isConnected = true, rpm = 3000.0, wgdcDesired = 50.0,
+            tipActualKpa = 120.0, tipDesiredKpa = 123.0, etcAngleActual = 14.0, etcAngleDesired = 15.0)
+        var current = state
+        for ((i, tag) in tags.withIndex()) {
+            val ageMs = if (tag.startsWith("etc")) 90_000L + i * 1000 else 5000L + i * 1000
+            // Each decode used the same snapshot. Unrelated merges must leave the older clock intact.
+            val reply = state.copy(controlReceipts = state.controlReceipts.copy(
+                obdElapsedNanos = elapsed - ageMs * 1_000_000)).markFresh(tag, now = now)
+            current = com.openrs.dash.data.ObdMerge.merge(current, reply)
+        }
+        DiagnosticLogger.lastVehicleState = current
+        val text = summary()
+        assertTrue(text.contains("WGDC       : last 50.0 % (stale"))
+        assertTrue(text.contains("ETC Act/Des: last 14.0° (stale"))
+        assertTrue(text.contains("/ last 15.0° (stale"))
+        val detail = json().getJSONObject("vehicleState")
+        assertEquals(50.0, detail.getDouble("wgdcDesired"), 0.0)
+        val ages = detail.getJSONObject("fieldAgesMs")
+        for ((i, tag) in tags.withIndex()) {
+            assertTrue(tag, ages.getLong(tag) >= (if (tag.startsWith("etc")) 90_000L else 5000L) + i * 1000)
+            assertFalse(tag, com.openrs.dash.data.PolledFreshness.isLive(current, tag, now))
+        }
+        val restored = com.openrs.dash.data.ObdMerge.merge(current, state.copy(wgdcDesired = 0.0,
+            controlReceipts = state.controlReceipts.copy(obdElapsedNanos = android.os.SystemClock.elapsedRealtimeNanos()))
+            .markFresh("wgdcDesired", now = now))
+        assertTrue(com.openrs.dash.data.PolledFreshness.isLive(restored, "wgdcDesired", now))
+        assertFalse(com.openrs.dash.data.PolledFreshness.isLive(restored, "tipActualKpa", now))
+    }
+
+    @Test fun speedRpmThrottleAndDutyNeverTurnMissingIntoZero() {
+        DiagnosticLogger.lastVehicleState = VehicleState()
+        val missing = summary()
+        listOf("RPM        ", "Speed      ", "WGDC       ").forEach {
+            assertTrue(missing.contains("$it: unavailable"))
+        }
+        assertTrue(missing.contains("ETC Act/Des: unavailable / unavailable"))
+        val start = System.currentTimeMillis()
+        val snapshot = VehicleState(isConnected = true, rpm = 2300.0, etcAngleDesired = 10.5, fieldLastUpdateMs = mapOf(
+            "rpm" to start - 4000, "speedKph" to start, "wgdcDesired" to start,
+            "etcAngleActual" to start + 30000, "etcAngleDesired" to start - 82000))
+        DiagnosticLogger.lastVehicleState = snapshot
+        val text = summary()
+        assertTrue(text.contains("RPM        : last 2300 (stale"))
+        assertTrue(text.contains("Speed      : last 0.0 km/h / 0.0 mph ("))
+        assertTrue(text.contains("WGDC       : last 0.0 % ("))
+        assertFalse(text.contains("WGDC       : last 0.0 % (stale"))
+        assertTrue(text.contains("ETC Act/Des: last 0.0° (stale, clock changed) / last 10.5° (stale"))
+        val ages = json().getJSONObject("vehicleState").getJSONObject("fieldAgesMs")
+        for (tag in snapshot.fieldLastUpdateMs.keys) assertTrue(tag, ages.has(tag))
+        assertTrue(ages.getLong("etcAngleActual") < 0)
+        DiagnosticLogger.lastVehicleState = snapshot.copy(wgdcDesired = 94.9981689453125)
+        assertTrue(summary().contains("WGDC       : last <95 % ("))
+        DiagnosticLogger.lastVehicleState = snapshot.copy(wgdcDesired = 95.001220703125)
+        assertTrue(summary().contains("WGDC       : last 95.0 % ("))
+        DiagnosticLogger.lastVehicleState = snapshot.copy(isConnected = false)
+        assertTrue(summary().contains("WGDC       : last 0.0 % (stale"))
     }
 }

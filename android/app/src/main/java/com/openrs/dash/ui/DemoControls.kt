@@ -68,8 +68,10 @@ fun DemoControlStrip(
             .padding(start = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Reserve the four buttons first. At large fonts a wide clock or scenario used to push Exit off screen.
         Row(
             Modifier
+                .weight(1f)
                 .heightIn(min = 48.dp)
                 .semantics { contentDescription = "Collapse demo controls"; role = Role.Button }
                 .pressClick(pressedScale = 0.96f) { onCollapse() },
@@ -83,15 +85,15 @@ fun DemoControlStrip(
                     status.link == DemoLink.LOST  -> "$clock LOST"
                     else                          -> clock
                 },
-                9.sp, if (status.paused) demoInk() else Mid, FontWeight.Bold, 0.05.sp
+                9.sp, if (status.paused) demoInk() else Mid, FontWeight.Bold, 0.05.sp,
+                modifier = Modifier.weight(1f, fill = false), fit = true,
             )
             Spacer(Modifier.width(4.dp))
             MonoLabel("\u25B4", 10.sp, Dim)
         }
-        Spacer(Modifier.weight(1f))
         Box {
             DemoButton("${status.scenario.chip} \u25BE", "Demo scenario: ${status.scenario.label}",
-                selected = true, minWidth = 88.dp) { menuOpen = true }
+                selected = true, width = 88.dp) { menuOpen = true }
             DropdownMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
@@ -140,13 +142,13 @@ private fun DemoButton(
     description: String,
     selected: Boolean,
     tint: Color = Warn,
-    minWidth: androidx.compose.ui.unit.Dp = 48.dp,
+    width: androidx.compose.ui.unit.Dp = 48.dp,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(4.dp)
     Box(
         Modifier
-            .sizeIn(minWidth = minWidth, minHeight = 48.dp)
+            .width(width).heightIn(min = 48.dp)
             .semantics { contentDescription = description; role = Role.Button }
             .pressClick(pressedScale = 0.94f) { onClick() },
         contentAlignment = Alignment.Center
@@ -155,14 +157,14 @@ private fun DemoButton(
             Modifier
                 .padding(horizontal = 4.dp)
                 .heightIn(min = 30.dp)
-                .widthIn(min = minWidth - 12.dp)
+                .widthIn(min = width - 12.dp)
                 .background(if (selected) tint.copy(alpha = pillBgAlpha(0.22f)) else Surf2, shape)
                 .border(CardBorder, tint.copy(alpha = borderAlpha(if (selected) 0.7f else 0.25f)), shape)
                 .padding(horizontal = 6.dp),
             contentAlignment = Alignment.Center
         ) {
             val ink = if (tint == Warn) demoInk() else tint
-            MonoLabel(text, 10.sp, if (selected) ink else Mid, FontWeight.Bold, 0.06.sp)
+            MonoLabel(text, 10.sp, if (selected) ink else Mid, FontWeight.Bold, 0.06.sp, fit = true)
         }
     }
 }

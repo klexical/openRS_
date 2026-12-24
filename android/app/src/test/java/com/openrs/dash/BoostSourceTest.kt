@@ -43,6 +43,7 @@ class BoostSourceTest {
     private fun hex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 
     private val state = MutableStateFlow(VehicleState(isConnected = true))
+    private val telemetry = com.openrs.dash.data.LiveTelemetry(state)
     private val own = LinkOwnership()
     private lateinit var link: LinkSession
     private val events = mutableListOf<String>()
@@ -55,7 +56,7 @@ class BoostSourceTest {
         CanDecoder.resetSessionState(); FuelEconomy.reset(); PerformanceTimer.resetSession()
         DiagnosticLogger.sessionStart("test", 0, prefs = null)
         BoostSession.reset(); events.clear(); BoostSession.log = { events += it }
-        link = LinkSession(own, own.begin(), com.openrs.dash.data.LiveTelemetry(state), NoRecorder(), onFrameCounted = {}, perfRunSink = { _: PerfRunEntity -> })
+        link = LinkSession(own, own.begin(), telemetry, NoRecorder(), onFrameCounted = {}, perfRunSink = { _: PerfRunEntity -> })
     }
 
     /** BoostSession is process-wide: leave it clean for the next test class (LinkSession tests feed it too). */
@@ -65,11 +66,11 @@ class BoostSourceTest {
     private fun rpmFrame(baro: String = "C1", rpm: String = "617D") = link.onCanFrame(0x090, hex("0000${baro}FF${rpm}0000"), 50.0)
     private fun boostFrame(byte5: Int) = link.onCanFrame(0x0F8, hex("0042000000%02X1052".format(byte5)), 50.0)
     private fun throttle(pct: Int) = state.update { it.copy(throttlePct = pct.toDouble(), throttleHasSource = true) }
-    /** A TIP decode merged like CanDataService.mergeObdState; the next CAN frame lets the session see it. */
+    /** Feed the parsed response through the real OBD merge and peak update. */
     private val clock = DecodeClock()
     private fun tip(raw: Int) {
         val at = clock.next()                                            // one decode per stamp, chosen here (#305)
-        parsePcmAt(hex("0562033E%04X".format(raw)), state.value, at) { obd -> state.update { ObdMerge.merge(it, obd) } }
+        parsePcmAt(hex("0562033E%04X".format(raw)), state.value, at) { obd -> telemetry.onObdReply(obd) }
     }
     private fun now() = System.currentTimeMillis()
     private fun read(atMs: Long = now()) = BoostSession.read(state.value, atMs)
@@ -253,6 +254,9 @@ class BoostSourceTest {
             tipActualKpa = 160.0, boostTargetKpa = 165.0, wgdcPct = 80.0, baroKpa = baro)
         val withBaro = com.openrs.dash.data.BoostSweepStats.from(listOf(loaded(96.5)))!!.byGear.single()
         assertTrue(withBaro.baroMeasured)
+        val mixed = com.openrs.dash.data.BoostSweepStats.from(listOf(loaded(null), loaded(96.5)))!!.byGear.single()
+        assertEquals(withBaro.peakBoostPsi, mixed.peakBoostPsi, 1e-9)
+        assertTrue(mixed.baroMeasured)
         assertEquals((160.0 - 96.5) * 0.14503773, withBaro.peakBoostPsi, 1e-6)
         val old = com.openrs.dash.data.BoostSweepStats.from(listOf(loaded(null)))!!.byGear.single()
         assertFalse(old.baroMeasured)

@@ -1,6 +1,7 @@
 package com.openrs.dash.data
 
 import android.content.Context
+import com.openrs.dash.can.CanDecoder
 import androidx.room.*
 import androidx.room.migration.Migration
 
@@ -53,7 +54,9 @@ data class DriveEntity(
     val boostPolicy: String? = null,               // BoostRule.POLICY the drive was recorded under
     // ── Oil / PTU mapping (v14) — OilPtuMapping.CURRENT for new drives; null = recorded before the #229 correction
     //    (unknown), never backfilled ──
-    val oilPtuMapping: String? = null
+    val oilPtuMapping: String? = null,
+    /** GPS distance covered by the stored average. Null on older rows with session-wide economy. */
+    val fuelSpanKm: Double? = null
 )
 
 @Entity(
@@ -154,40 +157,133 @@ object PointGap {
     /** A polled tyre reading is current for this long (the rule of `tyreView`, TPMS poll about every 30 s). */
     const val TYRE_FRESH_MS = 60_000L
 
-    private fun current(vs: VehicleState, tag: String, nowMs: Long): Boolean {
-        val at = vs.fieldLastUpdateMs[tag] ?: return false
-        return nowMs - at in 0L..BoostRule.LINK_FRESH_MS
+    private fun current(vs: VehicleState, tag: String, nowMs: Long, elapsedNow: Long? = null): Boolean =
+        currentAge(vs.fieldAgeMs(tag, nowMs, elapsedNow))
+
+    // Live gauges also require a connected link. Recording keeps its existing per-frame rule.
+    private fun throttleTag(vs: VehicleState) =
+        if (vs.throttleHasSource) CanDecoder.THROTTLE_TAG else CanDecoder.PEDAL_TAG
+
+    // Exact receipts decide age even when equal reports share the throttled display stamp.
+    // A live digit or shift warning does not wait for the history rise check.
+    private fun currentAge(age: Long?) = age != null && age in 0L..BoostRule.LINK_FRESH_MS
+
+    internal fun liveSpeed(vs: VehicleState, now: Long, elapsedNow: Long? = null): Double? =
+        vs.speedKph.takeIf { vs.isConnected && currentAge(vs.speedAgeMs(now, elapsedNow)) }
+
+    internal fun liveFuel(vs: VehicleState, now: Long, elapsedNow: Long? = null): Double? =
+        vs.fuelLevelPct.takeIf { vs.isConnected && it > 0 && currentAge(vs.fieldAgeMs("fuelLevelPct", now, elapsedNow)) }
+
+    internal fun liveRpm(vs: VehicleState, now: Long, elapsedNow: Long? = null): Double? =
+        vs.rpm.takeIf { vs.isConnected && currentAge(vs.rpmAgeMs(now, elapsedNow)) }
+
+    /** A resumed stream can skip the unavailable UI frame. Check each receipt against its own predecessor. */
+    internal data class GearReading(
+        val display: String, val source: String, val at: Long, val speedAt: Long? = null,
+        val rpmElapsed: Long? = null, val speedElapsed: Long? = null,
+        val receiptNanos: Long? = null,
+    ) {
+        private fun continuous(old: Long?, next: Long?) =
+            if (old == null || next == null) old == next else next - old in 0L..BoostRule.LINK_FRESH_MS * 1_000_000L
+
+        fun follows(previous: GearReading): Boolean =
+            source == previous.source && at - previous.at in 0L..BoostRule.LINK_FRESH_MS &&
+                continuous(previous.rpmElapsed, rpmElapsed) && continuous(previous.speedElapsed, speedElapsed) &&
+                (speedAt == null || (previous.speedAt != null && speedAt - previous.speedAt in 0L..BoostRule.LINK_FRESH_MS))
+    }
+
+    /** Prefer a current direct report. Reverse comes from 0x080, otherwise the estimate needs RPM and speed. */
+    internal fun gearReading(vs: VehicleState, now: Long, elapsedNow: Long? = null): GearReading? {
+        if (!vs.isConnected) return null
+        val source = when {
+            vs.gear > 7 -> return null
+            vs.gear > 0 -> CanDecoder.GEAR_TAG
+            vs.reverseStatus -> CanDecoder.PEDAL_TAG
+            else -> CanDecoder.RPM_TAG
+        }
+        if (source != CanDecoder.RPM_TAG) {
+            val receipt = if (source == CanDecoder.GEAR_TAG) vs.controlReceipts.gearReceipt else vs.controlReceipts.reverseReceipt
+            val at = receipt?.wallMs ?: vs.fieldLastUpdateMs[source] ?: return null
+            if (!currentAge(vs.receiptAgeMs(now, at, elapsedNow, receipt?.elapsedNanos))) return null
+            return GearReading(vs.gearDisplay, source, at, receiptNanos = receipt?.nanos)
+        }
+        // Live gear retains the extreme-speed rule, independently of rise confirmation.
+        if (!vs.speedSupported || liveRpm(vs, now, elapsedNow) == null || liveSpeed(vs, now, elapsedNow) == null) return null
+        return GearReading(vs.gearDisplay, source, vs.baroReceiptMs ?: return null, vs.speedReceiptMs ?: return null,
+            vs.controlReceipts.rpmElapsedNanos, vs.controlReceipts.speedElapsedNanos)
+    }
+
+    internal fun liveGear(vs: VehicleState, now: Long): String? = gearReading(vs, now)?.display
+
+    internal fun liveBrake(vs: VehicleState, now: Long): Double? =
+        vs.brakePressure.takeIf { vs.isConnected && current(vs, CanDecoder.BRAKE_TAG, now) }
+
+    internal fun liveThrottle(vs: VehicleState, now: Long): Double? =
+        vs.throttleOrPedalPct.takeIf { vs.isConnected && current(vs, throttleTag(vs), now) }
+
+    /** The point and research row share one decision. Zero is neutral, null is unavailable. */
+    internal class Motion(val rpm: Double?, val speedKph: Double?, val gear: Int? = null)
+
+    internal fun motion(
+        vs: VehicleState, nowMs: Long, elapsedNow: Long?,
+        rpm: Double? = vs.rpmForHistory(nowMs, elapsedNow),
+        speedKph: Double? = DriveState.freshSpeedKph(vs, nowMs, elapsedNow),
+        acceptsReport: (GearReading) -> Boolean = { true },
+    ): Motion {
+        // A held independent indication still selects its source. If it expired we cannot
+        // infer that reverse was released or substitute an RPM/speed estimate.
+        val gear = when {
+            vs.gear > 0 || vs.reverseStatus -> gearReading(vs, nowMs, elapsedNow)?.takeIf(acceptsReport)
+                ?.let { if (vs.gear > 0) vs.gear else vs.derivedGear }
+            rpm != null && speedKph != null -> vs.derivedGear
+            else -> null
+        }
+        return Motion(rpm, speedKph, gear)
     }
 
     /** The bits of the values [vs] holds no current reading of at [nowMs]. */
-    fun of(vs: VehicleState, nowMs: Long): Int {
+    fun of(vs: VehicleState, nowMs: Long, elapsedNow: Long? = null): Int =
+        of(vs, nowMs, motion(vs, nowMs, elapsedNow), elapsedNow)
+
+    internal fun of(vs: VehicleState, nowMs: Long, motion: Motion, elapsedNow: Long? = null): Int {
         var bits = 0
-        val rpm = current(vs, com.openrs.dash.can.CanDecoder.RPM_TAG, nowMs)
-        if (!rpm) bits = bits or RPM
+        if (motion.rpm == null) bits = bits or RPM
         // throttleOrPedalPct: 0x076 where the car sends it, else the pedal (0x080)
-        val throttleTag = if (vs.throttleHasSource) com.openrs.dash.can.CanDecoder.THROTTLE_TAG else com.openrs.dash.can.CanDecoder.PEDAL_TAG
-        if (!current(vs, throttleTag, nowMs)) bits = bits or THROTTLE
-        if (!current(vs, com.openrs.dash.can.CanDecoder.LAT_G_TAG, nowMs)) bits = bits or LAT_G
-        if (!current(vs, com.openrs.dash.can.CanDecoder.LONG_G_TAG, nowMs)) bits = bits or LONG_G
-        if (!current(vs, com.openrs.dash.can.CanDecoder.WHEELS_TAG, nowMs)) bits = bits or WHEELS
-        if (!current(vs, com.openrs.dash.can.CanDecoder.BRAKE_TAG, nowMs)) bits = bits or BRAKE
-        if (!current(vs, com.openrs.dash.can.CanDecoder.STEERING_TAG, nowMs)) bits = bits or STEERING
-        // The gear shown is worked out from RPM and speed (0x230 does not broadcast): no gear without both
-        if (!rpm || DriveState.freshSpeedKph(vs, nowMs) == null) bits = bits or GEAR
+        if (!current(vs, throttleTag(vs), nowMs, elapsedNow)) bits = bits or THROTTLE
+        if (!current(vs, CanDecoder.LAT_G_TAG, nowMs, elapsedNow)) bits = bits or LAT_G
+        if (!current(vs, CanDecoder.LONG_G_TAG, nowMs, elapsedNow)) bits = bits or LONG_G
+        if (!current(vs, CanDecoder.WHEELS_TAG, nowMs, elapsedNow)) bits = bits or WHEELS
+        if (!current(vs, CanDecoder.BRAKE_TAG, nowMs, elapsedNow)) bits = bits or BRAKE
+        if (!current(vs, CanDecoder.STEERING_TAG, nowMs, elapsedNow)) bits = bits or STEERING
+        if (motion.gear == null) bits = bits or GEAR
         return bits
     }
 
     /** True when the tyre reading stamped [tag] is current at [nowMs]. */
-    fun tyreCurrent(vs: VehicleState, tag: String, nowMs: Long): Boolean {
-        val at = vs.fieldLastUpdateMs[tag] ?: return false
-        return nowMs - at in 0L..TYRE_FRESH_MS
-    }
+    fun tyreCurrent(vs: VehicleState, tag: String, nowMs: Long, elapsedNow: Long? = null): Boolean =
+        vs.isConnected && (vs.fieldLastUpdateMs[tag] ?: 0L) > 0L &&
+            vs.fieldAgeMs(tag, nowMs, elapsedNow)?.let { it in 0L..TYRE_FRESH_MS } == true
 }
 
 private fun DrivePointEntity.has(bit: Int): Boolean = noReading?.let { it and bit == 0 } ?: true
 
 /** The point's car values as readings (#722): null when the point was recorded with no current reading of the value. */
 fun DrivePointEntity.rpmReading(): Int? = rpm.takeIf { has(PointGap.RPM) }
+
+/** A valid PCM command, including zero. Older recordings can contain an out-of-range byte or the −1 sentinel. */
+fun DrivePointEntity.wgdcReading(): Double? = wgdcPct.takeIf { it in 0.0..100.0 }
+
+/**
+ * Migration 9→10 filled all three sweep columns with zeros. With no other evidence we
+ * cannot tell that pattern from measured zero duty. A non-default sweep value (even the
+ * missing-duty sentinel) or later provenance dates the drive. Each reading still needs
+ * its own range check.
+ */
+fun List<DrivePointEntity>.hasWgdcSeries(): Boolean =
+    any { it.wgdcReading() != null } && any {
+        it.wgdcPct != 0.0 || it.tipActualKpa > 0.0 || it.boostTargetKpa > 0.0 ||
+            it.boostSource != null || it.baroKpa != null || it.mapKpa != null || it.noReading != null
+    }
 fun DrivePointEntity.throttleReading(): Double? = throttlePct.takeIf { has(PointGap.THROTTLE) }
 fun DrivePointEntity.lateralGReading(): Double? = lateralG.takeIf { has(PointGap.LAT_G) }
 fun DrivePointEntity.longitudinalGReading(): Double? = longitudinalG.takeIf { has(PointGap.LONG_G) }
@@ -299,8 +395,36 @@ data class PerfRunEntity(
     val peakBoostPsi: Double = 0.0,
     val launchRpm: Double = 0.0,
     val densityAltFt: Double? = null,
-    val ambientTempC: Double = -99.0
-)
+    val ambientTempC: Double = -99.0,
+    /** Null for legacy runs, whose default zero is indistinguishable from an observed zero. */
+    val rpmGaps: Int? = null,
+) {
+    private fun reading(value: Double, bit: Int): Double? =
+        value.takeIf { if (rpmGaps == null) it > 0.0 else rpmGaps and bit == 0 }
+
+    fun launchRpmReading(): Double? = reading(launchRpm, LAUNCH_MISSING)
+    fun peakRpmReading(): Double? = reading(peakRpm, PEAK_MISSING)
+
+    companion object {
+        internal const val LAUNCH_MISSING = 1
+        internal const val PEAK_MISSING = 2
+    }
+}
+
+/** Manual and automatic finishes preserve exactly the same gaps. */
+internal fun PerformanceTimer.TimerResult.toPerfRun(driveId: Long?, timestamp: Long, ambientTempC: Double) =
+    PerfRunEntity(
+        driveId = driveId,
+        timestamp = timestamp,
+        zeroTo60Ms = zeroTo60Ms,
+        zeroTo100Ms = zeroTo100Ms,
+        peakRpm = peakRpm ?: 0.0,
+        peakBoostPsi = 0.0,  // perf_runs has no boost source column (#207). Exports omit this field.
+        launchRpm = launchRpm ?: 0.0,
+        ambientTempC = ambientTempC,
+        rpmGaps = (if (launchRpm == null) PerfRunEntity.LAUNCH_MISSING else 0) or
+            (if (peakRpm == null) PerfRunEntity.PEAK_MISSING else 0),
+    )
 
 // ═══════════════════════════════════════════════════════════════════════════
 // DRIVE BOOKMARKS — user-placed markers during recording
@@ -347,7 +471,7 @@ data class KnockEventEntity(
     val driveId: Long,
     val timestamp: Long,                     // epoch millis
     val krDeg: Double,                       // ignition retard (positive = pulled timing)
-    val rpm: Int,
+    val rpm: Int,                          // −1 if a sudden RPM rise was unconfirmed (#251)
     val boostPsi: Double,
     val iatC: Double = -99.0,                // intake air temp at the event
     val throttlePct: Double = 0.0,
@@ -521,7 +645,7 @@ interface DriveDao {
     fun insertKnockEvent(event: KnockEventEntity): Long
 
     @Insert
-    fun insertKnockEvents(events: List<KnockEventEntity>)
+    fun insertKnockEvents(events: List<KnockEventEntity>): List<Long>
 
     @Query("SELECT * FROM knock_events WHERE driveId = :driveId ORDER BY timestamp")
     fun observeKnockEvents(driveId: Long): kotlinx.coroutines.flow.Flow<List<KnockEventEntity>>
@@ -544,8 +668,8 @@ interface DriveDao {
     @Query("SELECT COALESCE(SUM(pullCount), 0) AS total, COALESCE(SUM(knockPullCount), 0) AS knocked FROM drives WHERE pullCount IS NOT NULL")
     fun observePullTotals(): kotlinx.coroutines.flow.Flow<PullTotals>
 
-    @Query("SELECT * FROM knock_events WHERE driveId = :driveId ORDER BY timestamp")
-    fun getKnockEvents(driveId: Long): List<KnockEventEntity>
+    @Query("SELECT * FROM knock_events WHERE driveId = :driveId AND id <= :through ORDER BY timestamp, id")
+    fun getKnockEvents(driveId: Long, through: Long = Long.MAX_VALUE): List<KnockEventEntity>
 
     @Query("SELECT * FROM knock_events ORDER BY timestamp DESC LIMIT :limit")
     fun getRecentKnockEvents(limit: Int = 500): List<KnockEventEntity>
@@ -560,8 +684,8 @@ interface DriveDao {
     @Insert
     fun insertBookmark(bookmark: DriveBookmarkEntity): Long
 
-    @Query("SELECT * FROM drive_bookmarks WHERE driveId = :driveId ORDER BY timestamp ASC")
-    fun getBookmarks(driveId: Long): List<DriveBookmarkEntity>
+    @Query("SELECT * FROM drive_bookmarks WHERE driveId = :driveId AND id <= :through ORDER BY timestamp, id")
+    fun getBookmarks(driveId: Long, through: Long = Long.MAX_VALUE): List<DriveBookmarkEntity>
 
     @Query("SELECT COUNT(*) FROM drive_bookmarks WHERE driveId = :driveId")
     fun getBookmarkCount(driveId: Long): Int
@@ -622,7 +746,7 @@ interface DriveDao {
         DriveBookmarkEntity::class,
         KnockEventEntity::class
     ],
-    version = 17,
+    version = 19,
     exportSchema = false
 )
 abstract class DriveDatabase : RoomDatabase() {
@@ -936,6 +1060,18 @@ abstract class DriveDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_17_18 = object : Migration(17, 18) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE drives ADD COLUMN fuelSpanKm REAL")
+            }
+        }
+
+        internal val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE perf_runs ADD COLUMN rpmGaps INTEGER")
+            }
+        }
+
         /** Old TIP scale (raw / 903.81) → correct (raw / 128). */
         internal const val TIP_RESCALE = 903.81 / 128.0
 
@@ -946,7 +1082,7 @@ abstract class DriveDatabase : RoomDatabase() {
                     DriveDatabase::class.java,
                     "openrs_sessions.db"      // same DB file — migration adds new tables
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19)
                     .build()
                     .also { INSTANCE = it }
             }

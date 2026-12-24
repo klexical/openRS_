@@ -67,7 +67,7 @@ Unlike generic OBD apps, openRS_ is purpose-built for the Focus RS. It understan
 | **DASH** | Hero boost/RPM/speed gauges (with session peak values), 0-60 / 0-100 performance timer, real-time fuel economy (idle L/hr, instant/average MPG or L/100km, DTE), throttle/brake/clutch/fuel/battery, Temps Quick (oil, coolant, intake, oil life), G-forces (lat, lon, torque), animated AWD split bar, IPC warning lamp banner (CEL, ABS, BRK, CHRG, OIL, TEMP) |
 | **POWER** | AFR hero cards (actual/desired/lambda), commanded AFR (CMD AFR), ETC actual/desired, WGDC, TIP, HP fuel rail PSI, low-pressure fuel rail (LP FUEL), timing, engine load, OAR, per-cylinder knock correction (KR C1–C4, colour-coded), VCT intake/exhaust, fuel trims |
 | **CHASSIS** | AWD detail (4 wheel speeds, wheel rotation counts, torque bar, F/R delta, L/R delta, rear bias, clutch temps L/R, trans oil temp), G-force + yaw + steering with peak reset, TPMS Focus RS wireframe (pressure + temp, 3-tier colour-coded Low/Warn/High thresholds), pressure spread warning (⚠ PRESSURE IMBALANCE when spread ≥ 4 PSI), temperature range legend |
-| **TEMPS** | Animated Ready-to-Race banner, 14 temperature cards each with a colour indicator bar (oil, coolant, intake, ambient, RDU, PTU, charge air, manifold charge, catalytic, cabin, battery, clutch L, clutch R, trans oil) |
+| **TEMPS** | Animated Ready-to-Race banner, temperature readings (oil, coolant, intake, ambient, RDU, PTU, legacy charge air, IAT2 trial, catalytic, cabin, battery, clutch L, clutch R, trans oil) |
 | **DIAG** | DTC Scanner (full-module scan, count badges, freeze-frame, clear), DID Prober (scan any ECU for valid Mode 22 DIDs), PID Browser (1,149 FORScan PIDs across 8 modules, searchable), frame inventory with per-ID change tracking, SLCAN raw log, one-tap ZIP export (SavvyCAN/Kayak compatible) |
 | **MORE** | Drive mode (N/S/T/D, tap-to-change with openRS_ firmware), ESC status, firmware version display, firmware-gated features (Launch Control, Auto S/S Kill), Module Status (RDU/PDC/FENG live OBD), passive VIN decode (CAN 0x40A), connection & snapshot, Trip GPS recording |
 
@@ -141,14 +141,14 @@ All data is received passively from the CAN bus via WebSocket SLCAN at ~2100 fps
 | 0x380 | Fuel level % (FuelLevelFiltered — Motorola 10-bit, factor 0.4 %) | RS_HS.dbc PCMmsg30 |
 | 0x40A | Multiplexed VIN decode (3 pages × 6 bytes → 17-char VIN) + odometer | community (@adamsouthern) |
 
-> **Note:** `0x230` (gear position) and `0x3C0` (battery voltage) do not broadcast on this vehicle. Battery voltage is polled via OBD. Gear display has been removed.
+> **Note:** `0x230` (gear position) and `0x3C0` (battery voltage) do not broadcast on this vehicle. PCM DID 0x0304 reports the charging target. The gear display can estimate the forward gear from RPM and speed.
 
 **Polled via OBD Mode 22 (periodic, low-frequency):**
 
 | ECU | Request | Response | PIDs / Function | Interval |
 |-----|---------|----------|-----------------|----------|
-| PCM | 0x7E0 | 0x7E8 | ETC actual (0x093C), ETC desired (0x091A), WGDC (0x0462), **KR cyl 1–4** (0x03EC–0x03EF), OAR (0x03E8), Charge Air Temp (0x0461), Catalyst Temp (0xF43C), AFR actual (0xF434), AFR desired (0xF444), TIP actual (0x033E), TIP desired (0x0466), VCT intake (0x0318), VCT exhaust (0x0319), Oil Life (0x054B), HP Fuel Rail (0xF422), Fuel Level (0xF42F), Battery Voltage (0x0304) | 30 s |
-| BCM | 0x726 | 0x72E | Battery SOC (0x4028), Battery temp (0x4029), Cabin temp (0xDD04), **TPMS pressure LF/RF/LR/RR** (0x2813–0x2816) `(((256*A)+B)/3 + 22/3) * 0.145 PSI`, **TPMS last sensor** (0x280B) `temp = raw - 40 °C, pressure = (A*256+B)/20 PSI` (multi-frame ISO-TP, matched by sensor ID) | 30 s |
+| PCM | 0x7E0 | 0x7E8 | ETC actual (0x093C), ETC desired (0x091A), WGDC (0x0462), Unverified ignition research (0x03EC–0x03EE), unidentified raw word (0x03EF), OAR (0x03E8), IAT2 trial (0x03CA), Catalyst Temp (0xF43C), AFR actual (0xF434), AFR desired (0xF444), TIP actual (0x033E), TIP desired (0x0466), VCT intake (0x0318), VCT exhaust (0x0319), Oil Life (0x054B), HP Fuel Rail (0xF423), Fuel Level (0xF42F), Charging target (0x0304) | [One slow request per fast batch while running. With the engine off, each sweep is followed by a 30 s pause.](android/docs/pid-reference.md#air-temperature-sources) |
+| BCM | 0x726 | 0x72E | Battery SOC (0x4028), Battery temp (0x4029), Cabin temp (0xDD04), **TPMS pressure LF/RF/RR/LR** (0x2813–0x2816) `(A*256+B)/20 PSI`, **TPMS last sensor** (0x280B) may supply temperature `raw − 40 °C` when uniquely matched by sensor ID. Its pressure is checked for plausibility only | 30 s |
 | BCM (once) | 0x726 | 0x72E | Odometer (0xDD01) — extended session, **TPMS sensor IDs** (0x280F LF, 0x2810 RF, 0x2811 RR, 0x2812 LR) — 4-byte IDs for 0x280B matching | once |
 | AWD module | 0x703 | 0x70B | RDU oil temp (0x1E8A), **clutch temp L/R** (0x1E8B/0x1E8C), trans oil temp (0x1E80), **req torque L/R** (0x1E90/0x1E91), demanded pressure (0x1E92), pump current (0x1E93) — all `A − 40 °C` or raw | 60 s |
 | HVAC (candidate) | 0x733 | 0x73B | Blower %, interior temp, discharge air temp, blend doors L/R, defrost door — response handler wired, **DIDs unconfirmed** (use DID prober) | — |

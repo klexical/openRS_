@@ -1,0 +1,1 @@
+- **Drive mode feedback** — The app reports what the car shows and leaves the cause open. A timeout asks you to check the display. A queued request expires if the connection changes. (addresses [#252](https://github.com/klexical/openRS_/issues/252))

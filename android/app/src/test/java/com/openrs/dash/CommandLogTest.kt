@@ -1,7 +1,11 @@
 package com.openrs.dash
 
+import com.openrs.dash.data.CarPosition
 import com.openrs.dash.can.BusyException
 import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.can.executeDriveModeChange
+import com.openrs.dash.data.DriveMode
+import kotlinx.coroutines.test.runTest
 import com.openrs.dash.can.DriveCommandResult
 import com.openrs.dash.can.EscCommand
 import com.openrs.dash.can.FirmwareCommandException
@@ -98,7 +102,7 @@ class CommandLogTest {
             """{"t":5.000,"seq":3,"k":"cmd.sent","id":1,"what":"driveMode","target":"Sport","tap":1}""",
             """{"t":5.120,"seq":4,"k":"cmd.reply","id":1,"what":"driveMode","ok":true,"ms":120}""",
             """{"t":7.300,"seq":5,"k":"change","what":"driveMode","from":"Normal","to":"Sport","frame":"0x1B0","data":"0000000000001000","with":"0x420=11CC","req":1,"onTarget":true}""",
-            """{"t":7.400,"seq":6,"k":"cmd.result","what":"driveMode","tap":1,"id":1,"ms":2400,"outcome":"confirmed"}""",
+            """{"t":7.400,"seq":6,"k":"cmd.result","what":"driveMode","tap":1,"id":1,"ms":2400,"outcome":"confirmed","detail":"Vehicle state observed, origin unknown"}""",
             """{"t":40.100,"seq":7,"k":"change","what":"driveMode","from":"Sport","to":"Normal","frame":"0x1B0","data":"0000000000000000","with":"0x420=1000","likely":"console-or-adapter"}""",
         ), h.lines().drop(1))
     }
@@ -244,7 +248,7 @@ class CommandLogTest {
             "ss.autostop" to setOf("offMs", "intoStandMs", "ignition", "autoStopsTotal"),
             "session.end" to emptySet(),
         )
-        EventLog.position = { 1.0 to 2.0 }
+        EventLog.position = { CarPosition.LoggedFix(CarPosition.Owner(7, h.nowMs), 1.0, 2.0) }
         // #799: the auto-stop record's two lines hold durations, counts and ignition status numbers only
         com.openrs.dash.data.AutoStopRecord.resetForTest()
         com.openrs.dash.data.AutoStopRecord.onEvent(com.openrs.dash.data.AutoStopWatch.Event.AutoStop(8_000, 3_000, setOf(6, 7)))
@@ -260,10 +264,198 @@ class CommandLogTest {
         val events = h.events()
         assertEquals(allowed.keys, events.map { it.getString("k") }.toSet())
         for (e in events) {
+            if (e.has("pos")) assertTrue(e.remove("_drive").toString().matches(Regex("7:[0-9]+")))
             val extra = e.keySet() - setOf("t", "seq", "k", "pos") - allowed.getValue(e.getString("k"))
             assertEquals("${e.getString("k")} carries $extra", emptySet<String>(), extra)
         }
         assertEquals(setOf("k", "schema", "n", "startedAtMs", "utcOffsetMin", "app", "adapter", "link", "android", "phone"),
             JSONObject(h.lines().first()).keySet())
+    }
+
+    @Test fun `ambiguous delivery is not a definite mode failure`() {
+        val tap = CommandLog.tap(CarControl.DRIVE_MODE, "Track")
+        CommandLog.result(tap, DriveCommandResult.Failed(
+            FirmwareFailure.driveModeFailed(FirmwareFailure.UNEXPECTED_REPLY), uncertain = true))
+        assertEquals("not-confirmed", h.events().last().getString("outcome"))
+    }
+
+    @Test fun `a late result and reply stay out of the next session even if it reused the tap number`() {
+        val old = CommandLog.tap(CarControl.DRIVE_MODE, "Sport")
+        val sent = CommandLog.sent(CarControl.DRIVE_MODE, "Sport")
+        DiagnosticLogger.sessionEnd()
+        h.start()
+        val new = CommandLog.tap(CarControl.DRIVE_MODE, "Normal")
+        CommandLog.reply(sent, null)
+        CommandLog.result(old, DriveCommandResult.Success)
+        CommandLog.result(new, DriveCommandResult.NoConfirmation)
+        assertEquals(listOf("ui", "cmd.sent", "cmd.result", "session.end"), h.events().map { it.getString("k") })
+        assertEquals("connection-lost", h.events()[2].getString("outcome"))
+        assertEquals(listOf("ui", "cmd.result"), h.events(2).map { it.getString("k") })
+        assertEquals("not-confirmed", h.events(2).last().getString("outcome"))
+    }
+
+    @Test fun `a local refusal cannot attribute a manual change to an unwritten request`() = runBlocking {
+        rx(1_000, NORMAL_DETAIL); rx(1_100, MODE_NORMAL)
+        val tap = CommandLog.tap(CarControl.DRIVE_MODE, "Sport")
+        val expired = LoggedCommandSender(adapter, com.openrs.dash.can.CommandPermit { false })
+        val lastWrite = com.openrs.dash.can.DriveModeRequests.lastSentAtMs
+        val result = com.openrs.dash.can.executeDriveModeChange(expired, com.openrs.dash.data.DriveMode.SPORT,
+            com.openrs.dash.data.DriveMode.NORMAL, state = { state.value }, clock = { h.nowMs }, firmwareLabel = { "test" })
+        CommandLog.result(tap, result)
+        rx(2_000, SPORT_DETAIL); rx(2_100, MODE_SPORT)
+        assertFalse(h.events().last().has("req"))
+        assertFalse(h.events().any { it.getString("k") == "cmd.sent" })
+        assertEquals(lastWrite, com.openrs.dash.can.DriveModeRequests.lastSentAtMs)
+    }
+
+    @Test fun `a newly composed mode control cannot take a pending tap from the old screen`() {
+        val first = requireNotNull(CommandLog.tryTap(CarControl.DRIVE_MODE, "Track"))
+        assertTrue(CommandLog.tryTap(CarControl.DRIVE_MODE, "Normal") == null)
+        assertTrue(CommandLog.tryTap(CarControl.ESC, "Normal") == null)
+        CommandLog.result(first, DriveCommandResult.ConnectionLost)
+        val next = requireNotNull(CommandLog.tryTap(CarControl.ESC, "Normal"))
+        CommandLog.result(next, EscCommand.Outcome.Refused)
+        assertEquals(listOf("ui", "cmd.result", "ui", "cmd.result"), h.events().map { it.getString("k") })
+    }
+
+    @Test fun `a buffered manual report read before a request never gets its id`() = runBlocking {
+        rx(1_000, NORMAL_DETAIL); rx(1_100, MODE_NORMAL)
+        at(2_000)
+        sender.setDriveMode(1)
+        for (line in listOf(SPORT_DETAIL, MODE_SPORT)) {
+            val (id, data) = requireNotNull(SlcanParser.parse(line))
+            link.onCanFrame(id, data, 0.0, atRelMs = 1_900)
+        }
+        assertEquals("change", h.events().last().getString("k"))
+        assertFalse(h.events().last().has("req"))
+    }
+
+    @Test fun `a same-session retry releases attribution but preserves the interrupted tap id`() = runBlocking {
+        link.onConnectionBack()
+        val tap = CommandLog.tap(CarControl.DRIVE_MODE, "Sport")
+        sender.setDriveMode(1)
+        link.onConnectionBack()
+        rx(1_000, SPORT_DETAIL); rx(1_100, MODE_SPORT)
+        assertEquals("change", h.events().last().getString("k"))
+        assertFalse(h.events().last().has("req"))
+        CommandLog.result(tap, DriveCommandResult.ConnectionLost)
+        assertEquals(1, h.events().last().getInt("id"))
+    }
+
+    @Test fun `closing the session refuses a tap even while its final event is being formatted`() {
+        var admitted = false
+        EventLog.position = {
+            EventLog.position = { null }
+            admitted = CommandLog.tryTap(CarControl.DRIVE_MODE, "Normal") != null
+            null
+        }
+        DiagnosticLogger.sessionEnd()
+        assertFalse(admitted)
+        assertEquals(listOf("session.end"), h.events().map { it.getString("k") })
+    }
+
+    @Test fun `a change stamped in the same millisecond is not guessed to be a console press`() = runBlocking {
+        rx(1_000, NORMAL_DETAIL); rx(1_100, MODE_NORMAL)
+        at(2_000)
+        sender.setDriveMode(1)
+        rx(2_000, SPORT_DETAIL); rx(2_000, MODE_SPORT)
+        val change = h.events().last()
+        assertEquals("change", change.getString("k"))
+        assertFalse(change.has("req"))
+        assertFalse(change.has("likely"))
+    }
+
+    @Test fun `a wall clock rollback cannot turn a later request observation into a console guess`() = runBlocking {
+        rx(1_000, NORMAL_DETAIL); rx(1_100, MODE_NORMAL)
+        at(-2_000)
+        val sent = CommandLog.sent(CarControl.DRIVE_MODE, "Sport")
+        at(-1_000)
+        for (line in listOf(SPORT_DETAIL, MODE_SPORT)) {
+            val (id, data) = requireNotNull(SlcanParser.parse(line))
+            link.onCanFrame(id, data, 0.0, atRelMs = 0, receivedMs = h.nowMs,
+                receivedNanos = sent.nanos + 1_000_000_000L)
+        }
+        val change = h.events().last()
+        assertEquals("change", change.getString("k"))
+        assertEquals(sent.id, change.getLong("req"))
+        assertFalse(change.has("likely"))
+        assertFalse(DiagnosticLogger.sessionEvents.any { it.type == "DM_CHANGE" })
+    }
+
+    private fun received(line: String, wall: Long, nanos: Long) {
+        val (id, data) = requireNotNull(SlcanParser.parse(line))
+        link.onCanFrame(id, data, 0.0, receivedMs = wall, receivedNanos = nanos)
+    }
+
+    @Test fun earlierModeReportsCannotConfirmAfterClockRollback() = runTest {
+        rx(1_000, SPORT_DETAIL); rx(1_100, MODE_SPORT)
+        val queued = System.nanoTime() - 1_000_000L
+        adapter.answer = {
+            repeat(2) { received(MODE_NORMAL, 120_000L + it, queued) }
+            Result.success(Unit)
+        }
+        val result = executeDriveModeChange(sender, DriveMode.NORMAL, DriveMode.SPORT, { state.value },
+            { gen }, { 60_000L }, { "test" })
+        assertEquals(DriveMode.NORMAL, state.value.driveMode)
+        assertEquals(DriveCommandResult.NoConfirmation, result)
+    }
+
+    @Test fun freshSportPairCanConfirmAcrossClockRollback() = runTest {
+        rx(1_000, NORMAL_DETAIL); rx(1_100, MODE_NORMAL)
+        adapter.answer = {
+            val after = System.nanoTime() + 1_000_000L
+            repeat(2) { received(SPORT_DETAIL, 60_000L + it, after) }
+            repeat(2) { received(MODE_SPORT, 60_010L + it, after) }
+            Result.success(Unit)
+        }
+        val result = executeDriveModeChange(sender, DriveMode.SPORT, DriveMode.NORMAL, { state.value },
+            { gen }, { 120_000L }, { "test" })
+        assertEquals(DriveCommandResult.Success, result)
+    }
+
+    @Test fun earlierEscReportsCannotConfirmAcrossClockRollback() = runTest {
+        rx(1_000, esc(0))
+        val queued = System.nanoTime() - 1_000_000L
+        adapter.answer = {
+            repeat(2) { received(esc(2), 120_000L + it, queued) }
+            Result.success(Unit)
+        }
+        val result = EscCommand.execute(sender, com.openrs.dash.data.EscStatus.PARTIAL, { state.value },
+            { gen }, { 60_000L + testScheduler.currentTime })
+        assertTrue("$result", result is EscCommand.Outcome.NotConfirmed)
+    }
+
+    @Test fun staleDetailPairBeforeRollbackCannotAuthorizeNewSportReports() = runTest {
+        rx(1_000, NORMAL_DETAIL); rx(1_100, MODE_NORMAL)
+        val old = System.nanoTime() - 1_000_000L
+        adapter.answer = {
+            repeat(2) { received(SPORT_DETAIL, 130_000L + it, old) }
+            val after = System.nanoTime() + 1_000_000L
+            repeat(2) { received(MODE_SPORT, 135_010L + it, after) }
+            Result.success(Unit)
+        }
+        val result = executeDriveModeChange(sender, DriveMode.SPORT, DriveMode.NORMAL, { state.value },
+            { gen }, { 120_000L }, { "test" })
+        assertEquals(DriveMode.SPORT, state.value.driveMode)
+        assertEquals(DriveCommandResult.NoConfirmation, result)
+    }
+
+    @Test fun offerExpiresEvenWhenAnotherRunHasIdenticalWallTime() = runTest {
+        rx(1_000, NORMAL_DETAIL); rx(1_100, MODE_NORMAL)
+        adapter.answer = {
+            val after = System.nanoTime() + 1_000_000L
+            repeat(2) { received(SPORT_DETAIL, 60_000L, after) }
+            repeat(2) { received(MODE_SPORT, 60_010L, after) }
+            Result.success(Unit)
+        }
+        val result = executeDriveModeChange(sender, DriveMode.TRACK, DriveMode.NORMAL, { state.value },
+            { gen }, { 120_000L }, { "test" })
+        val offer = (result as DriveCommandResult.LandedElsewhere).offer
+        assertTrue(offer.stands(state.value, gen))
+        val later = System.nanoTime() + 5_000_000L
+        received(MODE_NORMAL, 60_010L, later)
+        received(MODE_SPORT, 60_010L, later)
+        assertEquals(DriveMode.SPORT, state.value.driveMode)
+        assertFalse(offer.stands(state.value, gen))
     }
 }

@@ -1,6 +1,5 @@
 package com.openrs.dash.ui
 
-import android.os.SystemClock
 import com.openrs.dash.OpenRSDashApp
 import com.openrs.dash.data.ThermalPredictor
 import com.openrs.dash.data.ThermalPredictor.ClimbTrend
@@ -21,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /**
  * THERMAL readiness — one verdict for DRIVE's status row, THERMAL's summary card and the drive
@@ -85,6 +85,37 @@ enum class ThermalSensor(
 
     val isClutch: Boolean get() = this == CLUTCH_L || this == CLUTCH_R
 
+    /** #251 blocks unsupported steps from the predictor only. Live heat and warm-up still use valueC. */
+    internal fun canForecast(vs: VehicleState): Boolean = when (this) {
+        OIL -> vs.recordOil
+        COOLANT -> vs.recordCoolant
+        else -> true
+    }
+
+    /** Oil and PTU share 0F8. Use the receipt kept for #251 inside the one-second
+     * freshness stamp throttle, including a pending oil step when timing PTU. */
+    internal fun receiptMs(vs: VehicleState, stamp: Long): Long {
+        val receipts = vs.controlReceipts
+        val exact = when (this) {
+            OIL -> receipts.oilHistory?.ms
+            COOLANT -> receipts.coolantHistory?.ms
+            PTU -> receipts.oilHistory?.let { it.pending?.ms ?: it.ms }
+            else -> null
+        }
+        return maxOf(stamp, exact ?: stamp)
+    }
+
+    /** Transport time of the report, even when delivery to the evaluator was delayed. */
+    internal fun receiptNanos(vs: VehicleState): Long? {
+        val r = vs.controlReceipts
+        return when (this) {
+            OIL, PTU -> r.highOil?.nanos ?: r.oilHistory?.let { it.pending?.nanos ?: it.nanos }
+            COOLANT -> r.coolantHistory?.let { it.pending?.nanos ?: it.nanos }
+            RDU -> r.rduReceiptNanos
+            else -> null
+        }
+    }
+
     fun valueC(vs: VehicleState): Double = when (this) {
         OIL -> vs.oilTempC; COOLANT -> vs.coolantTempC; PTU -> vs.ptuTempC; RDU -> vs.rduTempC
         CLUTCH_L -> vs.awdClutchTempL; CLUTCH_R -> vs.awdClutchTempR
@@ -144,7 +175,7 @@ data class SensorReadiness(
     /** True while the forecast is valid now; false while its clearing hold runs. */
     val forecastLive: Boolean,
     val forecastClearHeldMs: Long?,
-    /** Predictor trend (null until its 10-sample minimum, or when not fresh / not predicted). */
+    /** Null until the predictor has enough fresh observations of this direction. */
     val trend: ClimbTrend?,
     val rateCPerMin: Double?,
     /** Warm-up latch; [minC] = the profile's minimum, [warmTargetC] = minimum + 1 °C. */
@@ -180,8 +211,30 @@ data class ThermalVerdict(
     val banners: List<ThermalPredictor.SensorPrediction> = emptyList(),
     /** [DemoMode.sessionEpoch] the verdict was computed in — a verdict from an older session is void. */
     val epoch: Int = 0,
+    /** Beginning of this uninterrupted READY verdict, on the provider's elapsed clock. */
+    internal val readySinceElapsedNanos: Long? = null,
+    internal val readingsId: Long? = null,
 ) {
     val isReady: Boolean get() = state == ThermalState.TEMPS_READY
+
+    /** A GPS fix may run before the next readiness tick after sleep. Only the shared
+     * verdict can grant READY. The actual inputs at this fix can veto it. */
+    internal fun readyAtFix(
+        saved: VehicleState, profile: ThermalLimits, now: Long, elapsedNow: Long, acquired: Long,
+    ): Boolean {
+        // A delayed provider fix cannot inherit a hold completed after its acquisition.
+        if (!isReady || readySinceElapsedNanos == null || readySinceElapsedNanos > acquired ||
+            limits != profile || readingsId != saved.decodeSeq[VehicleState.READINGS_ID]) return false
+        return sensors.all { reading ->
+            val sensor = reading.sensor
+            val value = sensor.valueC(saved)
+            val availability = saved.tempAvail(value, sensor.tag, now, elapsedNow)
+            if (!reading.counts) availability == TempAvail.WARMING
+            else availability == TempAvail.AVAILABLE && value >= reading.minC &&
+                (reading.warnC == null || value < reading.warnC)
+        }
+    }
+
     fun reading(s: ThermalSensor): SensorReadiness? = sensors.firstOrNull { it.sensor == s }
     val gaps: List<SensorReadiness> get() = sensors.filter { it.isGap }
     /** Conditions beyond the first deciding reading — other deciding readings, plus missing ones under a heat state. */
@@ -219,15 +272,24 @@ const val HOLD_MS = 10_000L
 const val FORECAST_HORIZON_MIN = 5.0
 /** Evaluation cadence = the predictor's existing ~1 Hz sampling. */
 const val READINESS_TICK_MS = 1_000L
+/** Allow scheduling jitter between clock reads, as for the one-second sample cadence. */
+private const val CLOCK_TOLERANCE_MS = 50L
+/** A full initial sample window without another CAN stamp ends the fit. The live
+ * temperature and measured heat continue to use the normal availability window. */
+private const val CAN_FORECAST_GAP_MS = 10 * READINESS_TICK_MS
 /** A gap longer than this between evaluations restarts every hold. */
 const val MAX_STEP_MS = 2_000L
 
 /**
  * Stateful evaluator. Not thread-safe — [ThermalReadinessSession] serialises access; tests drive
- * it directly with explicit wall ([nowMs], for freshness and predictor samples) and monotonic
- * ([monoMs], for holds) clocks.
+ * it directly with wall time for sample dates and elapsed realtime for holds and
+ * measurement age. Only [System.nanoTime] can be compared with awake receipt times.
  */
 class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPredictor()) {
+
+    // At ~37 s per AWD poll, ten distinct replies cannot fit in 120 s. Require two
+    // observed intervals, with at least the same nine-second span as ten 1 Hz ticks.
+    private val awdPredictor = ThermalPredictor(minSamples = 3, minSpanMs = 9 * READINESS_TICK_MS, polled = true)
 
     /** Hold timer on the monotonic clock. */
     private class Hold {
@@ -245,6 +307,9 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
         var heat = HeatLevel.NONE
         val underCrit = Hold()
         val underWarn = Hold()
+        var lastReceipt: Long? = null
+        var sampleStamp: Long? = null
+        var sampleC: Double? = null
         var forecast: HeatForecast? = null
         val forecastClear = Hold()
         var warm = false
@@ -254,40 +319,87 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
     }
 
     private val latches = ThermalSensor.entries.associateWith { Latch() }
+    private var lastWall = -1L
     private var lastMono = -1L
     private var lastFeedMono = -1L
+    private var seriesClockOffset = 0L
+    private var correctionNanos: Long? = null
+    private var correctionWallMs = 0L
     private var lastLimits: ThermalLimits? = null
+    private var readySince: Long? = null
+    private var readingsId: Long? = null
 
     /** Drops every hold, latch and the predictor's history (offline, session reset, demo epoch). */
     fun reset() {
-        latches.values.forEach { it.clearHeat(); it.warm = false; it.seenBelowTarget = false; it.aboveTarget.reset() }
+        latches.values.forEach {
+            it.clearHeat()
+            it.warm = false
+            it.seenBelowTarget = false
+            it.aboveTarget.reset()
+            it.lastReceipt = null
+            it.sampleStamp = null
+            it.sampleC = null
+        }
         predictor.reset()
+        awdPredictor.reset()
+        lastWall = -1L
         lastMono = -1L
         lastFeedMono = -1L
+        correctionNanos = null
+        correctionWallMs = 0L
         lastLimits = null
+        readySince = null
+        readingsId = null
     }
 
-    fun evaluate(vs: VehicleState, limits: ThermalLimits, nowMs: Long, monoMs: Long, epoch: Int = 0): ThermalVerdict {
+    private fun afterCorrection(s: ThermalSensor, vs: VehicleState, receipt: Long): Boolean {
+        if (correctionWallMs == 0L) return true
+        val boundary = correctionNanos
+        val arrival = s.receiptNanos(vs)
+        return if (boundary != null && arrival != null) arrival - boundary > 0L
+               else receipt > correctionWallMs
+    }
+
+    fun evaluate(
+        vs: VehicleState, limits: ThermalLimits, nowMs: Long, monoMs: Long,
+        epoch: Int = 0, nowNanos: Long? = null, elapsedNow: Long = monoMs * 1_000_000L,
+    ): ThermalVerdict {
         if (!vs.isConnected) { reset(); return ThermalVerdict.noLiveData(epoch) }
+        val session = vs.decodeSeq[VehicleState.READINGS_ID]
+        if (readingsId != session) {
+            reset()
+            readingsId = session
+        }
         val continuous = lastMono >= 0 && monoMs - lastMono in 0..MAX_STEP_MS
+        // Wall time can jump even when both clocks advanced. A correction
+        // can compress a measured interval or stretch it past the cutoff.
+        // Check both a single jump and drift since the fit started.
+        val offset = nowMs - monoMs
+        val tolerance = -CLOCK_TOLERANCE_MS..CLOCK_TOLERANCE_MS
+        val clockChange = lastMono >= 0 &&
+            (offset - (lastWall - lastMono) !in tolerance || offset - seriesClockOffset !in tolerance)
+        val restartSeries = !continuous || nowMs - lastWall !in 0..MAX_STEP_MS || clockChange
+        if (clockChange) {
+            // Even a report first seen later may be queued from before the correction.
+            // Without a transport time, wait until the stamp clears both wall timelines.
+            correctionNanos = nowNanos
+            correctionWallMs = maxOf(correctionWallMs, nowMs, lastWall + (monoMs - lastMono).coerceAtLeast(0L))
+        }
+        if (restartSeries) seriesClockOffset = offset
+        lastWall = nowMs
         lastMono = monoMs
         if (limits != lastLimits) {
             // A profile / threshold change is not a recovery or a warm-up: no hold (heat, forecast or
             // warm-up) carries across different thresholds — every reading is re-derived from scratch.
             latches.values.forEach { it.clearHeat(); it.warm = false; it.seenBelowTarget = false; it.aboveTarget.reset() }
+            readySince = null
             lastLimits = limits
         }
 
-        val avail = ThermalSensor.entries.associateWith { s -> vs.tempAvail(s.valueC(vs), s.tag, nowMs) }
+        val avail = ThermalSensor.entries.associateWith { s -> vs.tempAvail(s.valueC(vs), s.tag, nowMs, elapsedNow) }
 
-        // Predictor: fresh samples only, at its existing ~1 Hz cadence (wall-clock timestamps as before).
-        if (lastFeedMono < 0 || monoMs - lastFeedMono >= READINESS_TICK_MS - 50) {
-            lastFeedMono = monoMs
-            ThermalSensor.entries.forEach { s ->
-                val label = s.forecastLabel ?: return@forEach
-                if (avail[s] == TempAvail.AVAILABLE) predictor.recordSample(label, nowMs, s.valueC(vs))
-            }
-        }
+        val sampleDue = restartSeries || lastFeedMono < 0 || monoMs - lastFeedMono >= READINESS_TICK_MS - CLOCK_TOLERANCE_MS
+        if (sampleDue) lastFeedMono = monoMs
 
         val banners = mutableListOf<ThermalPredictor.SensorPrediction>()
         val readings = ThermalSensor.entries.map { s ->
@@ -320,15 +432,64 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
 
             // ── Forecast (HEAT RISING) ──
             val label = s.forecastLabel
+            var rate: Double? = null
+            var trend: ClimbTrend? = null
             var forecastLive = false
             var forecastHeld: Long? = null
-            if (label != null && fresh && v != null) {
-                val pred = predictor.predict(label, crit, s.forecastFloorC)
-                val ttc = pred?.timeToCriticalMin
-                if (pred != null && ttc != null && ttc <= FORECAST_HORIZON_MIN) banners += pred
-                val valid = pred != null && !pred.reached && ttc != null && ttc <= FORECAST_HORIZON_MIN && v < warn
-                if (valid) {
-                    l.forecast = HeatForecast(ttc!!, pred!!.climbRateCPerMin, crit)
+            val supported = s.canForecast(vs)
+            val model = if (s.polled) awdPredictor else predictor
+            val receipt = stamp?.let { s.receiptMs(vs, it) }
+                ?.takeIf { !clockChange && afterCorrection(s, vs, it) }
+            val timely = receipt != null && receipt <= nowMs && (s.polled || nowMs - receipt < CAN_FORECAST_GAP_MS)
+            if (label != null) {
+                val last = l.sampleStamp
+                val gap = if (s.polled) tempStaleAfterMs(s.tag) else CAN_FORECAST_GAP_MS - 1
+                val discontinuity = last != null && receipt != null && receipt - last !in 0..gap
+                if (restartSeries || !fresh || !timely || discontinuity) {
+                    model.forget(label)
+                    // A held reading still counts for measured warnings.
+                    // Do not re-time it in a new series, even if it arrived
+                    // between forecast ticks. A correction can reuse the
+                    // same wall number for a genuinely new transport receipt.
+                    if (clockChange) l.lastReceipt = null
+                    l.sampleStamp = if (!fresh || !timely || receipt == l.lastReceipt) {
+                        receipt ?: l.lastReceipt
+                    } else null
+                    l.sampleC = null
+                }
+                if (receipt != null) l.lastReceipt = receipt
+            }
+            // Only the fit needs a post-correction receipt. A fresh measured
+            // value still drives reached banners and the existing hold.
+            if (label != null && fresh && v != null && stamp != null) {
+                // Evaluation cadence limits the feed. The slope and the gaps use actual
+                // source times. A held report cannot manufacture another observation.
+                if (sampleDue && supported && timely && receipt != l.sampleStamp) {
+                    model.recordSample(label, receipt, v, s.forecastFloorC)
+                    l.sampleStamp = receipt
+                    l.sampleC = v
+                }
+                val canFit = supported && v == l.sampleC && model.hasEvidence(label, nowMs)
+                // A reached limit is immediate, even at startup or between two forecast
+                // ticks. Never present a countdown from an older value during recovery.
+                val pred = when {
+                    v >= crit -> ThermalPredictor.SensorPrediction(label, v, 0.0, 0.0, crit)
+                    canFit && clearBelow == null -> model.predict(label, crit, s.forecastFloorC)
+                    else -> null
+                }
+                if (canFit) rate = pred?.takeUnless { it.reached }?.climbRateCPerMin ?: model.liveRateCPerMin(label)
+                val inRange = pred?.takeIf { it.withinHorizon(FORECAST_HORIZON_MIN) }
+                // A supported climb near the limit can be slower than the
+                // normal 0.5 °C/min trend threshold. Never call it steady
+                // while the same report is showing a countdown.
+                trend = if (inRange != null && !inRange.reached) ClimbTrend.RISING else rate?.let(ClimbTrend::fromRate)
+                if (inRange != null) banners += inRange
+                if (s == ThermalSensor.OIL && !vs.oilSupported) {
+                    // Preserve the existing extreme-oil rule. Other steps use the normal recovery hold.
+                    l.forecast = null
+                    l.forecastClear.reset()
+                } else if (inRange != null && !inRange.reached && v < warn) {
+                    l.forecast = HeatForecast(inRange.timeToCriticalMin!!, inRange.climbRateCPerMin, crit)
                     l.forecastClear.reset()
                     forecastLive = true
                 } else if (l.forecast != null) {
@@ -358,14 +519,13 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
                 l.aboveTarget.reset()
             }
 
-            val trend = if (fresh && label != null) predictor.trendOrNull(label) else null
             SensorReadiness(
                 sensor = s, valueC = v, avail = a,
-                ageMs = stamp?.let { (nowMs - it).coerceAtLeast(0L) },
+                ageMs = stamp?.let { vs.fieldAgeMs(s.tag, nowMs, elapsedNow)?.coerceAtLeast(0L) },
                 warnC = warn, critC = crit,
                 heat = l.heat, heatClearBelowC = clearBelow, heatClearHeldMs = clearHeld,
                 forecast = l.forecast, forecastLive = forecastLive, forecastClearHeldMs = forecastHeld,
-                trend = trend, rateCPerMin = if (trend != null) predictor.slopeCPerMin(label!!) else null,
+                trend = trend, rateCPerMin = rate,
                 warm = l.warm, minC = minC, warmTargetC = target, warmHeldMs = warmHeld,
             )
         }
@@ -379,7 +539,9 @@ class ThermalReadinessEngine(private val predictor: ThermalPredictor = ThermalPr
             readings.any { !it.sensor.required && it.counts && !it.warm } -> ThermalState.DRIVETRAIN_WARMING
             else -> ThermalState.TEMPS_READY
         }
-        return ThermalVerdict(state, limits, readings, banners, epoch)
+        readySince = if (state == ThermalState.TEMPS_READY)
+            readySince?.takeIf { continuous && it <= elapsedNow } ?: elapsedNow else null
+        return ThermalVerdict(state, limits, readings, banners, epoch, readySince, readingsId)
     }
 }
 
@@ -392,6 +554,7 @@ object ThermalReadinessSession {
     private val engine = ThermalReadinessEngine()
     private val _verdict = MutableStateFlow(ThermalVerdict.noLiveData())
     val verdict: StateFlow<ThermalVerdict> = _verdict.asStateFlow()
+    internal fun currentVerdict(): ThermalVerdict? = verdict.value.takeIf { it.epoch == DemoMode.sessionEpoch.value }
 
     /** THERMAL banner snoozes (label → wall ms). Snoozing hides the banner only, never HEAT RISING. */
     private val _snoozed = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -407,7 +570,9 @@ object ThermalReadinessSession {
             launch {
                 combine(
                     DemoMode.sessionEpoch,
-                    app.vehicleState.map { it.isConnected }.distinctUntilChanged(),
+                    app.vehicleState.map {
+                        if (it.isConnected) it.decodeSeq[VehicleState.READINGS_ID] ?: 0L else null
+                    }.distinctUntilChanged(),
                     UserPrefsStore.prefs.map { ThermalLimits.from(it) }.distinctUntilChanged(),
                 ) { _, _, _ -> }.collect { evaluateNow() }
             }
@@ -438,9 +603,10 @@ object ThermalReadinessSession {
         }
         val vs = OpenRSDashApp.instance.vehicleState.value
         if (!vs.isConnected) _snoozed.value = emptyMap()
+        val elapsed = android.os.SystemClock.elapsedRealtimeNanos()
         _verdict.value = engine.evaluate(
             vs, ThermalLimits.from(UserPrefsStore.prefs.value),
-            System.currentTimeMillis(), SystemClock.elapsedRealtime(), epoch,
+            System.currentTimeMillis(), elapsed / 1_000_000L, epoch, System.nanoTime(), elapsed,
         )
     }
 }
@@ -460,8 +626,15 @@ fun tempStaleAfterMs(tag: String): Long = when (tag) {
 }
 
 /** The one availability rule for a temperature reading — every surface and readiness use it. */
-fun VehicleState.tempAvail(valueC: Double, tag: String, now: Long = System.currentTimeMillis()): TempAvail =
-    tempAvailFor(valueC, fieldLastUpdateMs[tag], tempStaleAfterMs(tag), now).whenDisconnected(isConnected)
+fun VehicleState.tempAvail(
+    valueC: Double, tag: String, now: Long = System.currentTimeMillis(), elapsedNow: Long? = null,
+): TempAvail {
+    val limit = tempStaleAfterMs(tag)
+    val avail = tempAvailFor(valueC, fieldLastUpdateMs[tag], limit, now).whenDisconnected(isConnected)
+    if (avail != TempAvail.AVAILABLE) return avail
+    val age = fieldAgeMs(tag, now, elapsedNow) ?: return TempAvail.STALE
+    return if (age in 0L..limit) TempAvail.AVAILABLE else TempAvail.STALE
+}
 
 // ── Text (user's unit; comparisons above stay in °C) ────────────────────────
 
@@ -478,7 +651,7 @@ internal fun UserPrefs.tVs(v: Double, limit: Double): String {
     }
     return "%.2f".format(x) + tempLabel
 }
-private fun minutes(m: Double) = if (m < 1.0) "<1 min" else "~${m.toInt()} min"
+internal fun forecastMinutes(m: Double) = if (m < 1.0) "<1 min" else "~${m.roundToInt()} min"
 private fun UserPrefs.d(dc: Double) = "${displayTempDelta(dc)}$tempLabel"
 private fun secs(ms: Long?) = ((ms ?: 0L) / 1000L).coerceIn(0L, HOLD_MS / 1000L)
 private fun ageText(ms: Long?) = ms?.let { "${it / 1000L}\u00A0s ago" } ?: ""
@@ -516,8 +689,16 @@ private fun midSentence(name: String): String {
 private fun clearBound(r: SensorReadiness): Double? =
     r.heatClearBelowC ?: (if (r.heat == HeatLevel.CRIT) r.critC else r.warnC)?.minus(HEAT_MARGIN_C)
 
-/** What a sentence is about: one reading, or both clutches when they're in the same state. */
-private class Subject(val spoken: String, val label: String, val r: SensorReadiness)
+private val SensorReadiness.atLimit: Boolean
+    get() = valueC != null && valueC == (if (heat == HeatLevel.CRIT) critC else warnC)
+
+/** The hotter clutch represents the pair, but either reading can be exactly at its limit. */
+private class Subject(
+    val spoken: String,
+    val label: String,
+    val r: SensorReadiness,
+    val atLimit: Boolean = r.atLimit,
+)
 
 /**
  * [ThermalVerdict.deciding] with the clutch pair merged ("Both clutches" / "Clutches") when both are
@@ -531,7 +712,7 @@ private fun ThermalVerdict.subjects(): List<Subject> {
     fun single(x: SensorReadiness) = Subject(x.sensor.spoken, x.sensor.label, x)
     if (l == null || r == null || l.heatRecovering != r.heatRecovering || l.forecastLive != r.forecastLive) return d.map { single(it) }
     val rep = if (l.heatRecovering) listOf(l, r).minBy { it.heatClearHeldMs ?: -1L } else listOf(l, r).maxBy { it.valueC ?: -999.0 }
-    return d.filterNot { it.sensor.isClutch }.map { single(it) } + Subject("Both clutches", "Clutches", rep)
+    return d.filterNot { it.sensor.isClutch }.map { single(it) } + Subject("Both clutches", "Clutches", rep, l.atLimit || r.atLimit)
 }
 
 /** One reading's sentence for THERMAL's summary — plain words; exact comparisons live in the checklist. */
@@ -545,14 +726,18 @@ private fun line(subject: Subject, state: ThermalState, p: UserPrefs): String {
             if (r.heatRecovering) {
                 // Severity stays until the hold completes; the reason says what it is waiting for.
                 val bound = clearBound(r)
-                "$name cooling — confirming recovery · " +
+                val motion = if (r.trend == ClimbTrend.COOLING) " cooling" else ""
+                "$name$motion — confirming recovery · " +
                     if (r.heatClearHeldMs == null) "needs below ${bound?.let { p.lim(it) } ?: "the limit"}" else holdText(r.heatClearHeldMs)
-            } else "$name above $which limit · ${p.t(v)}" + (trendText(r, p)?.let { ", $it" } ?: "")
+            } else {
+                val comparison = if (subject.atLimit) "reached" else "above"
+                "$name $comparison $which limit · ${p.t(v)}" + (trendText(r, p)?.let { ", $it" } ?: "")
+            }
         }
         ThermalState.HEAT_RISING -> {
             val f = r.forecast ?: return "$name ${p.t(v)}"
-            if (r.forecastLive) "$name rising — critical limit in ${minutes(f.minutesToCrit)}"
-            else "$name rise easing — confirming · ${holdText(r.forecastClearHeldMs)}"
+            if (r.forecastLive) "$name rising — could reach critical in ${forecastMinutes(f.minutesToCrit)}"
+            else "$name forecast on hold · ${holdText(r.forecastClearHeldMs)}"
         }
         ThermalState.ENGINE_WARMING, ThermalState.DRIVETRAIN_WARMING ->
             if (r.warmHeldMs != null) "$name steady above ${p.lim(r.warmTargetC)} · ${holdText(r.warmHeldMs)}"
@@ -571,7 +756,8 @@ fun ThermalVerdict.reason(p: UserPrefs): String {
     val main = if (state.isHeat && state != ThermalState.HEAT_RISING && live.size > 1) {
         // Several readings past the same limit: one sentence (each value is on its card and in the checklist)
         val which = if (state == ThermalState.OVERHEATING) "critical" else "warning"
-        (listOf("${names(live)} above $which limit") + subjects.filter { it.r.heatRecovering }.map { line(it, state, p) })
+        val comparison = if (live.any { it.atLimit }) "reached" else "above"
+        (listOf("${names(live)} $comparison $which limit") + subjects.filter { it.r.heatRecovering }.map { line(it, state, p) })
             .joinToString(" · ")
     } else subjects.joinToString(" · ") { line(it, state, p) }
     val extra = if (state.isHeat) gaps.joinToString(" · ") { gapWithAge(it) } else ""
@@ -594,10 +780,12 @@ fun ThermalVerdict.shortReason(p: UserPrefs): String {
         state == ThermalState.CHECKING || v == null -> gapText(first)
         state == ThermalState.OVERHEATING || state == ThermalState.TEMPERATURE_HIGH ->
             // Progress as "n/10" — "Clutches cooling · 1/10 s" was cut off beside TEMP CRITICAL at 360 dp
-            if (first.heatRecovering) "$name cooling" + (first.heatClearHeldMs?.let { " ${secs(it)}/${HOLD_MS / 1000}" } ?: "")
-            else "$name ${p.t(v)}${arrow(first)}"
+            if (first.heatRecovering) {
+                val status = if (first.trend == ClimbTrend.COOLING) "cooling" else "hold"
+                "$name $status" + (first.heatClearHeldMs?.let { " ${secs(it)}/${HOLD_MS / 1000}" } ?: "")
+            } else "$name ${p.t(v)}${arrow(first)}"
         state == ThermalState.HEAT_RISING -> first.forecast?.let { f ->
-            if (!first.forecastLive) "$name easing" else "$name crit in ${minutes(f.minutesToCrit)}"
+            if (!first.forecastLive) "$name hold" else "$name crit ETA ${forecastMinutes(f.minutesToCrit)}"
         } ?: name
         first.warmHeldMs != null -> "$name steady ${secs(first.warmHeldMs)}/${HOLD_MS / 1000}"
         // Beside the longer DRIVETRAIN headline the current value gives way so the target fits at 360 dp
@@ -656,7 +844,18 @@ fun ThermalVerdict.checklist(p: UserPrefs): List<CheckItem> {
         }
     }
     val forecastable = sensors.filter { it.sensor.forecastLabel != null && it.counts }
-    val forecasts = sensors.filter { it.forecast != null }
+    // A measured warning has priority in the headline. The separate
+    // below-warning latch can expire while a real countdown is still live.
+    val forecasts = forecastable.mapNotNull { r ->
+        val active = banners.firstOrNull { it.sensorLabel == r.sensor.forecastLabel && !it.reached }
+        val label = r.sensor.label
+        when {
+            active?.timeToCriticalMin != null ->
+                "$label ${p.lim(active.critThresholdC)} in ${forecastMinutes(active.timeToCriticalMin)}"
+            r.forecastRecovering -> "$label hold · ${holdText(r.forecastClearHeldMs)}"
+            else -> null
+        }
+    }
     val forecastGaps = forecastable.filter { !it.fresh }
     val polled = sensors.filter { it.sensor.polled && it.fresh }.maxByOrNull { it.ageMs ?: 0L }
     val closest = sensors.filter { it.fresh && it.valueC != null && it.warnC != null && it.heat == HeatLevel.NONE }
@@ -670,10 +869,7 @@ fun ThermalVerdict.checklist(p: UserPrefs): List<CheckItem> {
         limitRow("Below ${lim.presetName} warning", sensors.filter { !it.sensor.isClutch }),
         limitRow("Clutches below ${p.lim(lim.profile.clutchWarnC)}", sensors.filter { it.sensor.isClutch }),
         when {
-            forecasts.isNotEmpty() -> CheckItem(CheckMark.ALERT, "No heat forecast",
-                forecasts.joinToString(" · ") { r ->
-                    r.sensor.label + if (r.forecastLive) " ${p.lim(r.forecast!!.critC)} in ${minutes(r.forecast.minutesToCrit)}" else " easing · ${holdText(r.forecastClearHeldMs)}"
-                }, Level.WARN)
+            forecasts.isNotEmpty() -> CheckItem(CheckMark.ALERT, "No heat forecast", forecasts.joinToString(" · "), Level.WARN)
             forecastGaps.isNotEmpty() -> CheckItem(CheckMark.WAIT, "No heat forecast",
                 (if (forecastGaps.size < forecastable.size) "others none · " else "") + forecastGaps.joinToString(" · ") { gapText(it) })
             else -> CheckItem(CheckMark.OK, "No heat forecast", "—")

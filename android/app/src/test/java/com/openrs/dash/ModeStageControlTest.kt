@@ -10,8 +10,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ViewRootForTest
@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.openrs.dash.can.CanDecoder
+import com.openrs.dash.can.EscCommand
 import com.openrs.dash.can.FirmwareCommandSender
 import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
@@ -38,6 +39,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 
 /**
@@ -104,17 +106,21 @@ class ModeStageControlTest {
         assertEquals(emptyList<Int>(), r.drive); assertEquals(emptyList<Int>(), r.esc)
     }
 
-    private fun open(vs: VehicleState, sender: FirmwareCommandSender): ComponentActivity {
+    private val snack = SnackbarHostState()
+
+    private fun open(vs: VehicleState, sender: FirmwareCommandSender, dispatcher: kotlinx.coroutines.CoroutineDispatcher? = null): ComponentActivity {
         live = vs
         OpenRSDashApp.instance.liveTelemetry.showForTest(vs)
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         val c = Robolectric.buildActivity(ComponentActivity::class.java).setup().also { activities += it }
         c.get().setContent {
-            val snack = remember { SnackbarHostState() }
             Box(Modifier.fillMaxSize()) {
+                val parent = rememberCoroutineScope { dispatcher ?: kotlin.coroutines.EmptyCoroutineContext }
+                val session = androidx.compose.runtime.remember(parent) { com.openrs.dash.ui.ModeStageSession(parent).apply { show() } }
+                androidx.activity.compose.BackHandler(enabled = session.open) { session.close() }
                 ModeStage(vs = live, canControl = live.isConnected, firmwareApi = sender, snackbarHostState = snack,
-                    onClose = { closes++ })
+                    scope = session.scope, onClose = { session.close(); closes++ })
             }
         }
         idleFrames(400)
@@ -293,5 +299,128 @@ class ModeStageControlTest {
         val events = h.events()
         assertEquals("nothing was sent", listOf("ui", "cmd.result"), events.map { it.getString("k") })
         assertEquals("refused", events[1].getString("outcome")); assertFalse(events[1].has("id"))
+    }
+
+    @Test fun `two same-frame mode taps cannot start concurrent attempts`() = withEventLog { h ->
+        val r = Recorder()
+        val a = open(car(DriveMode.NORMAL, EscStatus.ON), com.openrs.dash.can.LoggedCommandSender(r))
+        val first = node(a, "modeButton_TRACK").config[SemanticsActions.OnClick].action!!
+        val second = node(a, "modeButton_DRIFT").config[SemanticsActions.OnClick].action!!
+        first.invoke()
+        second.invoke()
+        idleFrames(300)
+        assertEquals(listOf(DriveMode.TRACK.toFirmwareInt()), r.drive)
+        assertEquals(1, h.events().count { it.getString("k") == "ui" })
+    }
+
+    @Test fun `a timeout leaves the cause open and never invites another send`() = withEventLog { h ->
+        val r = Recorder()
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val a = open(car(DriveMode.NORMAL, EscStatus.ON), com.openrs.dash.can.LoggedCommandSender(r), dispatcher)
+        tap(a, "modeButton_TRACK")
+        dispatcher.scheduler.advanceUntilIdle()
+        val result = h.events().single { it.getString("k") == "cmd.result" }
+        assertEquals("not-confirmed", result.getString("outcome"))
+        assertEquals("Track not confirmed. Check the car’s display.", snack.currentSnackbarData?.visuals?.message)
+        assertEquals(1, r.drive.size)
+    }
+
+    @Test fun `a matching report during a request cannot establish who changed the mode`() = withEventLog { h ->
+        val r = Recorder()
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val a = open(car(DriveMode.SPORT, EscStatus.ON), com.openrs.dash.can.LoggedCommandSender(r), dispatcher)
+        tap(a, "modeButton_NORMAL")
+        dispatcher.scheduler.runCurrent()
+        val report = car(DriveMode.NORMAL, EscStatus.ON).markFresh("driveMode", CanDecoder.MODE_RUN_PREV_TAG,
+            CanDecoder.modeRunTag(DriveMode.NORMAL), now = System.currentTimeMillis() + 1)
+        OpenRSDashApp.instance.liveTelemetry.showForTest(report)
+        live = report
+        dispatcher.scheduler.advanceUntilIdle()
+        val events = h.events()
+        val result = events.single { it.getString("k") == "cmd.result" }
+        assertEquals(events.first { it.getString("k") == "ui" }.getLong("tap"), result.getLong("tap"))
+        assertEquals("confirmed", result.getString("outcome"))
+        assertEquals("Vehicle state observed, origin unknown", result.optString("detail"))
+        assertEquals("Car reported Normal. Origin unknown.", snack.currentSnackbarData?.visuals?.message)
+        assertEquals(1, r.drive.size)
+    }
+
+    @Test fun `closing before dispatch records a single abandoned tap and sends nothing`() = withEventLog { h ->
+        val r = Recorder()
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val a = open(car(DriveMode.NORMAL, EscStatus.ON), com.openrs.dash.can.LoggedCommandSender(r), dispatcher)
+        tap(a, "modeButton_TRACK")
+        activities.forEach { it.pause().stop().destroy() }
+        activities.clear()
+        dispatcher.scheduler.advanceUntilIdle()
+        val events = h.events()
+        assertEquals(listOf("ui", "cmd.result"), events.map { it.getString("k") })
+        assertEquals(events.first().getLong("tap"), events.last().getLong("tap"))
+        assertEquals("abandoned", events.last().getString("outcome"))
+        assertTrue(r.drive.isEmpty())
+    }
+
+    @Test fun `an earlier ESC message cannot release a newer request`() {
+        val r = Recorder()
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val known = car(DriveMode.NORMAL, EscStatus.ON)
+        val a = open(known, r, dispatcher)
+        val live = OpenRSDashApp.instance.liveTelemetry
+        live.showForTest(known.copy(escStatus = EscStatus.UNKNOWN))
+        tap(a, "escButton_PARTIAL")
+        dispatcher.scheduler.runCurrent()
+        val refusal = requireNotNull(snack.currentSnackbarData)
+        assertTrue(r.esc.isEmpty())
+        assertEquals("ESC state unknown — nothing sent", refusal.visuals.message)
+        live.showForTest(known)
+        tap(a, "escButton_PARTIAL")
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1, r.esc.size)
+        refusal.dismiss()
+        dispatcher.scheduler.runCurrent()
+        idleFrames(200)
+        assertTrue(disabled(a, "modeButton_TRACK"))
+        // The command deadline reads Android elapsed time, not the coroutine scheduler. Draining only
+        // the latter spins forever in Robolectric. Advance both clocks together with a finite budget.
+        val window = EscCommand.windowMs(EscStatus.ON, EscStatus.PARTIAL)
+        var remaining = window
+        while (remaining > 0) {
+            val step = remaining.coerceAtMost(100L)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(step))
+            dispatcher.scheduler.advanceTimeBy(step)
+            dispatcher.scheduler.runCurrent()
+            remaining -= step
+        }
+        idleFrames(200)
+        assertFalse("the newer request releases at its deadline", disabled(a, "modeButton_TRACK"))
+        assertEquals("Adapter accepted ESC Sport, but the car reports ESC Normal", snack.currentSnackbarData?.visuals?.message)
+        assertEquals(listOf(EscStatus.PARTIAL.firmwareMode), r.esc)
+    }
+
+    @Test fun `closing before ESC dispatch records a single abandoned tap and sends nothing`() = withEventLog { h ->
+        val r = Recorder()
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val a = open(car(DriveMode.NORMAL, EscStatus.ON), com.openrs.dash.can.LoggedCommandSender(r), dispatcher)
+        tap(a, "escButton_PARTIAL")
+        activities.forEach { it.pause().stop().destroy() }
+        activities.clear()
+        dispatcher.scheduler.advanceUntilIdle()
+        val events = h.events()
+        assertEquals(listOf("ui", "cmd.result"), events.map { it.getString("k") })
+        assertEquals(events.first().getLong("tap"), events.last().getLong("tap"))
+        assertEquals("abandoned", events.last().getString("outcome"))
+        assertTrue(r.esc.isEmpty())
+    }
+
+    @Test fun `Back cancels before the exit animation disposes the stage`() = withEventLog { h ->
+        val r = Recorder()
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val a = open(car(DriveMode.NORMAL, EscStatus.ON), com.openrs.dash.can.LoggedCommandSender(r), dispatcher)
+        node(a, "modeButton_TRACK").config[SemanticsActions.OnClick].action!!.invoke()
+        a.onBackPressedDispatcher.onBackPressed()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertTrue(r.drive.isEmpty())
+        assertEquals(listOf("ui", "cmd.result"), h.events().map { it.getString("k") })
+        assertEquals("abandoned", h.events().last().getString("outcome"))
     }
 }

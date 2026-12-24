@@ -4,14 +4,27 @@ import com.openrs.dash.data.DriveMode
 import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.SessionMarks
 import com.openrs.dash.data.VehicleState
+import com.openrs.dash.ui.densityAltitudeFt
 import org.junit.Assert.*
 import org.junit.Test
 
 class VehicleStateTest {
+    @Test fun `density altitude uses the shared temperature window and current connected barometer`() {
+        val now = 70_000L
+        val vs = VehicleState(isConnected = true, barometricPressure = 97.0, ambientTempC = 21.0)
+            .markFresh("rpm", now = now)
+        fun sample(age: Long) = vs.markFresh("ambientTempC", now = now - age)
+        assertNotNull(sample(4_000).densityAltitudeFt(now))
+        assertNull(sample(60_001).densityAltitudeFt(now))
+        assertNull(sample(-1).densityAltitudeFt(now))
+        assertNull(sample(0).copy(isConnected = false).densityAltitudeFt(now))
+        assertNull(sample(0).densityAltitudeFt(now + 2_001))
+    }
+
 
     @Test
     fun `stamped CAN boost reads as gauge kPa and converts to PSI`() {
-        val state = VehicleState(boostKpa = 200.0).markFresh("boostKpa", now = 1_000L)
+        val state = VehicleState(isConnected = true, boostKpa = 200.0).markFresh("boostKpa", now = 1_000L)
         val r = com.openrs.dash.data.BoostRule.read(state, 1_000L)
         assertEquals(98.675, r.gaugeKpa!!, 1e-6)
         assertEquals(14.3, r.psi!!, 0.1)
@@ -31,7 +44,11 @@ class VehicleStateTest {
     @Test
     fun `combined G calculation`() {
         val state = VehicleState(lateralG = 0.6, longitudinalG = 0.8)
-        assertEquals(1.0, state.combinedG, 0.01)
+        assertNull(state.combinedG)
+        assertEquals(1.0, checkNotNull(state.withPeaksUpdated().combinedG), 0.01)
+        val first = state.withPeaksUpdated(0x180, 10L, 10L)
+        assertNull(first.withPeaksUpdated(0x160, 11L, 2_000_000_011L).combinedG)
+        assertEquals(1.0, checkNotNull(first.withPeaksUpdated(0x160, 11L, 2_000_000_010L).combinedG), 0.01)
     }
 
     @Test

@@ -11,7 +11,6 @@ import com.openrs.dash.data.EscStatus
 import com.openrs.dash.data.VehicleState
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
@@ -86,7 +85,13 @@ object CommandLog {
     const val REQUEST_WINDOW_MS = DriveModeRequests.REQUEST_WINDOW_MS
 
     /** A command that went to the adapter: its id, what it asked, when (session clock) and the tap it answers (0 = none). */
-    class Sent internal constructor(val control: CarControl, val id: Long, val target: String, val tMs: Long, val tap: Long)
+    class Sent internal constructor(val control: CarControl, val id: Long, val target: String, val tMs: Long,
+                                    val tap: Long, internal val session: Long, internal val nanos: Long, internal val elapsedNanos: Long)
+
+    /** Identity is private to the attempt. The exported number can start at one in each file. */
+    class Tap internal constructor(internal val id: Long) {
+        internal var submission: Sent? = null
+    }
 
     /** One reported change, found on the frame path and written after the state update is applied. */
     class Change internal constructor(val control: CarControl, val from: String?, val to: String?)
@@ -94,35 +99,78 @@ object CommandLog {
     private val ids = AtomicLong()
     private val taps = AtomicLong()
     private val lastSent = AtomicReferenceArray<Sent?>(CarControl.entries.size)
-    private val lastTap = AtomicLongArray(CarControl.entries.size)
+    private val pending = arrayOfNulls<Tap>(CarControl.entries.size)
+    private var session = 0L
+    private var closing = false
+    private var attempt = 0L
+    @Synchronized internal fun attemptId(): Long = attempt
+
+    /** Resolve outstanding taps before closing the old log. Ignore replies and results that resume later. */
+    @Synchronized private fun endSession() {
+        closing = true
+        for (control in CarControl.entries) pending[control.ordinal]?.let { result(control, it, "connection-lost") }
+        session++
+        resetAttribution()
+    }
+
+    /** End admission only for the interval in which the file is closing. Demo has no session file. */
+    fun closeSession() {
+        endSession()
+        try { EventLog.sessionEnd() } finally { synchronized(this) { closing = false } }
+    }
+
+    /** A transport retry keeps the file and the pending tap, but prior requests cannot explain new observations. */
+    @Synchronized fun resetAttribution() {
+        attempt++
+        DriveModeRequests.lastSentAtMs = 0L
+        for (i in 0 until lastSent.length()) lastSent.set(i, null)
+    }
 
     /** A new session: its clock starts at zero, so no earlier command can be the cause of anything in it. */
-    fun newSession() {
+    @Synchronized fun newSession() {
+        endSession()
         ids.set(0); taps.set(0)
-        for (i in 0 until lastSent.length()) { lastSent.set(i, null); lastTap.set(i, 0) }
+        closing = false
+    }
+
+    /** An older screen may still own a request while a new instance of the control is appearing. */
+    @Synchronized fun tryTap(control: CarControl, target: String): Tap? {
+        if (closing) return null
+        if (pending[control.ordinal] != null) return null
+        if (control != CarControl.START_STOP &&
+            (pending[CarControl.DRIVE_MODE.ordinal] != null || pending[CarControl.ESC.ordinal] != null)) return null
+        return tap(control, target)
     }
 
     /** The driver asked for [target]: returns the tap's number, which [result] takes. */
-    fun tap(control: CarControl, target: String): Long {
-        val n = taps.incrementAndGet()
-        lastTap.set(control.ordinal, n)
-        EventLog.emit("ui") { put("what", control.key).put("target", target).put("tap", n) }
-        return n
+    @Synchronized fun tap(control: CarControl, target: String): Tap {
+        pending[control.ordinal]?.let { result(control, it, ABANDONED) }
+        val tap = Tap(taps.incrementAndGet())
+        pending[control.ordinal] = tap
+        EventLog.emit("ui") { put("what", control.key).put("target", target).put("tap", tap.id) }
+        return tap
     }
 
     /** A command for [control] is about to be written to the adapter. */
-    fun sent(control: CarControl, target: String): Sent {
+    @Synchronized fun sent(
+        control: CarControl, target: String, nanos: Long = System.nanoTime(),
+        elapsedNanos: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+    ): Sent {
         val id = ids.incrementAndGet()
-        val tap = lastTap.get(control.ordinal)
+        val tap = pending[control.ordinal]?.id ?: 0L
         val t = EventLog.emit("cmd.sent") {
             put("id", id).put("what", control.key).put("target", target)
             if (tap > 0) put("tap", tap)
         }
-        return Sent(control, id, target, t, tap).also { lastSent.set(control.ordinal, it) }
+        return Sent(control, id, target, t, tap, session, nanos, elapsedNanos).also {
+            pending[control.ordinal]?.submission = it
+            lastSent.set(control.ordinal, it)
+        }
     }
 
     /** The adapter answered [sent], or the send failed with [failure] (a fixed text; null = accepted). */
-    fun reply(sent: Sent, failure: String?) {
+    @Synchronized fun reply(sent: Sent, failure: String?) {
+        if (sent.session != session) return
         EventLog.emit("cmd.reply") {
             put("id", sent.id).put("what", sent.control.key).put("ok", failure == null)
             put("ms", EventLog.relMs() - sent.tMs)
@@ -144,18 +192,39 @@ object CommandLog {
         return out ?: emptyList()
     }
 
+    // Awake receipt establishes strict ordering. Elapsed receipt bounds attribution even over
+    // suspend. A queued report keeps its original receipt, independent of collector delay.
+    private fun Sent.owns(orderedAge: Long, elapsedAt: Long?): Boolean {
+        val limit = REQUEST_WINDOW_MS * 1_000_000L
+        return orderedAge in 1L..limit && (elapsedAt == null || elapsedAt - elapsedNanos in 0L..limit)
+    }
+
+    internal fun modeRequested(
+        receivedNanos: Long, elapsedAt: Long? = android.os.SystemClock.elapsedRealtimeNanos(),
+    ): Boolean {
+        val sent = lastSent.get(CarControl.DRIVE_MODE.ordinal) ?: return false
+        return sent.owns(receivedNanos - sent.nanos, elapsedAt)
+    }
+
     /** Writes one `change` line: the car's report, read from CAN [canId], whose data the raw log holds as [loggedData]. */
-    fun changed(change: Change, canId: Int, loggedData: String) {
+    fun changed(
+        change: Change, canId: Int, loggedData: String, receivedAtRelMs: Long, receivedNanos: Long?,
+        elapsedAt: Long? = android.os.SystemClock.elapsedRealtimeNanos(),
+    ) {
         val c = change.control
-        val nowMs = EventLog.relMs()
-        val req = lastSent.get(c.ordinal)?.takeIf { nowMs - it.tMs in 0..REQUEST_WINDOW_MS }
+        val last = lastSent.get(c.ordinal)
+        // Receipt and submission are both on nanoTime in production. The export's wall clock may roll back.
+        val elapsed = last?.let { sent ->
+            receivedNanos?.minus(sent.nanos) ?: ((receivedAtRelMs - sent.tMs) * 1_000_000L)
+        }
+        val req = last?.takeIf { elapsed != null && it.owns(elapsed, elapsedAt) }
         EventLog.emit("change") {
             put("what", c.key).put("from", change.from).put("to", change.to).put("frame", "0x%03X".format(Locale.ROOT, canId)).put("data", loggedData)
             c.readWith()?.let { put("with", it) }
             when {
                 req != null -> put("req", req.id).put("onTarget", change.to == req.target)
                 // The first report on a connection is the state the app found, not a change anyone made
-                change.from != null -> put("likely", if (c.adapterMayActAlone()) "console-or-adapter" else "console")
+                change.from != null && (elapsed == null || elapsed > 0) -> put("likely", if (c.adapterMayActAlone()) "console-or-adapter" else "console")
             }
         }
     }
@@ -164,10 +233,12 @@ object CommandLog {
      * The app's verdict on the request that began with [tap]. `id` names its command when one went out; a request that
      * sent nothing (refused, busy in the app, no command path) has none.
      */
-    fun result(control: CarControl, tap: Long, outcome: String, detail: String? = null) {
-        val sent = lastSent.get(control.ordinal)?.takeIf { it.tap == tap }
+    @Synchronized fun result(control: CarControl, tap: Tap, outcome: String, detail: String? = null) {
+        if (pending[control.ordinal] !== tap) return
+        pending[control.ordinal] = null
+        val sent = tap.submission
         EventLog.emit("cmd.result") {
-            put("what", control.key).put("tap", tap)
+            put("what", control.key).put("tap", tap.id)
             if (sent != null) put("id", sent.id).put("ms", EventLog.relMs() - sent.tMs)
             put("outcome", outcome)
             if (detail != null) put("detail", detail)
@@ -179,16 +250,18 @@ object CommandLog {
 
     const val ABANDONED = "abandoned"   // the wait ended with no verdict: the Mode stage closed, or the tab changed
 
-    fun result(tap: Long, r: DriveCommandResult) = when (r) {
-        is DriveCommandResult.Success -> result(CarControl.DRIVE_MODE, tap, "confirmed")
-        is DriveCommandResult.Failed -> result(CarControl.DRIVE_MODE, tap, "failed", r.message)
+    fun result(tap: Tap, r: DriveCommandResult) = when (r) {
+        // Keep the existing outcome for readers. Only the observed state is confirmed (#252).
+        is DriveCommandResult.Success -> result(CarControl.DRIVE_MODE, tap, "confirmed", "Vehicle state observed, origin unknown")
+        is DriveCommandResult.Failed -> result(CarControl.DRIVE_MODE, tap,
+            if (r.uncertain) "not-confirmed" else "failed", r.message)
         is DriveCommandResult.Busy -> result(CarControl.DRIVE_MODE, tap, "busy")
         is DriveCommandResult.NoConfirmation -> result(CarControl.DRIVE_MODE, tap, "not-confirmed")
         is DriveCommandResult.LandedElsewhere -> result(CarControl.DRIVE_MODE, tap, "landed-elsewhere", r.offer.observed.label)
         is DriveCommandResult.ConnectionLost -> result(CarControl.DRIVE_MODE, tap, "connection-lost")
     }
 
-    fun result(tap: Long, o: EscCommand.Outcome) = when (o) {
+    fun result(tap: Tap, o: EscCommand.Outcome) = when (o) {
         is EscCommand.Outcome.Confirmed -> result(CarControl.ESC, tap, "confirmed", o.unanswered)
         is EscCommand.Outcome.NotConfirmed -> result(CarControl.ESC, tap, "not-confirmed", o.observed.label)
         EscCommand.Outcome.Busy -> result(CarControl.ESC, tap, "busy")
@@ -198,7 +271,7 @@ object CommandLog {
         EscCommand.Outcome.Refused -> result(CarControl.ESC, tap, "refused")
     }
 
-    fun result(tap: Long, o: StartStopCommand.Outcome) = when (o) {
+    fun result(tap: Tap, o: StartStopCommand.Outcome) = when (o) {
         is StartStopCommand.Outcome.Confirmed -> result(CarControl.START_STOP, tap, "confirmed", o.unanswered)
         is StartStopCommand.Outcome.NotConfirmed -> result(CarControl.START_STOP, tap, "not-confirmed")
         StartStopCommand.Outcome.Already -> result(CarControl.START_STOP, tap, "already")

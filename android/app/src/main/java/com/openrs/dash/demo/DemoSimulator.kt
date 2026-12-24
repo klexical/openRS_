@@ -26,7 +26,7 @@ enum class DemoLink { LIVE, LOST, RECOVERING }
 /**
  * Pure telemetry generator for demo mode. Produces the same [VehicleState] fields the CAN
  * decoders and Mode 22 parsers populate, so every screen renders through its real code path.
- * Fields with no real decoder (IPC warning lamps, manifoldChargeTempC) are left at their sentinels.
+ * IPC lamps have no decoder. IAT2 (#270) has no simulated source. Both stay at their sentinels.
  *
  * No randomness: "noise" is a sum of incommensurate sines, so the same (scenario, t) always
  * gives the same frame.
@@ -65,7 +65,7 @@ object DemoSimulator {
 
     /** Freshness tags the simulator writes — CAN-sourced THERMAL tags + every polled Mode 22 tag. */
     // Every tag CanDecoder stamps from CAN — incl. "driveMode", which drive-mode confirmation needs (demo dock)
-    val CAN_TAGS = arrayOf(com.openrs.dash.data.LaunchControl.TAG_420, com.openrs.dash.data.LaunchControl.TAG_225, "oilTempC", "ptuTempC", "boostKpa", "escStatus", "driveMode", "coolantTempC", "intakeTempC", "ambientTempC", "speedKph",
+    val CAN_TAGS = arrayOf(com.openrs.dash.data.LaunchControl.TAG_420, com.openrs.dash.data.LaunchControl.TAG_225, "oilTempC", "ptuTempC", "boostKpa", "escStatus", "driveMode", "coolantTempC", "intakeTempC", "ambientTempC", "speedKph", "fuelLevelPct",
         "rpm", "throttlePct", "accelPedalPct", "lateralG", "longitudinalG", "wheelSpeeds", "brakePressure", "steeringAngle",
         com.openrs.dash.can.CanDecoder.MODE_DETAIL_TAG, com.openrs.dash.can.CanDecoder.MODE_RESOLVED_DETAIL_TAG,
         com.openrs.dash.can.CanDecoder.MODE_DETAIL_PAIR_TAG, com.openrs.dash.can.CanDecoder.MODE_RESOLVED_PAIR_TAG,
@@ -76,7 +76,7 @@ object DemoSimulator {
         "chargeAirTempC", "catalyticTempC", "octaneAdjustRatio",
         "etcAngleActual", "etcAngleDesired", "tipActualKpa", "tipDesiredKpa", "wgdcDesired",
         "vctIntakeAngle", "vctExhaustAngle", "oilLifePct", "hpFuelRailPsi", "sparkAdvance",
-        "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "ignCorrCyl4",
+        "ignCorrCyl1", "ignCorrCyl2", "ignCorrCyl3", "pcm03EfRaw",
         "tirePressLF", "tirePressRF", "tirePressLR", "tirePressRR",
         "tireTempLF", "tireTempRF", "tireTempLR", "tireTempRR",
         "odometerKm", "batterySoc", "batteryTempC", "cabinTempC", "batteryVoltage", ChargeTarget.RUNNING_TAG,
@@ -283,8 +283,8 @@ object DemoSimulator {
         val coolant = if (hot) approach(103.0, 114.0, t, 20.0) else 91 + 2 * sin(t / 11)
         val tireLow = if (hot) approach(29.0, 24.0, t, 30.0) else 35.6 + 0.8 * (1 - exp(-t / 120))
         val tireBase = 36.0 + 1.4 * (1 - exp(-t / 120)) + 1.5 * heat
-        val kr = if (hot) doubleArrayOf(3.4 * pull, 2.6 * pull, 1.2 * pull, 4.1 * pull)
-                 else doubleArrayOf(0.6 * pull, 0.0, 0.0, 0.0)
+        val kr = if (hot) doubleArrayOf(3.4 * pull, 2.6 * pull, 1.2 * pull)
+                 else doubleArrayOf(0.6 * pull, 0.0, 0.0)
         return Model(
             rpm = rpm, speedKph = speed, throttle = throttle, brakeBar = brake,
             longG = longG, latG = latG, boostKpa = boostKpa, tipDesiredKpa = psiToKpa(targetPsi),
@@ -332,7 +332,7 @@ object DemoSimulator {
         return base.copy(
             oilC = oil, coolantC = if (coolantOut) -99.0 else 92.0,
             ptuC = 70.0, rduC = rdu, clutchC = clutch, transOilC = 58.0,
-            kr = doubleArrayOf(0.0, 0.0, 0.0, 0.0),
+            kr = doubleArrayOf(0.0, 0.0, 0.0),
         )
     }
 
@@ -370,7 +370,7 @@ object DemoSimulator {
             clutchC = approach(16.0, 30.0, t, 200.0), transOilC = approach(16.0, 32.0, t, 240.0),
             tireTempC = 19.0, tirePsi = doubleArrayOf(34.2, 34.0, 33.6, 33.7), fuelPct = 64.0,
             battV = 14.6 - 0.3 * (1 - exp(-t / 60)), battA = 4 + 16 * exp(-t / 40), battSoc = 79.0,
-            kr = doubleArrayOf(0.0, 0.0, 0.0, 0.0), ltft = 1.6, octane = 1.0,
+            kr = doubleArrayOf(0.0, 0.0, 0.0), ltft = 1.6, octane = 1.0,
             afrLeanBias = 0.0, eBrake = true,
         )
     }
@@ -421,7 +421,7 @@ object DemoSimulator {
             vctIntakeAngle = 18 + 14 * load / 100, vctExhaustAngle = 6 + 8 * load / 100,
             oilLifePct = if (obd) 68.0 else -1.0, hpFuelRailPsi = if (obd) 700 + 15 * load else -1.0,
             sparkAdvance = if (obd) timing else -99.0,
-            ignCorrCyl1 = m.kr[0], ignCorrCyl2 = m.kr[1], ignCorrCyl3 = m.kr[2], ignCorrCyl4 = m.kr[3],
+            ignCorrCyl1 = m.kr[0], ignCorrCyl2 = m.kr[1], ignCorrCyl3 = m.kr[2], pcm03EfRaw = if (obd) 0.0 else -1.0,
             tirePressLF = pressure[0], tirePressRF = pressure[1],
             tirePressLR = pressure[2], tirePressRR = pressure[3],
             tireTempLF = tireT, tireTempRF = tireT, tireTempLR = if (obd) tireT + 1 else -99.0,

@@ -12,8 +12,8 @@ import java.util.Locale
 /**
  * #509: the change since the session's first reading under each tyre on THERMAL (`ChassisPage.kt`, `tpmsDeltaText`)
  * prints in the chosen tyre unit with its unit text, through the units formatter (psi 1, bar 2, kPa 0 decimals, as the
- * pressure above it). It shows only when the change is over 0.5 psi, compared in psi whatever the unit. Readings are
- * synthetic.
+ * pressure above it). It shows only when the change is over 0.5 psi, compared in psi whatever the unit. Inputs are
+ * synthetic or anonymised pressure pairs.
  */
 class TyreDeltaTextTest {
     private val psi = UserPrefs(tireUnit = UnitIds.PSI)
@@ -58,5 +58,34 @@ class TyreDeltaTextTest {
             assertEquals(p.tireUnit, "", tpmsDeltaText(-1.0, 36.0, p))     // not yet polled
             assertEquals(p.tireUnit, "", tpmsDeltaText(0.0, 36.0, p))
         }
+    }
+
+    @Test fun `exactly half a psi stays hidden for every pair of BCM readings in either direction`() {
+        for (raw in 100..1390) {
+            val low = raw / 20.0
+            val high = (raw + 10) / 20.0
+            for (unit in all) {
+                assertEquals("$low to $high", "", tpmsDeltaText(high, low, unit))
+                assertEquals("$high to $low", "", tpmsDeltaText(low, high, unit))
+            }
+        }
+    }
+
+    @Test fun `measured 44_55 to 43_50 rounds the exact change once at display precision`() {
+        // Two different sources on one wheel. This is a reading change, not evidence of a leak.
+        assertEquals("▼ -1.1 psi", tpmsDeltaText(43.5, 44.55, psi))
+        assertEquals("▲ +1.1 psi", tpmsDeltaText(44.55, 43.5, psi))
+        assertEquals("▼ -0.07 bar", tpmsDeltaText(43.5, 44.55, bar))
+        assertEquals("▼ -7 kPa", tpmsDeltaText(43.5, 44.55, kpa))
+    }
+
+    @Test fun `the next sensor step over half a psi stays visible without quantising other inputs`() {
+        for (raw in 100..1389) {
+            val low = raw / 20.0
+            val high = (raw + 11) / 20.0
+            assertEquals("$low to $high", "▲ +0.6 psi", tpmsDeltaText(high, low, psi))
+            assertEquals("$high to $low", "▼ -0.6 psi", tpmsDeltaText(low, high, psi))
+        }
+        assertEquals("▲ +0.5 psi", tpmsDeltaText(Math.nextUp(36.5), 36.0, psi))
     }
 }

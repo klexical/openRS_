@@ -1,0 +1,1 @@
+- **Late firmware replies** — The app checks up to three more times if the first checks go unanswered. Controls stay unavailable until the adapter returns a recognized version. (addresses [#220](https://github.com/klexical/openRS_/issues/220))

@@ -10,27 +10,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
-import org.junit.Ignore
 import org.junit.Test
 
 /**
  * rc.8 "slcan-integrity" (#251) — SYNTHETIC replay through production code ([ReplayRun]: SlcanConnection → SlcanParser →
  * LinkSession / CanDecoder → peaks). The framing reds (trailing characters, spliced line) are fixed by the strict parser
- * (rc.8 reliability pass); the well-formed outlier stays @Ignore'd under the owner's decision ([OUTLIER_POLICY]).
+ * in the framing pass. Keep a well-formed extreme visible but do not record it from one frame.
  * Agreed framing rule: a data payload of exactly DLC×2 hex characters (DLC×2 + 4 only on a connection detected as
  * timestamped, `SlcanFraming`); DLC 0 parses but can't feed a decoder that needs bytes.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SlcanIntegrityReplayTest {
-    private companion object {
-        /**
-         * Not a framing defect: the frame is well-formed (0xFFFF × 0.01 = 655.35 km/h), and such a value still sets a peak.
-         * The owner's decision is to leave that as it is (#251), so this test describes behaviour the app does not have:
-         * it stays skipped, isolated from the deterministic framing fix. No physical limit is invented here.
-         */
-        const val OUTLIER_POLICY = "#251 outlier policy: reproduced; owner decision = leave, well-formed frames are not filtered"
-    }
-
     @Before fun session() { DiagnosticLogger.sessionStart("test", 0, prefs = null) }
 
     private fun TestScope.replay(vararg fixtures: String): ReplayRun =
@@ -68,7 +58,7 @@ class SlcanIntegrityReplayTest {
         assertEquals("peak from the spliced line's 195 °C", 70.0, vs.session.peakOilTempC, 0.0)
     }
 
-    @Ignore(OUTLIER_POLICY) @Test fun `one impossible well-formed speed frame does not set the session peak`() = runTest {
+    @Test fun `one impossible well-formed speed frame does not set the session peak`() = runTest {
         val vs = replay("at-rest-baseline.txt", "slcan-outlier-speed.txt").state.value
         assertEquals(0.0, vs.speedKph, 0.0)
         assertEquals("peak speed from one 655 km/h frame at rest", 0.0, vs.session.peakSpeedKph, 0.0)

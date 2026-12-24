@@ -15,11 +15,22 @@ class KnockSessionLogTest {
 
     private val sessionStart = 50_000L
 
+    @Test fun disconnectedOrExpiredRpmCannotStartAPull() {
+        for (stamp in 51_000L..55_000L step 500L) {
+            KnockSessionLog.onState(vs(0.0, stamp).markFresh("rpm", now = stamp - 2001), stamp)
+        }
+        assertEquals(0, KnockSessionLog.pulls.value.total)
+        for (stamp in 56_000L..60_000L step 500L) {
+            KnockSessionLog.onState(vs(0.0, stamp).copy(isConnected = false), stamp)
+        }
+        assertEquals(0, KnockSessionLog.pulls.value.total)
+    }
+
     @Before fun setUp() = KnockSessionLog.reset(sessionStart)
 
     private fun vs(kr1: Double, stamp: Long, rpm: Double = 5000.0, throttle: Double = 100.0) = VehicleState(
-        rpm = rpm, throttlePct = throttle, throttleHasSource = true, ignCorrCyl1 = kr1,
-        fieldLastUpdateMs = mapOf(KnockCapture.KR_TAGS[0] to stamp)
+        isConnected = true, rpm = rpm, throttlePct = throttle, throttleHasSource = true, ignCorrCyl1 = kr1,
+        fieldLastUpdateMs = mapOf("rpm" to stamp, KnockCapture.KR_TAGS[0] to stamp)
     )
 
     @Test

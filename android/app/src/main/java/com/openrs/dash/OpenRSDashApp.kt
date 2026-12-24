@@ -113,7 +113,7 @@ class OpenRSDashApp : Application() {
         // #252: an event line carries the recorder's own position while a drive is being recorded, and none otherwise
         // Read on the frame thread: never the call that builds the recorder
         com.openrs.dash.diagnostics.EventLog.position = {
-            if (recorderHolder.isInitialized()) driveRecorder.freshFix()?.let { it.latitude to it.longitude } else null
+            if (recorderHolder.isInitialized()) driveRecorder.logPosition() else null
         }
         // The start-stop tile's totals (stops counted, engine stops read in them) outlive the process
         com.openrs.dash.data.AutoStopRecord.load = { com.openrs.dash.ui.AppSettings.autoStopTotals(this) }

@@ -3,6 +3,7 @@ package com.openrs.dash
 import android.Manifest
 import android.app.Application
 import android.location.Location
+import android.os.SystemClock
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.openrs.dash.data.DriveBookmarkEntity
@@ -29,6 +30,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -78,7 +81,7 @@ class ObserverNoteEvidenceTest {
     }
 
     private fun start(fixes: Int): Long {
-        appVs.showForTest(VehicleState(isConnected = true, speedKph = 62.0, rpm = 2_400.0))
+        appVs.showForTest(VehicleState(isConnected = true, speedKph = 62.0, rpm = 2_400.0).markFresh("rpm", "speedKph"))
         rec.startDrive()
         check(waitUntil { rec.driveState.value.let { it.isRecording && it.driveId > 0 } && gps.opened.get() > 0 }) { "drive did not start" }
         repeat(fixes) { i ->
@@ -139,6 +142,23 @@ class ObserverNoteEvidenceTest {
         assertTrue(stored, stored.startsWith("café") && stored.length == 60)
     }
 
+    @Test fun alreadyExpiredMotionStaysUnknownEvenWhenAFreshFrameArrivesWhileTyping() {
+        val id = start(fixes = 1)
+        val old = appVs.readings.value.markFresh("rpm", "speedKph")
+        val elapsed = SystemClock.elapsedRealtimeNanos()
+        appVs.showForTest(old.copy(controlReceipts = old.controlReceipts.copy(
+            speedElapsedNanos = elapsed, rpmElapsedNanos = elapsed,
+        )))
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(3))
+        val form = noteForm().also { it.open() }
+        appVs.showForTest(old.copy(rpm = 800.0, speedKph = 0.0).markFresh("rpm", "speedKph"))
+        form.save("Waiting")
+        assertTrue(waitUntil { dao.getBookmarks(id).size == 1 })
+        val mark = dao.getBookmarks(id).single()
+        assertEquals(-1, mark.rpm)
+        assertEquals(-1.0, mark.speedKph, 0.0)
+    }
+
     // ── Stamped when asked for (the long-press), not when saved ────────────────────────────────────────────────
 
     /** TRIP's own wiring: the form state over the real recorder, as TripPage builds it. */
@@ -146,13 +166,19 @@ class ObserverNoteEvidenceTest {
 
     @Test fun `a note typed in the form carries the moment the form opened - time, place and readings - not the save`() {
         val id = start(fixes = 1)                                           // fix 0: lat 10.0, 2,400 rpm
+        val opening = appVs.readings.value.markFresh("rpm", "speedKph")
+        val elapsed = SystemClock.elapsedRealtimeNanos()
+        appVs.showForTest(opening.copy(controlReceipts = opening.controlReceipts.copy(
+            speedElapsedNanos = elapsed, rpmElapsedNanos = elapsed,
+        )))
         val form = noteForm()
         val before = System.currentTimeMillis()
         form.open()                                                         // the long-press
         val after = System.currentTimeMillis()
         assertTrue(form.isOpen)
 
-        Thread.sleep(120)                                                   // the driver types; the car moves on
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(3))                 // both CAN readings expire while typing
+        Thread.sleep(120)                                                   // also advance the diagnostic timeline
         DiagnosticLogger.event("STATE", "something later")
         appVs.showForTest(appVs.readings.value.copy(rpm = 5_100.0, speedKph = 99.0))
         val n = rec.driveState.value.totalPointCount
@@ -237,6 +263,15 @@ class ObserverNoteEvidenceTest {
         assertEquals("the fields older readers use are unchanged",
             listOf(1_012_500L, "Cluster showed SPORT", 62.0, 2400),
             listOf(first.getLong("timestamp"), first.getString("label"), first.getDouble("speedKph"), first.getInt("rpm")))
+    }
+
+    @Test fun `a missing bookmark reading stays unknown and a measured zero survives`() {
+        val missing = DriveBookmarkEntity(driveId = 1, timestamp = 1_012_500, lat = 10.0, lng = 20.0, speedKph = -1.0, rpm = -1)
+        val rows = profile(missing, missing.copy(speedKph = 0.0, rpm = 0)).getJSONArray("bookmarks")
+        for (k in listOf("speedKph", "rpm")) {
+            assertTrue(rows.getJSONObject(0).has(k) && rows.getJSONObject(0).isNull(k))
+            assertEquals(0.0, rows.getJSONObject(1).getDouble(k), 0.0)
+        }
     }
 
     @Test fun `a drive without bookmarks exports no bookmarks key, as before`() {

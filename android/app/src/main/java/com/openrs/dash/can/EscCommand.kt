@@ -74,7 +74,7 @@ object EscCommand {
         target: EscStatus,
         state: () -> VehicleState,
         connectionId: () -> Int = { com.openrs.dash.service.CanDataService.link.connectionEpoch },
-        clock: () -> Long = System::currentTimeMillis,
+        clock: (() -> Long)? = null,
     ): Outcome {
         if (api == null) return Outcome.Unsupported
         // Owner decision (REQ-rc8-esc-owner-wording): nothing is sent for an unknown target, or while the car's state is
@@ -84,12 +84,26 @@ object EscCommand {
         if (!inFlight.compareAndSet(false, true)) return Outcome.Busy
         try {
             // #720: any wait inside the sender happens here, before the starting state and the request time are read
-            api.readyToSend()
-            val from = state().escStatus
-            if (!from.isKnown) return Outcome.Refused
             val link = connectionId()
-            val requestedAt = clock()
-            val result = api.setEscMode(mode)
+            api.readyToSend()
+            if (connectionId() != link) return Outcome.ConnectionLost
+            var from = state().escStatus
+            if (!from.isKnown) return Outcome.Refused
+            // Live reports and the timeout use monotonic time. Direct inputs without transport
+            // receipts use the same clock as their field stamps (wall time or an injected clock).
+            var requestedAt = clock?.invoke() ?: System.currentTimeMillis()
+            var submitted = System.nanoTime()
+            var request = CommandTimer(clock)
+            val result = if (api is LoggedCommandSender) api.setEscMode(mode, onWrite = {
+                submitted = it
+                request = CommandTimer(clock)
+                requestedAt = clock?.invoke() ?: System.currentTimeMillis()
+            }) {
+                from = state().escStatus
+                from.isKnown && connectionId() == link
+            } else api.setEscMode(mode)
+            if (!from.isKnown) return Outcome.Refused
+            if (connectionId() != link) return Outcome.ConnectionLost
             var unanswered: String? = null
             result.exceptionOrNull()?.let { e ->
                 if (e is BusyException) return Outcome.Busy
@@ -98,15 +112,19 @@ object EscCommand {
                 unanswered = text
             }
             // An unanswered request's window starts when its failure came back: the adapter may have started then at the latest
-            val window = windowMs(from, target) + if (unanswered != null) clock() - requestedAt else 0L
+            val window = windowMs(from, target)
+            val watch = if (unanswered != null) CommandTimer(clock) else request
             while (true) {
                 val vs = state()
-                val elapsed = clock() - requestedAt
+                val elapsed = watch.ms()
                 if (!vs.isConnected || connectionId() != link) return Outcome.ConnectionLost
                 val last = vs.fieldLastUpdateMs[CanDecoder.ESC_FRAME_TAG]
                 val prev = vs.fieldLastUpdateMs[CanDecoder.ESC_FRAME_PREV_TAG]
-                if (vs.escStatus == target && last != null && prev != null && last > requestedAt && prev > requestedAt) {
-                    return Outcome.Confirmed(elapsed, unanswered)
+                val fresh = vs.controlReceipts.takeIf { it.esc != null }?.let { r ->
+                    r.esc != null && r.previousEsc != null && r.esc - submitted > 0L && r.previousEsc - submitted > 0L
+                } ?: (last != null && prev != null && last > requestedAt && prev > requestedAt)
+                if (elapsed <= window && vs.escStatus == target && fresh) {
+                    return Outcome.Confirmed(request.ms(), unanswered)
                 }
                 if (elapsed >= window) return unanswered?.let { Outcome.Failed(it) } ?: Outcome.NotConfirmed(vs.escStatus, elapsed)
                 delay(POLL_MS)

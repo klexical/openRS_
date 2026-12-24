@@ -73,7 +73,7 @@ object AppSettings {
     const val KEY_TIRE_WARN_PSI = "tire_warn_psi"   // Warn (getting low) threshold
     const val DEFAULT_TIRE_WARN_PSI = 34f
     const val KEY_TIRE_HIGH_PSI = "tire_high_psi"   // Over-inflated threshold
-    const val DEFAULT_TIRE_HIGH_PSI = 50f            // Ford track max (cold)
+    const val DEFAULT_TIRE_HIGH_PSI = 50f            // Cold track-use ceiling, see TPMS in android/docs/pid-reference.md
 
     // ── Display ─────────────────────────────────────────────────────────────
     const val KEY_SCREEN_ON = "screen_on"

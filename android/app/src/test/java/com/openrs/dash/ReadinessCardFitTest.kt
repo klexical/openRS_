@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.TextLayoutResult
 import android.view.View
 import android.view.ViewGroup
+import com.openrs.dash.data.ThermalPredictor.ClimbTrend
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.Accent
 import com.openrs.dash.ui.Bg
@@ -26,9 +27,11 @@ import com.openrs.dash.ui.ReadinessCard
 import com.openrs.dash.ui.Surf
 import com.openrs.dash.ui.ThermalLimits
 import com.openrs.dash.ui.ThermalReadinessEngine
+import com.openrs.dash.ui.ThermalSensor
 import com.openrs.dash.ui.ThermalState
 import com.openrs.dash.ui.Tokens
 import com.openrs.dash.ui.UserPrefs
+import com.openrs.dash.ui.reason
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -76,22 +79,27 @@ class ReadinessCardFitTest {
     private fun composeRoot(v: View): ViewRootForTest? = v as? ViewRootForTest
         ?: (v as? ViewGroup)?.let { g -> (0 until g.childCount).firstNotNullOfOrNull { composeRoot(g.getChildAt(it)) } }
 
-    /** Oil and PTU over the STREET critical limits, fresh: TEMP CRITICAL, "Oil and PTU above critical limit". */
-    private fun overheating(p: UserPrefs) = ThermalReadinessEngine().evaluate(
+    /** Fresh oil and PTU above critical, or the single coolant alert seen at 115°C with a live rate. */
+    private fun overheating(p: UserPrefs, risingCoolant: Boolean) = ThermalReadinessEngine().evaluate(
         VehicleState(
-            isConnected = true, oilTempC = 150.0, coolantTempC = 95.0, ptuTempC = 160.0, rduTempC = 60.0,
+            isConnected = true, oilTempC = if (risingCoolant) 90.0 else 150.0,
+            coolantTempC = if (risingCoolant) 115.0 else 95.0,
+            ptuTempC = if (risingCoolant) 60.0 else 160.0, rduTempC = 60.0,
             fieldLastUpdateMs = listOf("oilTempC", "coolantTempC", "ptuTempC", "rduTempC").associateWith { T0 - 500L },
         ),
         ThermalLimits.from(p), T0, 1_000L,
     ).also { check(it.state == ThermalState.OVERHEATING) { "expected TEMP CRITICAL, got ${it.state}" } }
 
-    private fun problems(fontScale: Float, custom: Boolean): List<String> {
+    private fun problems(fontScale: Float, custom: Boolean, risingUnit: String? = null): List<String> {
         RuntimeEnvironment.setFontScale(fontScale)
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
-        val base = UserPrefs()
+        val base = if (risingUnit == null) UserPrefs() else UserPrefs(tempUnit = risingUnit)
         val p = if (custom) base.copy(customThermal = base.thermalProfile) else base
-        val verdict = overheating(p)
+        val heat = overheating(p, risingUnit != null)
+        val verdict = if (risingUnit == null) heat else heat.copy(sensors = heat.sensors.map { r ->
+            if (r.sensor == ThermalSensor.COOLANT) r.copy(trend = ClimbTrend.RISING, rateCPerMin = 6.6) else r
+        })
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent {
             MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Surf, primary = Accent)) {
@@ -103,11 +111,20 @@ class ReadinessCardFitTest {
         }
         try {
             idle(60)
-            val case = "font $fontScale${if (custom) " +CUSTOM" else ""}"
+            val case = "font $fontScale${if (custom) " +CUSTOM" else ""}${risingUnit?.let { " $it" }.orEmpty()}"
             val density = controller.get().resources.displayMetrics.density
             val root = composeRoot(controller.get().window.decorView)!!.semanticsOwner.unmergedRootSemanticsNode
             val all = nodes(root).filter { it.layoutInfo.isPlaced }
             val out = mutableListOf<String>()
+            // Accessibility still contains the complete sentence when Text draws an ellipsis over the rate unit.
+            val reason = verdict.reason(p)
+            if (risingUnit != null) check(reason.endsWith("${p.tempLabel}/min")) { reason }
+            val layouts = mutableListOf<TextLayoutResult>()
+            all.single { textOf(it) == reason }.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+            val result = layouts.single()
+            if (result.multiParagraph.didExceedMaxLines || (0 until result.lineCount).any { result.isLineEllipsized(it) }) {
+                out += "[$case] incomplete warning '$reason'"
+            }
             val label = all.firstOrNull { textOf(it) == "CHECKLIST" }
             if (label == null) out += "[$case] CHECKLIST not found"
             label?.let { n ->
@@ -147,6 +164,11 @@ class ReadinessCardFitTest {
 
     @Test fun `readiness card keeps CHECKLIST one line and the chips one row - 360 dp, font 1_0 1_3 2_0`() {
         val out = SCALES.flatMap { fs -> listOf(false, true).flatMap { problems(fs, it) } }
+        assertEquals(emptyList<String>(), out)
+    }
+
+    @Test fun `critical coolant reason shows the complete rate in both units at 360 dp and double text size`() {
+        val out = listOf("C", "F").flatMap { unit -> listOf(false, true).flatMap { problems(2f, it, unit) } }
         assertEquals(emptyList<String>(), out)
     }
 }

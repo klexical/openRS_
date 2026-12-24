@@ -1,0 +1,1 @@
+- **Throttle angle checks both bytes** — Malformed or out-of-range replies leave the last valid angle unchanged. The diagnostic summary shows the age of each angle in degrees. ([#206](https://github.com/klexical/openRS_/issues/206))

@@ -4,7 +4,10 @@ import com.openrs.dash.can.IsoTpBuffer
 import com.openrs.dash.can.ObdConstants
 import com.openrs.dash.can.SlcanConnection
 import com.openrs.dash.can.SlcanTransport
+import com.openrs.dash.can.WriteOutcome
+import com.openrs.dash.data.DtcResult
 import com.openrs.dash.data.DtcScanResult
+import com.openrs.dash.data.DtcStatus
 import com.openrs.dash.data.ModuleScanStatus
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.diagnostics.DiagnosticLogger
@@ -380,6 +383,12 @@ class IsoTpCoverageTest {
         fun paced(l: List<String>, gapMs: Long = 2L) { scope.launch { for (x in l) { delay(gapMs); rx.trySend(x) } } }
         override suspend fun open() = Unit
         override suspend fun readLine(): String? = rx.receiveCatching().getOrNull()
+        var beforeDiagnostic: suspend (String) -> Unit = {}
+        override suspend fun writeDiagnostic(frame: String, beforeSubmit: () -> Unit): WriteOutcome {
+            beforeDiagnostic(frame)
+            beforeSubmit()
+            return write(frame)
+        }
         override suspend fun writeLine(frame: String) { writes += frame; onWrite(this, frame) }
         override fun close() { rx.close() }
         override val label = "scripted"
@@ -388,12 +397,17 @@ class IsoTpCoverageTest {
 
     private class Link(val conn: SlcanConnection, val bus: Bus, var state: VehicleState)
 
-    private fun TestScope.link(bus: Bus, state: VehicleState = VehicleState(), rpm: Double = 0.0): Link {
+    private fun TestScope.link(
+        bus: Bus, state: VehicleState = VehicleState(), rpm: Double = 0.0,
+        ordinary: suspend (Int, ByteArray, Long) -> Unit = { _, _, _ -> },
+    ): Link {
         val out = Link(SlcanConnection(
             transportFactory = { bus }, maxRetries = 1, rpmProvider = { rpm },
             ioDispatcher = StandardTestDispatcher(testScheduler), debugSink = {}, clock = { testScheduler.currentTime },
         ), bus, state)
-        backgroundScope.launch { out.conn.connectHybrid({ out.state = it }, { out.state }).collect {} }
+        backgroundScope.launch {
+            out.conn.connectHybrid({ out.state = it }, { out.state }).collect { ordinary(it.id, it.data, it.atRelMs) }
+        }
         advanceTimeBy(100L)                                      // the handshake is over; BCM polling starts at 5 s
         return out
     }
@@ -411,7 +425,7 @@ class IsoTpCoverageTest {
 
     private fun TestScope.bcm(l: Link, vararg line: String) { l.bus.rx(*line); runCurrent() }
 
-    @Test fun `BCM path - control - a 0x280B reply updates the tyre exactly, one flow control`() = runTest {
+    @Test fun `BCM path - control - a 0x280B reply updates only the temperature, one flow control`() = runTest {
         val l = link(Bus(backgroundScope), tpmsState())
         val f = lines(0x72E, segment(tpmsPayload(pressure = 660, tempRaw = 65)))
         bcm(l, f[0])
@@ -419,18 +433,22 @@ class IsoTpCoverageTest {
         assertEquals("nothing before the last frame", -99.0, l.state.tireTempLF, 0.0)
         bcm(l, f[1])
         assertEquals(25.0, l.state.tireTempLF, 0.0)
-        assertEquals(33.0, l.state.tirePressLF, 0.0)
+        assertEquals(-1.0, l.state.tirePressLF, 0.0)
     }
 
-    @Test fun `BCM path - a reply across the wrap updates only at its last frame`() = runTest {
+    @Test fun `BCM path - an extended reply across the wrap is refused only after its last frame`() = runTest {
         val l = link(Bus(backgroundScope), tpmsState())
         val f = lines(0x72E, segment(tpmsPayload(660, 65, tail = 190)))
         assertTrue(f.size > 17)
         bcm(l, *f.dropLast(1).toTypedArray())
         assertEquals(-99.0, l.state.tireTempLF, 0.0)
+        assertEquals(0, DiagnosticLogger.linkIntegrity.refusedReplies)
         bcm(l, f.last())
-        assertEquals(25.0, l.state.tireTempLF, 0.0)
+        assertEquals(1, DiagnosticLogger.linkIntegrity.refusedReplies)
+        assertEquals(-99.0, l.state.tireTempLF, 0.0)
         assertEquals(1, l.bus.flowControls(0x726))
+        bcm(l, *lines(0x72E, segment(tpmsPayload(660, 65))).toTypedArray())
+        assertEquals(25.0, l.state.tireTempLF, 0.0)
     }
 
     @Test fun `BCM path - a discontinuity mid reply or at the wrap updates nothing, and the module's next reply decodes`() = runTest {
@@ -445,7 +463,7 @@ class IsoTpCoverageTest {
         assertEquals("the partial reply's bytes never reached a decoder", -1.0, l.state.tirePressLF, 0.0)
         bcm(l, *lines(0x72E, segment(tpmsPayload(700, 70))).toTypedArray())
         assertEquals(30.0, l.state.tireTempLF, 0.0)
-        assertEquals(35.0, l.state.tirePressLF, 0.0)
+        assertEquals(-1.0, l.state.tirePressLF, 0.0)
         assertEquals(3, l.bus.flowControls(0x726))
     }
 
@@ -507,13 +525,12 @@ class IsoTpCoverageTest {
 
     @Test fun `BCM path - other IDs interleaved between its frames don't disturb the reply, and decode themselves`() = runTest {
         val l = link(Bus(backgroundScope), tpmsState())
-        val f = lines(0x72E, segment(tpmsPayload(660, 65, tail = 14)))
+        val f = lines(0x72E, segment(tpmsPayload(660, 65)))
         bcm(l, f[0],
             line(0x70B, bytes(0x04, 0x62, 0x1E, 0x8A, 100, 0, 0, 0)),   // RDU temp 60 °C
-            f[1],
             line(0x090, bytes(0, 0, 0xC1, 0xFF, 0x61, 0x7D, 0, 0)),
             line(0x7E8, bytes(0x05, 0x62, 0x03, 0x3E, 0x40, 0x00, 0, 0)),
-            f[2], f[3])
+            f[1])
         assertEquals(25.0, l.state.tireTempLF, 0.0)
         assertEquals(60.0, l.state.rduTempC, 0.0)
         assertEquals(128.0, l.state.tipActualKpa, 0.0)
@@ -695,9 +712,9 @@ class IsoTpCoverageTest {
         assertTrue(r.codes.isEmpty())
     }
 
-    // ── assembleIsotpResponse (DTC clear, freeze frames) ─────────────────────
+    // ── ISO-TP assembly (DTC clear, freeze frames) ─────────────────────
 
-    private fun isFreezeIdRequest(frame: String) = frame.length >= 13 && frame.substring(5, 13) == "031904FF"
+    private fun isFreezeIdRequest(frame: String) = frame.length >= 13 && frame.substring(5, 13) == "02190300"
     private fun isClearRequest(frame: String) = frame.length >= 15 && frame.substring(5, 15) == "0414FFFFFF"
 
     private fun freezeBus(scope: CoroutineScope, script: List<String>) =
@@ -706,9 +723,103 @@ class IsoTpCoverageTest {
     private fun clearBus(scope: CoroutineScope, script: List<String>) =
         Bus(scope) { b, frame -> if (isClearRequest(frame)) b.paced(script) }
 
-    /** 59 04 + [n] records of DTC high, mid, low + record number. */
+    /** 59 03 + [n] records of DTC high, mid, low + record number. */
     private fun snapshotReply(n: Int, salt: Int = 0): ByteArray =
-        (0 until n).fold(bytes(0x59, 0x04)) { acc, i -> acc + bytes(0x01 + salt, i and 0xFF, 0x00, 0x01) }
+        (0 until n).fold(bytes(0x59, 0x03)) { acc, i -> acc + bytes(0x01 + salt, i and 0xFF, 0x00, 0x01) }
+
+    @Test fun `snapshot identification requires whole tuples and drops placeholders duplicates and wildcards`() {
+        val id = bytes(0x59, 3, 1, 0x23, 0x81, 0)
+        val tuple = id.drop(2).toByteArray()
+        for (invalid in listOf(bytes(), bytes(0x59), bytes(0x59, 4) + tuple, bytes(0x7F, 3) + tuple, id + bytes(0))) {
+            assertTrue(FreezeFrameParser.parseSnapshotIdentification(invalid).isEmpty())
+        }
+        val ids = id + tuple + bytes(0, 0, 0, 0, 1, 0x23, 0x81, 0xFF)
+        val (dtc, record) = FreezeFrameParser.parseSnapshotIdentification(ids).single()
+        assertArrayEquals(bytes(1, 0x23, 0x81), dtc)
+        assertEquals(0, record)
+    }
+
+    @Test fun `snapshot requires matching service full fault and record and a possible count`() {
+        val dtc = bytes(1, 0x23, 0x81)
+        val reply = bytes(0x59, 4) + dtc + bytes(0xAF, 0x80, 2, 0xFA, 1, 0, 0xF4, 5, 0x7C)
+        for (length in reply.indices) assertNull(FreezeFrameParser.parseRecord(dtc, 128, reply.copyOf(length)))
+        for (i in listOf(0, 1, 2, 3, 4, 6, 7)) {
+            assertNull(FreezeFrameParser.parseRecord(dtc, 128, reply.copyOf().also { it[i] = 0 }))
+        }
+        assertNull(FreezeFrameParser.parseRecord(dtc, 128, reply.copyOf().also { it[1] = 5 }))
+        val raw = reply.copyOf()
+        val frame = requireNotNull(FreezeFrameParser.parseRecord(dtc, 128, reply))
+        reply.fill(0)
+        frame.rawResponse().fill(0)
+        assertArrayEquals(raw, frame.rawResponse())
+    }
+
+    @Test fun `snapshot reads by full fault once and keeps only the first matching record opaque`() = runTest {
+        val identify = bytes(0x59, 3, 1, 0x23, 0x81, 1, 1, 0x23, 0x81, 2, 1, 0x23, 0x81, 3)
+        val body = bytes(0xF4, 4, 0x80, 0xF4, 5, 0x7C, 0xF4, 6, 0x80)
+        val reply = bytes(0x59, 4, 1, 0x23, 0x81, 0xAF, 2, 3) + body
+        val bus = Bus(backgroundScope) { b, frame ->
+            when (frame.trim()) {
+                "t7E080219030000000000" -> b.paced(lines(0x7E8, segment(identify)))
+                // First reply echoes a different record. Only the second request can accept it.
+                "t7E080619040123810100", "t7E080619040123810200" -> b.paced(lines(0x7E8, segment(reply)))
+            }
+        }
+        val conn = link(bus).conn
+        val code = DtcResult("PCM", "P0123", "", DtcStatus.ACTIVE, failureType = 0x81)
+        val result = DtcScanner.fetchFreezeFrames(conn, listOf(code.copy(module = "ABS"), code.copy(failureType = null),
+            code.copy(failureType = 1), code), conn.frameAttempt)
+        assertTrue(result.take(3).all { it.freezeFrame == null })
+        val frame = requireNotNull(result.last().freezeFrame)
+        assertEquals(2, frame.recordNumber)
+        assertArrayEquals(reply, frame.rawResponse())
+        assertEquals(2, bus.writes.count { it.startsWith("t7E08061904") })
+        assertEquals(3, bus.flowControls(0x7E0))
+        assertNull(conn.performFreezeFrameRead(pcmSpec, bytes(1, 2), 1))
+        assertNull(conn.performFreezeFrameRead(pcmSpec, bytes(1, 2, 3), 0xFF))
+        val stale = result.last().copy(failureType = null)
+        assertNull(DtcScanner.fetchFreezeFrames(conn, listOf(stale), conn.frameAttempt).single().freezeFrame)
+    }
+
+    @Test fun `snapshot ignores data received before submission and waits for pending on both requests`() = runTest {
+        val pending = line(0x7E8, bytes(3, 0x7F, 0x19, 0x78))
+        val id = snapshotReply(2)
+        val dtc = bytes(1, 0, 0)
+        val reply = bytes(0x59, 4) + dtc + bytes(8, 1, 1, 0xF4, 5, 0x7C)
+        val bus = Bus(backgroundScope) { b, frame ->
+            val data = when {
+                isFreezeIdRequest(frame) -> id
+                frame.startsWith("t7E08061904") -> reply
+                else -> return@Bus
+            }
+            b.paced(listOf(pending))
+            backgroundScope.launch { delay(3_100); b.paced(lines(0x7E8, segment(data))) }
+        }
+        bus.beforeDiagnostic = { frame ->
+            if (isFreezeIdRequest(frame) || frame.startsWith("t7E08061904")) {
+                val stale = if (isFreezeIdRequest(frame)) snapshotReply(3) else reply.copyOf().also { it[10] = 0 }
+                bus.paced(lines(0x7E8, segment(stale)))
+                delay(30)
+            }
+        }
+        val conn = link(bus).conn
+        assertArrayEquals(id, conn.performFreezeFrameIdentification(pcmSpec))
+        assertArrayEquals(reply, conn.performFreezeFrameRead(pcmSpec, dtc, 1))
+        assertEquals(2, bus.flowControls(0x7E0))
+    }
+
+    @Test fun `snapshot never writes on a replacement attempt or waits indefinitely for pending`() = runTest {
+        val pending = line(0x7E8, bytes(3, 0x7F, 0x19, 0x78))
+        val bus = freezeBus(backgroundScope, listOf(pending))
+        val conn = link(bus).conn
+        val old = conn.frameAttempt - 1
+        assertNull(conn.performFreezeFrameIdentification(pcmSpec, old))
+        assertNull(conn.performFreezeFrameRead(pcmSpec, bytes(1, 0, 0), 1, old))
+        assertTrue(bus.writes.none { isFreezeIdRequest(it) || it.startsWith("t7E08061904") })
+        val start = testScheduler.currentTime
+        assertNull(conn.performFreezeFrameIdentification(pcmSpec))
+        assertTrue(testScheduler.currentTime - start in 5_000L..12_000L)
+    }
 
     @Test fun `freeze id - a reply across the wrap with padding and other IDs interleaved is byte exact`() = runTest {
         val payload = snapshotReply(30)                          // 122 bytes
@@ -756,9 +867,9 @@ class IsoTpCoverageTest {
 
     @Test fun `freeze id - an SF during a partial reply is the answer`() = runTest {
         val old = lines(0x7E8, segment(snapshotReply(10)))
-        val sf = line(0x7E8, bytes(0x06, 0x59, 0x04, 0x01, 0x00, 0x00, 0x01, 0x00))
+        val sf = line(0x7E8, bytes(0x06, 0x59, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00))
         val l = link(freezeBus(backgroundScope, old.take(2) + sf))
-        assertEquals(listOf(0x59, 0x04, 0x01, 0x00, 0x00, 0x01), ints(l.conn.performFreezeFrameIdentification(pcmSpec)!!))
+        assertEquals(listOf(0x59, 0x03, 0x01, 0x00, 0x00, 0x01), ints(l.conn.performFreezeFrameIdentification(pcmSpec)!!))
     }
 
     @Test fun `freeze id - FF lengths 0 and 5 and a truncated FF get no flow control and return nothing`() = runTest {
@@ -975,7 +1086,7 @@ class IsoTpCoverageTest {
         val l = link(freezeBus(backgroundScope, old.take(2) + lines(0x7E8, segment(newPayload))))
         assertArrayEquals(newPayload, l.conn.performFreezeFrameIdentification(pcmSpec))
         assertEquals(1, refused)
-        val sf = line(0x7E8, bytes(0x06, 0x59, 0x04, 0x01, 0x00, 0x00, 0x01, 0x00))
+        val sf = line(0x7E8, bytes(0x06, 0x59, 0x03, 0x01, 0x00, 0x00, 0x01, 0x00))
         val l2 = link(freezeBus(backgroundScope, old.take(2) + sf))
         assertEquals(6, l2.conn.performFreezeFrameIdentification(pcmSpec)!!.size)
         assertEquals(2, refused)
@@ -988,8 +1099,121 @@ class IsoTpCoverageTest {
         assertEquals(0, refused)
     }
 
+    @Test fun recordOneTimeoutAndLateReplyCannotConsumeRecordTwo() = runTest {
+        val records = bytes(0x59, 3, 1, 0x23, 0x81, 1, 1, 0x23, 0x81, 2)
+        val current = bytes(0x59, 4, 1, 0x23, 0x81, 9, 2, 1, 0xF4, 5, 0x7C)
+        val delayed = current.copyOf().also { it[6] = 1 }
+        val bus = Bus(backgroundScope) { b, frame ->
+            when (frame.trim()) {
+                "t7E080219030000000000" -> b.paced(lines(0x7E8, segment(records)))
+                "t7E080619040123810200" -> b.paced(lines(0x7E8, segment(delayed) + segment(current)))
+            }
+        }
+        val conn = link(bus).conn
+        val code = DtcResult("PCM", "P0123", "", DtcStatus.ACTIVE, failureType = 0x81)
+        val result = DtcScanner.fetchFreezeFrames(conn, listOf(code), conn.frameAttempt).single()
+        assertEquals(2, bus.writes.count { it.startsWith("t7E08061904") })
+        assertEquals(2, result.freezeFrame?.recordNumber)
+        assertArrayEquals(current, result.freezeFrame!!.rawResponse())
+    }
+
+    @Test fun otherFaultOrSubfunctionCannotCloseTheRecordWindow() = runTest {
+        val fault = bytes(1, 0x23, 0x81)
+        val current = bytes(0x59, 4) + fault + bytes(9, 128, 1, 0xF4, 5, 0x7C)
+        val replies = (2..4).map { i -> current.copyOf().also { it[i] = 0 } } + current
+        val bus = Bus(backgroundScope) { b, frame ->
+            if (frame.startsWith("t7E08061904")) {
+                b.paced(listOf("t7E880659030123810100") + replies.flatMap { lines(0x7E8, segment(it)) })
+            }
+        }
+        assertArrayEquals(current, link(bus).conn.performFreezeFrameRead(pcmSpec, fault, 128))
+        assertEquals(4, bus.flowControls(0x7E0))
+    }
+
+    @Test fun oldPrimaryReplyCannotCloseIdentification() = runTest {
+        val current = snapshotReply(2)
+        val bus = freezeBus(backgroundScope, listOf("t7E88075902FF01231C09") + lines(0x7E8, segment(current)))
+        assertArrayEquals(current, link(bus).conn.performFreezeFrameIdentification(pcmSpec))
+    }
+
+    @Test fun unrelatedSnapshotsDoNotExtendTimeoutAndARefusalIsTerminal() = runTest {
+        val fault = bytes(1, 0x23, 0x81)
+        val other = bytes(0x59, 4) + fault + bytes(9, 1, 1, 0xF4, 5, 0x7C)
+        val bus = Bus(backgroundScope) { b, frame ->
+            when (frame.trim()) {
+                "t7E080619040123810200" -> b.paced(lines(0x7E8, segment(other)), 500L)
+                "t7E080619040123810300" -> b.paced(listOf("t7E88037F193100000000"))
+            }
+        }
+        val conn = link(bus).conn
+        val start = testScheduler.currentTime
+        assertNull(conn.performFreezeFrameRead(pcmSpec, fault, 2))
+        assertEquals(3000L, testScheduler.currentTime - start)
+        assertArrayEquals(bytes(0x7F, 0x19, 0x31), conn.performFreezeFrameRead(pcmSpec, fault, 3))
+    }
+
+    @Test fun primaryMultiFrameAfterOldSnapshotGetsItsOwnFlowControl() = runTest {
+        val old = bytes(0x59, 4, 1, 0x23, 0x1C, 9, 1, 1, 0xF4, 5, 0x7C)
+        val current = bytes(0x59, 2, 0xFF, 1, 0x23, 0x1C, 9, 1, 0x24, 0x1C, 9)
+        val bus = Bus(backgroundScope) { b, frame ->
+            if (frame.startsWith("t7E08031902")) b.paced(lines(0x7E8, segment(old) + segment(current)))
+        }
+        val result = DtcScanner.runScan(link(bus).conn, listOf(pcmSpec))
+        assertEquals(listOf("P0123", "P0124"), result.codes.map { it.code })
+        assertEquals(2, bus.flowControls(0x7E0))
+    }
+
     private companion object {
         /** Padding a synthetic frame carries; pattern() bytes are chosen so a stitch shows regardless. */
         const val PAD: Byte = 0xCC.toByte()
+    }
+
+    @Test fun interruptedOldSnapshotCannotUseUpFlowControlForThePrimaryScan() = runTest {
+        val first = segment(bytes(0x59, 4, 1, 0x23, 0x1C, 9, 1, 1, 0xF4, 5, 0x7C)).first()
+        val current = segment(bytes(0x59, 2, 0xFF, 1, 0x23, 0x1C, 9, 1, 0x24, 0x1C, 9))
+        val bus = Bus(backgroundScope) { b, frame ->
+            when {
+                frame.startsWith("t7E08031902") -> b.paced(lines(0x7E8, listOf(first, current.first())))
+                frame.startsWith("t7E0830") && b.flowControls(0x7E0) == 2 -> b.paced(lines(0x7E8, current.drop(1)))
+            }
+        }
+        val result = DtcScanner.runScan(link(bus).conn, listOf(pcmSpec))
+        assertEquals(listOf("P0123", "P0124"), result.codes.map { it.code })
+        assertEquals(2, bus.flowControls(0x7E0))
+    }
+
+    /** Called by ExportVinScanTest with the actual session collector and a cold diagnostic logger. */
+    internal fun delayedSnapshot(id: Int, vin: ByteArray, collect: (Int, ByteArray, Long) -> Unit) = runTest {
+        val spec = DtcScanner.MODULES.single { it.responseId == id }
+        val req = "t%03X8".format(spec.requestId)
+        val fault = bytes(1, 0x23, 1)
+        val frames = segment(bytes(0x59, 4) + fault + bytes(8, 1, 1, 0xF1, 0x90) + vin)
+        val primary = segment(bytes(0x59, 2, 0xFF, 1, 0x23, 0x1C, 9, 1, 0x24, 0x1C, 9))
+        val bus = Bus(backgroundScope) { b, frame ->
+            when {
+                frame.startsWith(req + "061904") -> b.paced(lines(id, frames.take(1)))
+                frame.startsWith(req + "031902") -> b.paced(lines(id, primary))
+            }
+        }
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var held = false
+        var drained = false
+        val conn = link(bus) { canId, data, at ->
+            if (canId == 0x336) { held = true; gate.await() }
+            collect(canId, data, at)
+            if (canId == 0x0F8) drained = true
+        }.conn
+        assertNull(conn.performFreezeFrameRead(spec, fault, 1))
+        assertEquals(1, bus.flowControls(spec.requestId))
+        bus.rx("t3363112233", *lines(id, frames.drop(1)).toTypedArray(), "t0F884601020304050670")
+        runCurrent()
+        assertTrue(held)
+        assertFalse(drained)
+        val scan = DtcScanner.runScan(conn, listOf(spec))
+        assertEquals(listOf("P0123", "P0124"), scan.codes.map { it.code })
+        assertFalse(drained)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(drained)
     }
 }
