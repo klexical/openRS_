@@ -14,6 +14,14 @@ RECORD = re.compile(
     rb"|[VDIWEFAS][/ ][^:]+:)"
 )
 
+# A fixed, exact service marker written only after DemoMode.start makes the
+# simulated scenario active. Match the PID in threadtime, not any raw text.
+DEMO_MARKER = "Demo mode on (DRIVING) — adapter traffic stopped".encode()
+DEMO_RECORD = re.compile(
+    rb"^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+([1-9]\d*)\s+\d+\s+I\s+CAN\s*:\s+"
+    + re.escape(DEMO_MARKER) + rb"$"
+)
+
 
 def indicators(data):
     # Same four checks as demo-smoke.sh, including unowned Java fatal lines
@@ -39,7 +47,7 @@ def indicators(data):
     return verifier, fatals, anr, signal
 
 
-def read(label, args, limit, token=None, metadata=False):
+def read(label, args, limit, token=None, metadata=False, marker_pid=None):
     before = time.monotonic()
     try:
         result = subprocess.run(["adb", *args], capture_output=True, timeout=limit, check=False)
@@ -78,10 +86,64 @@ def read(label, args, limit, token=None, metadata=False):
         f"java_fatal={findings[1]} anr={findings[2]} native_fatal={findings[3]}",
         flush=True,
     )
+    if marker_pid is not None:
+        # A complete tag-filtered read can legitimately have no records yet.
+        # Footer proves remote completion; an error or ambiguous marker cannot
+        # be turned into readiness by retrying.
+        marker_lines = [line for line in stdout.splitlines() if DEMO_MARKER in line]
+        matches = [DEMO_RECORD.fullmatch(line) for line in marker_lines]
+        marker = (
+            "absent" if not marker_lines else
+            "matched" if len(matches) == 1 and matches[0] and
+            int(matches[0].group(1)) == marker_pid else "wrong-or-ambiguous"
+        )
+        filtered_usable = status == 0 and remote == 0 and (
+            records > 0 or all(not line or line in (
+                b"--------- beginning of main", b"--------- switch to main"
+            ) for line in stdout.splitlines())
+        )
+        print(
+            f"Demo readiness marker: {'usable' if filtered_usable else 'unusable'} "
+            f"marker={marker}", flush=True
+        )
+        return filtered_usable, any(findings), marker
     return usable, any(findings)
 
 
+def readiness(limit, pid):
+    # Observe only the fresh interval (the caller cleared the logs before
+    # starting the app). A shell-generated footer must prove completion.
+    # Never use the marker as a substitute for a full crash-evidence read.
+    token = "OPENRS_DEMO_READY_" + uuid.uuid4().hex
+    command = "logcat -d -b main -v threadtime -s CAN:I"
+    remote = f'{command}; rc=$?; printf "\\n%s:%d\\n" {token} "$rc"; exit "$rc"'
+    ok, positive, marker = read(
+        "demo-ready/marker", ["shell", "-T", remote], limit, token=token, marker_pid=pid
+    )
+    if positive:
+        return 1
+    # Scan complete main/system/crash evidence even on an absent or unusable
+    # marker. This read is separate from the original cold and TRIP probes.
+    token = "OPENRS_DEMO_READY_" + uuid.uuid4().hex
+    command = "logcat -d -b main,system,crash -v threadtime"
+    remote = f'{command}; rc=$?; printf "\\n%s:%d\\n" {token} "$rc"; exit "$rc"'
+    clean, positive = read("demo-ready/crash", ["shell", "-T", remote], limit, token=token)
+    if not ok or not clean or positive or marker == "wrong-or-ambiguous":
+        return 1
+    return 0 if marker == "matched" else 2
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "demo-ready":
+        try:
+            limit = float(sys.argv[2])
+            pid = int(sys.argv[3])
+            if not 0 < limit <= 10 or not re.fullmatch(r"[1-9]\d*", sys.argv[3]):
+                raise ValueError
+        except ValueError:
+            print("Invalid demo readiness timeout or process identity")
+            return 1
+        return readiness(limit, pid)
     if len(sys.argv) != 3 or sys.argv[1] not in ("cold-start", "pre-trip-frames", "post-trip-frames"):
         print("Usage: demo-smoke-log-probe.py <cold-start|pre-trip-frames|post-trip-frames> <timeout seconds>")
         return 2

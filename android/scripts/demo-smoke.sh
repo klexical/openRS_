@@ -462,6 +462,26 @@ else
 fi
 
 # 3. Pause for the UI reads; close What's New
+if [ "$DIAGNOSTIC" = 1 ]; then
+  # Service binding can lag behind the first intent. Do not send at:2.5
+  # until the original driving intent actually entered DEMO. No replay or
+  # restart is attempted on absent, ambiguous or unusable evidence.
+  readiness_limit="$ADB_LIMIT_S"; [ "$readiness_limit" -le 10 ] || readiness_limit=10
+  ready=0
+  for attempt in $(seq 1 8); do
+    alive "before DEMO readiness observation"
+    readiness=0
+    python3 -I "$DIR/demo-smoke-log-probe.py" demo-ready "$readiness_limit" "$PID1" || readiness=$?
+    alive "after DEMO readiness observation"
+    case "$readiness" in
+      0) ready=1; break ;;
+      2) [ "$attempt" -eq 8 ] || pause "before DEMO readiness observation" "$STEP_S" ;;
+      *) fail "DEMO readiness evidence unusable, ambiguous or positive crash evidence; replay not sent" ;;
+    esac
+  done
+  [ "$ready" = 1 ] || fail "DEMO readiness marker absent after eight observations; replay not sent"
+  echo "Demo readiness confirmed for the cold-start process; replay may proceed"
+fi
 intent demo at:2.5
 pause "for the paused frame" "$FRAME_S"
 ui "after the cold start"

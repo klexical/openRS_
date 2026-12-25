@@ -191,6 +191,41 @@ case "$*" in
                                 echo "F libc: Fatal signal 11 (com.openrs.dash.debug) RAW-KERNEL-FATAL"; exit 0
                               fi
                               exit 1 ;;
+  "shell -T logcat -d -b main -v threadtime -s CAN:I;"*)
+                              token=$(grep -oE 'OPENRS_DEMO_READY_[a-f0-9]{32}' <<<"$*" | head -n 1)
+                              [ -n "$token" ] || exit 99
+                              n=$(count readiness-marker)
+                              echo "--------- beginning of main"
+                              marker="12-24 02:00:00.000  4242  4242 I CAN     : Demo mode on (DRIVING) — adapter traffic stopped"
+                              case "${FAKE_READY_CASE-}" in
+                                absent) : ;;
+                                delayed) [ "$n" -lt 3 ] || echo "$marker" ;;
+                                wrong-pid) echo "${marker/4242/5151}" ;;
+                                wrong-tag) echo "${marker/CAN/OTHER}" ;;
+                                duplicate) echo "$marker"; echo "$marker" ;;
+                                malformed) echo "RAW-UNRECOGNIZED-MARKER" ;;
+                                read-failure) echo "$marker"; echo "RAW-READ-FAILURE" >&2; exit 255 ;;
+                                no-footer) echo "$marker"; exit 0 ;;
+                                partial-positive)
+                                  echo "$marker"; echo "E AndroidRuntime: FATAL EXCEPTION: RAW-READINESS-POSITIVE" >&2; exit 255 ;;
+                                *) echo "$marker" ;;
+                              esac
+                              printf '%s:0\n' "$token"; exit 0 ;;
+  "shell -T logcat -d -b main,system,crash -v threadtime;"*)
+                              token=$(grep -oE 'OPENRS_DEMO_READY_[a-f0-9]{32}' <<<"$*" | head -n 1)
+                              [ -n "$token" ] || exit 99
+                              count readiness-crash >/dev/null
+                              case "${FAKE_READY_CASE-}" in
+                                scan-positive)
+                                  echo "12-24 02:00:00.000  4242  4242 E AndroidRuntime: FATAL EXCEPTION: RAW-READY-FATAL"
+                                  echo "12-24 02:00:00.000  4242  4242 E AndroidRuntime: Process: com.openrs.dash.debug, PID: 4242" ;;
+                                scan-partial-positive)
+                                  echo "E AndroidRuntime: FATAL EXCEPTION: RAW-READY-PARTIAL"; exit 255 ;;
+                                scan-failure) echo "RAW-READY-SCAN-FAILED"; exit 255 ;;
+                                *)
+                                  echo "12-24 02:00:00.000  4242  4242 I Smoke: RAW-READINESS-SCAN" ;;
+                              esac
+                              printf '%s:0\n' "$token"; exit 0 ;;
   "shell -T logcat -d"*)     token=$(grep -oE 'OPENRS_LOG_PROBE_[a-f0-9]{32}' <<<"$*" | head -n 1)
                               [ -n "$token" ] || exit 99
                               case "${FAKE_PROBE_CASE-}" in
@@ -350,6 +385,7 @@ if run_case "a clean run passes: every tab, scenario and trip preview, one proce
       [ "${home_begin%:begin}" != "${new_begin%:begin}" ] || why+="marker pairs not distinct or unmatched; "
   else why+="expected four interval markers; "; fi
   ! has "opening: visible" || why+="the output carries the trace's lines; "
+  ! grep -q OPENRS_DEMO_READY "$WORK/calls" || why+="ordinary smoke ran readiness observations; "
   [ -z "$why" ] && pass || bad "$why"
 fi
 
@@ -357,6 +393,13 @@ fi
 if run_case "log diagnostic compares reads around the sample, never claims smoke clearance" 3 "diag:$APK" FAKE_PROBE_CASE=clean; then
   why=""
   has "Log-read DIAGNOSTIC ONLY" || why+="no mode warning; "
+  has "Demo readiness confirmed for the cold-start process; replay may proceed" || why+="no readiness receipt; "
+  clear=$(line_of 'logcat -c'); start=$(first_of 'shell am start -S -W'); marker=$(first_of 'shell -T logcat -d -b main -v threadtime -s CAN:I;')
+  scan=$(first_of 'shell -T logcat -d -b main,system,crash -v threadtime;'); replay=$(first_of '--es demo at:2.5')
+  [ -n "$clear" ] && [ -n "$start" ] && [ -n "$marker" ] && [ -n "$scan" ] && [ -n "$replay" ] &&
+    [ "$clear" -lt "$start" ] && [ "$start" -lt "$marker" ] && [ "$marker" -lt "$scan" ] && [ "$scan" -lt "$replay" ] \
+    || why+="clear/start/readiness/crash/replay out of order; "
+  [ "$(cat "$WORK/state/readiness-marker")" = 1 ] && [ "$(cat "$WORK/state/readiness-crash")" = 1 ] || why+="unexpected readiness observation count; "
   has "Log probe pre-trip-frames: comparison=both-usable" || why+="no pre comparison; "
   has "Log probe post-trip-frames: comparison=both-usable" || why+="no post comparison; "
   has "recording controls confirmed after recording:3600 request" || why+="sample activation not checked; "
@@ -374,6 +417,49 @@ if run_case "log diagnostic compares reads around the sample, never claims smoke
   [ ! -f "$WORK/state/shot" ] && [ ! -f "$WORK/state/sametask" ] || why+="diagnostic ran unrelated checks; "
   [ -z "$(ls -A "$WORK/tmp")" ] || why+="temporary folder leaked; "
   [ -z "$why" ] && pass || bad "$why"
+fi
+no_readiness_replay() {
+  ! grep -q -F -- '--es demo at:2.5' "$WORK/calls" &&
+  ! grep -q -F -- 'recording:3600' "$WORK/calls" &&
+  ! has "Demo readiness confirmed for the cold-start process" &&
+  ! has "Emulator smoke OK" && ! has "RAW-" &&
+  ! has "device log's crash lines"
+}
+if run_case "log diagnostic waits for delayed service marker before replay" 3 "diag:$APK" FAKE_PROBE_CASE=clean FAKE_READY_CASE=delayed FAKE_WHATSNEW=1; then
+  marker=$(grep -n -F 'shell -T logcat -d -b main -v threadtime -s CAN:I;' "$WORK/calls" | tail -1 | cut -d: -f1)
+  scan=$(grep -n -F 'shell -T logcat -d -b main,system,crash -v threadtime;' "$WORK/calls" | tail -1 | cut -d: -f1)
+  replay=$(first_of '--es demo at:2.5')
+  [ "$(cat "$WORK/state/readiness-marker")" = 3 ] && [ "$(cat "$WORK/state/readiness-crash")" = 3 ] &&
+    [ "$marker" -lt "$scan" ] && [ "$scan" -lt "$replay" ] &&
+    has "marker=absent" && has "marker=matched" && has "What's New closed" &&
+    has "Demo readiness confirmed" && ! has "RAW-" && pass || bad "delayed marker/readiness/replay ordering lost"
+fi
+if run_case "log diagnostic refuses absent marker after bounded observations" 1 "diag:$APK" FAKE_READY_CASE=absent; then
+  has "marker absent after eight observations" && [ "$(cat "$WORK/state/readiness-marker")" = 8 ] &&
+  [ "$(cat "$WORK/state/readiness-crash")" = 8 ] && no_readiness_replay && pass || bad "absence not bounded or replay/privacy failed"
+fi
+for mode in wrong-pid wrong-tag duplicate malformed read-failure no-footer; do
+  if run_case "log diagnostic refuses unusable or ambiguous marker ($mode)" 1 "diag:$APK" FAKE_READY_CASE="$mode"; then
+    has "readiness evidence unusable, ambiguous" && [ "$(cat "$WORK/state/readiness-marker")" = 1 ] &&
+    [ "$(cat "$WORK/state/readiness-crash")" = 1 ] && no_readiness_replay && pass || bad "bad marker retried, overlooked or leaked"
+  fi
+done
+if run_case "log diagnostic preserves positive crash evidence from marker partial read" 1 "diag:$APK" FAKE_READY_CASE=partial-positive; then
+  has "demo-ready/marker: exit=255" && has "java_fatal=1" && no_readiness_replay && pass || bad "marker crash evidence lost"
+fi
+for mode in scan-positive scan-partial-positive scan-failure; do
+  if run_case "log diagnostic requires clean usable startup crash evidence ($mode)" 1 "diag:$APK" FAKE_READY_CASE="$mode"; then
+    has "demo-ready/crash:" && has "readiness evidence unusable, ambiguous" && no_readiness_replay &&
+      { [ "$mode" = scan-failure ] || has "java_fatal=1"; } && pass || bad "startup crash evidence failed open or leaked"
+  fi
+done
+if run_case "log diagnostic rejects a restart during readiness before replay" 1 "diag:$APK" FAKE_RESTART_AT=3; then
+  has "restarted after DEMO readiness observation" && no_readiness_replay && pass || bad "process identity changed before replay"
+fi
+if run_case "log diagnostic still rejects a missing header after closing What's New" 1 "diag:$APK" FAKE_WHATSNEW=1 FAKE_NO_DEMO=1; then
+  has "Demo readiness confirmed" && has "What's New closed" && has "no DEMO label in the UI dump" &&
+    ! grep -q -F -- 'recording:3600' "$WORK/calls" && ! has "pre-trip-frames/bare:" && ! has "RAW-" &&
+    pass || bad "service marker replaced UI evidence"
 fi
 if run_case "log diagnostic reproduces the post-frame 255 and explicit read succeeds" 3 "diag:$APK" FAKE_PROBE_CASE=post-split; then
   has "Log probe post-trip-frames/bare: exit=255" && has "post-trip-frames: comparison=explicit-only-usable" &&
@@ -430,7 +516,7 @@ if run_case "log diagnostic failed non-private setup call hides both streams" 1 
   has "installing the APK: adb install" && has "stdout bytes," && has "stderr bytes (private)" &&
   ! has "RAW-" && ! has "device log's crash lines" && pass || bad "setup stdout/stderr or fallback leaked"
 fi
-if run_case "log diagnostic process disappearance fails without raw fallback logs" 1 "diag:$APK" FAKE_PROBE_CASE=clean FAKE_GONE_AT=2; then
+if run_case "log diagnostic process disappearance fails without raw fallback logs" 1 "diag:$APK" FAKE_PROBE_CASE=clean FAKE_GONE_AT=4; then
   has "is gone before the TRIP diagnostic" && ! has "device log's crash lines" && ! has "RAW-" &&
   ! has "Emulator smoke OK" && pass || bad "process failure or privacy lost"
 fi
@@ -904,18 +990,20 @@ def shape_errors(wf, source)
     w << "external repository trigger" unless job["if"] == "github.repository == " + 39.chr + "klexical/openRS_" + 39.chr
     w << "secret or artifact" if source.include?("secrets.") || source.include?("upload-artifact")
     co = job["steps"].find { |x| x["uses"].to_s.start_with?("actions/checkout@") }
-    w << "credentials or missing parent history" unless co.dig("with", "persist-credentials") == false && co.dig("with", "fetch-depth") == 3
+    w << "credentials or missing parent history" unless co.dig("with", "persist-credentials") == false && co.dig("with", "fetch-depth") == 4
     runs = job["steps"].map { |x| x["run"].to_s }
     scope = <<~'SCOPE'
-      test "$(git rev-parse HEAD^)" = 31eaeeb0f6132608391a376fcf9f87837dbac939
-      test "$(git rev-parse HEAD^^)" = d0493119e75c526c08a8254e3ff039c76711c3e3
-      test "$(git rev-parse 'HEAD^^{tree}')" = af7aebe0bc094f9b689bf50c47db8be22a9f23e9
+      test "$(git rev-parse HEAD^)" = 4c6d92fe406a926f77e20a50aaf234f9042a8edf
+      test "$(git rev-parse HEAD^^)" = 31eaeeb0f6132608391a376fcf9f87837dbac939
+      test "$(git rev-parse HEAD^^^)" = d0493119e75c526c08a8254e3ff039c76711c3e3
+      test "$(git rev-parse 'HEAD^^{tree}')" = cc6beacd51f887994db0ec9fb55e1da8f7c182ae
       test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
       test "$(git rev-list --parents -n 1 HEAD^ | wc -w)" = 2
+      test "$(git rev-list --parents -n 1 HEAD^^ | wc -w)" = 2
       expected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/demo-smoke-log-probe.py android/scripts/demo-smoke.sh android/scripts/test-demo-smoke.sh | sort)
-      actual=$(git diff --name-only HEAD^^ HEAD | sort)
+      actual=$(git diff --name-only HEAD^^^ HEAD | sort)
       test "$actual" = "$expected"
-      corrected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/test-demo-smoke.sh | sort)
+      corrected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/demo-smoke-log-probe.py android/scripts/demo-smoke.sh android/scripts/test-demo-smoke.sh | sort)
       test "$(git diff --name-only HEAD^ HEAD | sort)" = "$corrected"
     SCOPE
     w << "missing exact parent/scope guard" unless runs.count(scope) == 1
@@ -951,7 +1039,13 @@ when "after-final"
   steps << {"run" => "echo not-the-final-action\n"}
 when "wrong-parent"
   step = steps.find { |x| x["name"] == "Verify exact diagnostic parent and scope" }
-  step["run"] = step["run"].sub("31eaeeb0f6132608391a376fcf9f87837dbac939", "d0493119e75c526c08a8254e3ff039c76711c3e3")
+  step["run"] = step["run"].sub("4c6d92fe406a926f77e20a50aaf234f9042a8edf", "d0493119e75c526c08a8254e3ff039c76711c3e3")
+when "wrong-depth"
+  step = steps.find { |x| x["uses"].to_s.start_with?("actions/checkout@") }
+  step["with"]["fetch-depth"] = 3
+when "extra-path"
+  step = steps.find { |x| x["name"] == "Verify exact diagnostic parent and scope" }
+  step["run"] = step["run"].sub("corrected=$(printf", "extra=app-code\ncorrected=$(printf")
 when "actual"
 else
   abort "unknown shape fixture"
@@ -962,9 +1056,13 @@ RUBY
   why=$(ruby "$WORK/diag-shape.rb" "$WF_DIAG" actual 2>&1); shape_rc=$?
   if [ "$shape_rc" = 0 ] && [ -z "$why" ]; then echo "PASS diagnostic workflow's isolated trigger, scope, read-only job and distinct gate"
   else echo "FAIL diagnostic workflow's shape — $why"; failures=$((failures + 1)); fi
-  for shape in plain-smoke wrong-mode extra-final extra-earlier extra-quoted extra-diagnostic after-final wrong-parent; do
+  for shape in plain-smoke wrong-mode extra-final extra-earlier extra-quoted extra-diagnostic after-final wrong-parent wrong-depth extra-path; do
     ran=$((ran + 1))
-    want="diagnostic not exclusive final action"; [ "$shape" != wrong-parent ] || want="missing exact parent/scope guard"
+    want="diagnostic not exclusive final action"
+    case "$shape" in
+      wrong-parent|extra-path) want="missing exact parent/scope guard" ;;
+      wrong-depth) want="credentials or missing parent history" ;;
+    esac
     why=$(ruby "$WORK/diag-shape.rb" "$WF_DIAG" "$shape" 2>&1); shape_rc=$?
     if [ "$shape_rc" = 0 ] && [[ "$why" == *"$want"* ]]; then echo "PASS diagnostic workflow shape rejects: $shape"
     else echo "FAIL diagnostic workflow shape accepted or failed unexpectedly: $shape — $why"; failures=$((failures + 1)); fi
@@ -978,7 +1076,14 @@ RUBY
 #!/bin/sh
 [ "$1" = android/scripts/demo-smoke.sh ] && [ "$2" = --log-read-diagnostic ] || exit 99
 case "$WRAP_CASE" in
-  complete|exit-zero|incomplete|positive|smoke|duplicate)
+  missing-ready) : ;;
+  duplicate-ready)
+    echo 'Demo readiness confirmed for the cold-start process; replay may proceed'
+    echo 'Demo readiness confirmed for the cold-start process; replay may proceed' ;;
+  *) echo 'Demo readiness confirmed for the cold-start process; replay may proceed' ;;
+esac
+case "$WRAP_CASE" in
+  complete|exit-zero|incomplete|positive|smoke|duplicate|missing-ready|duplicate-ready)
     echo 'Log probe pre-trip-frames: comparison=both-usable; diagnostic only, no smoke clearance'
     echo 'Log probe post-trip-frames: comparison=explicit-only-usable; diagnostic only, no smoke clearance'
     echo 'Log-read diagnostic complete: two comparison phases; no smoke clearance' ;;
@@ -997,7 +1102,7 @@ esac
 WRAP_STUB
   chmod +x "$WORK/wrapper-bin/bash"
   actual_bash=$(command -v bash)
-  for wrap in complete exit-zero incomplete positive missing-phase missing-marker smoke duplicate; do
+  for wrap in complete exit-zero incomplete positive missing-phase missing-marker smoke duplicate missing-ready duplicate-ready; do
     ran=$((ran + 1)); want=1; [ "$wrap" != complete ] || want=0
     PATH="$WORK/wrapper-bin:$PATH" WRAP_CASE="$wrap" "$actual_bash" -e "$WORK/diag-wrapper.sh" > "$WORK/wrap-out" 2>&1
     got=$?

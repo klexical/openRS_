@@ -27,19 +27,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
 
       - name: Verify exact diagnostic parent and scope
         run: |
-          test "$(git rev-parse HEAD^)" = 31eaeeb0f6132608391a376fcf9f87837dbac939
-          test "$(git rev-parse HEAD^^)" = d0493119e75c526c08a8254e3ff039c76711c3e3
-          test "$(git rev-parse 'HEAD^^{tree}')" = af7aebe0bc094f9b689bf50c47db8be22a9f23e9
+          test "$(git rev-parse HEAD^)" = 4c6d92fe406a926f77e20a50aaf234f9042a8edf
+          test "$(git rev-parse HEAD^^)" = 31eaeeb0f6132608391a376fcf9f87837dbac939
+          test "$(git rev-parse HEAD^^^)" = d0493119e75c526c08a8254e3ff039c76711c3e3
+          test "$(git rev-parse 'HEAD^^{tree}')" = cc6beacd51f887994db0ec9fb55e1da8f7c182ae
           test "$(git rev-list --parents -n 1 HEAD | wc -w)" = 2
           test "$(git rev-list --parents -n 1 HEAD^ | wc -w)" = 2
+          test "$(git rev-list --parents -n 1 HEAD^^ | wc -w)" = 2
           expected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/demo-smoke-log-probe.py android/scripts/demo-smoke.sh android/scripts/test-demo-smoke.sh | sort)
-          actual=$(git diff --name-only HEAD^^ HEAD | sort)
+          actual=$(git diff --name-only HEAD^^^ HEAD | sort)
           test "$actual" = "$expected"
-          corrected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/test-demo-smoke.sh | sort)
+          corrected=$(printf '%s\n' .github/workflows/emulator-log-read-diagnostic.yml android/scripts/demo-smoke-log-probe.py android/scripts/demo-smoke.sh android/scripts/test-demo-smoke.sh | sort)
           test "$(git diff --name-only HEAD^ HEAD | sort)" = "$corrected"
 
       - name: Set up JDK 17
@@ -78,6 +80,7 @@ jobs:
           test "${statuses[1]}" = 0
           # Only the explicitly marked diagnostic completion, not a raw exit or smoke success, finishes this job.
           if [ "${statuses[0]}" = 3 ] &&
+             [ "$(grep -cxF 'Demo readiness confirmed for the cold-start process; replay may proceed' "$receipt" || true)" = 1 ] &&
              [ "$(grep -cxF 'Log-read diagnostic complete: two comparison phases; no smoke clearance' "$receipt" || true)" = 1 ] &&
              [ "$(grep -cE '^Log probe pre-trip-frames: comparison=(both-usable|explicit-only-usable|bare-only-usable); diagnostic only, no smoke clearance$' "$receipt" || true)" = 1 ] &&
              [ "$(grep -cE '^Log probe post-trip-frames: comparison=(both-usable|explicit-only-usable|bare-only-usable); diagnostic only, no smoke clearance$' "$receipt" || true)" = 1 ] &&
